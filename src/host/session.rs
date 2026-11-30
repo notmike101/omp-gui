@@ -1,5 +1,11 @@
 use super::*;
 
+pub(super) struct Fork {
+    request: String,
+    original: String,
+    switched: bool,
+}
+
 pub(super) fn ensure_live(app: &App, host: &mut Host, session: &store::Session) -> Result<()> {
     if host.live.contains_key(&session.id) {
         return Ok(());
@@ -92,7 +98,6 @@ pub(super) fn ensure_live(app: &App, host: &mut Host, session: &store::Session) 
 
     let generation = Uuid::new_v4();
     let weak = Arc::downgrade(&app.host);
-    let id = session.id.clone();
     let program = command()?;
     let mut engine = Engine::spawn_target(
         program,
@@ -108,6 +113,10 @@ pub(super) fn ensure_live(app: &App, host: &mut Host, session: &store::Session) 
         move |event| {
             if let Some(host) = weak.upgrade()
                 && let Ok(mut host) = host.lock()
+                && let Some(id) = host
+                    .live
+                    .iter()
+                    .find_map(|(id, live)| (live.generation == generation).then(|| id.clone()))
             {
                 receive(&mut host, &id, generation, event);
             }
@@ -129,6 +138,7 @@ pub(super) fn ensure_live(app: &App, host: &mut Host, session: &store::Session) 
             started_from: session.status.clone(),
             ready: false,
             environment: session.environment.clone(),
+            fork: None,
         },
     );
     store::status(&host.db, &session.id, "starting")?;
@@ -182,6 +192,30 @@ fn receive(host: &mut Host, id: &str, generation: Uuid, event: EngineEvent) {
     };
     let kind = frame["type"].as_str().unwrap_or_default();
     let frame_id = frame["id"].as_str().unwrap_or_default();
+    if kind == "response" && live.fork.is_some() {
+        let fork = live.fork.as_mut().expect("verified pending fork");
+        if !fork.switched && frame_id == fork.request && frame["command"] == "fork" {
+            if frame["success"] == true && frame["data"]["cancelled"] != true {
+                fork.switched = true;
+                let next = json!({"type":"get_state","id":format!("host:fork:{}", fork.request)});
+                if live.engine.send(&next).is_err() {
+                    failed_fork(
+                        host,
+                        id,
+                        "OMP switched history but its new identity could not be requested",
+                    );
+                }
+            } else {
+                live.fork = None;
+            }
+            publish(host, id, frame);
+            return;
+        }
+        if fork.switched && frame_id.strip_prefix("host:fork:") == Some(fork.request.as_str()) {
+            finish_fork(host, id, frame);
+            return;
+        }
+    }
     let current = store::session(&host.db, id)
         .ok()
         .map(|s| s.status)
@@ -290,6 +324,73 @@ fn receive(host: &mut Host, id: &str, generation: Uuid, event: EngineEvent) {
     publish(host, id, outgoing.unwrap_or(frame));
 }
 
+fn failed_fork(host: &mut Host, id: &str, message: &str) {
+    let request = host
+        .live
+        .remove(id)
+        .and_then(|live| live.fork.map(|fork| fork.request));
+    let _ = store::status(&host.db, id, "detached");
+    publish(
+        host,
+        id,
+        json!({"type":"host_fork_error","id":request,"message":message}),
+    );
+}
+
+fn finish_fork(host: &mut Host, id: &str, frame: Value) {
+    let result = (|| -> Result<store::Session> {
+        if frame["command"] != "get_state" || frame["success"] != true {
+            return Err(ApiError::conflict(
+                "OMP could not confirm the forked history",
+            ));
+        }
+        let fork = host
+            .live
+            .get(id)
+            .and_then(|live| live.fork.as_ref())
+            .ok_or_else(|| ApiError::internal("Missing fork request"))?;
+        let source = store::session(&host.db, id)?;
+        let root = store::root(&host.db, &source.workspace_id, &source.root_id)?;
+        let path = frame["data"]["sessionFile"]
+            .as_str()
+            .ok_or_else(|| ApiError::conflict("OMP did not return a saved file for the fork"))?;
+        let (path, omp_id) = validate_resume(path, &root)?;
+        let (_, original_id) = validate_resume(&fork.original, &root)?;
+        if omp_id == original_id || frame["data"]["sessionId"] != omp_id {
+            return Err(ApiError::conflict(
+                "OMP did not confirm a distinct session identity",
+            ));
+        }
+        let tx = host.db.transaction()?;
+        tx.execute(
+            "INSERT INTO session (id,workspace_id,root_id,name,status,omp_file,model,context_ids)
+             SELECT ?2,workspace_id,root_id,substr(name,1,113)||' (fork)','idle',?3,model,context_ids
+             FROM session WHERE id=?1",
+            params![id, fork.request, path],
+        )?;
+        store::status(&tx, id, "detached")?;
+        let result = store::session(&tx, &fork.request)?;
+        tx.commit()?;
+        Ok(result)
+    })();
+    match result {
+        Ok(session) => {
+            let mut engine = host.live.remove(id).expect("fork engine exists");
+            engine.fork = None;
+            engine.started_from = "idle".into();
+            let new_id = session.id.clone();
+            host.live.insert(new_id.clone(), engine);
+            publish(
+                host,
+                id,
+                json!({"type":"host_session_forked","id":new_id,"session":session}),
+            );
+            publish(host, &new_id, frame);
+        }
+        Err(error) => failed_fork(host, id, &error.1),
+    }
+}
+
 #[derive(Deserialize)]
 pub(super) struct After {
     #[serde(default)]
@@ -341,7 +442,16 @@ fn rpc(action: &Action) -> Result<Value> {
         | "get_available_models"
         | "get_session_stats"
         | "get_thinking_levels"
-        | "get_available_thinking_levels" => &[],
+        | "get_available_thinking_levels"
+        | "get_tree"
+        | "get_subagents" => &[],
+        "get_messages_page" => &["cursor", "limit"],
+        "get_entries" => &["since"],
+        "fork" | "navigate_tree" => &["entryId"],
+        "set_subagent_subscription" => &["level"],
+        "get_subagent_messages" => &["subagentId", "fromByte"],
+        "cancel_subagent" => &["subagentId"],
+        "steer_subagent" => &["subagentId", "message"],
         "set_model" => &["provider", "modelId"],
         "set_thinking_level" => &["level"],
         "compact" => &["customInstructions"],
@@ -437,6 +547,40 @@ pub(super) async fn action(
     if input.action == "abort" && !host.live.contains_key(&id) {
         return Err(ApiError::conflict("Session is detached"));
     }
+    if host.live.get(&id).is_some_and(|live| live.fork.is_some()) {
+        return Err(ApiError::conflict(
+            "Wait for OMP to finish forking this session",
+        ));
+    }
+    let fork =
+        if input.action == "fork" {
+            if !host.live.get(&id).is_some_and(|live| {
+                live.settled && live.pending.is_empty() && live.prompts.is_empty()
+            }) {
+                return Err(ApiError::conflict(
+                    "Open a saved, settled session before forking",
+                ));
+            }
+            if host.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM session WHERE id = ?1)",
+                [&key],
+                |row| row.get::<_, bool>(0),
+            )? {
+                return Err(ApiError::conflict(
+                    "A session already uses this fork identifier",
+                ));
+            }
+            let original = session.omp_file.clone().ok_or_else(|| {
+                ApiError::conflict("Send a prompt to save this OMP session before forking")
+            })?;
+            Some(Fork {
+                request: key.clone(),
+                original,
+                switched: false,
+            })
+        } else {
+            None
+        };
     ensure_live(&app, &mut host, &session)?;
     // Persist the claim before touching stdin. A crash can make delivery uncertain, never repeat it.
     if !readonly {
@@ -469,6 +613,9 @@ pub(super) async fn action(
             error.kind()
         )));
     }
+    if let Some(fork) = fork {
+        live.fork = Some(fork);
+    }
     if ui {
         publish(
             &mut host,
@@ -482,11 +629,9 @@ pub(super) async fn action(
 pub(super) async fn detach(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Value>> {
     let mut host = app.lock()?;
     let session = store::session(&host.db, &id)?;
-    if host
-        .live
-        .get(&id)
-        .is_some_and(|live| !live.settled || !live.pending.is_empty() || !live.prompts.is_empty())
-    {
+    if host.live.get(&id).is_some_and(|live| {
+        !live.settled || !live.pending.is_empty() || !live.prompts.is_empty() || live.fork.is_some()
+    }) {
         return Err(ApiError::conflict(
             "Wait for OMP to settle or abort before detaching this engine",
         ));

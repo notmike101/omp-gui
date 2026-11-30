@@ -1,0 +1,324 @@
+use super::*;
+use std::process::Command;
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
+const MAX_CANDIDATES: usize = 16_384;
+const MAX_MATCHES: usize = 300;
+const MAX_EXPORT: u64 = 16 * 1024 * 1024;
+
+#[derive(Deserialize)]
+pub(super) struct Find {
+    #[serde(default)]
+    q: String,
+}
+
+#[derive(Serialize)]
+struct Candidate {
+    id: String,
+    path: String,
+    name: String,
+    updated: u64,
+    imported_id: Option<String>,
+}
+
+pub(super) struct Header {
+    pub id: String,
+    pub cwd: String,
+    pub title: Option<String>,
+}
+
+pub(super) fn read_header(file: &FsPath) -> Result<Header> {
+    let mut reader = BufReader::new(fs::File::open(file)?).take(128 * 1024);
+    let mut line = || -> Result<Value> {
+        let mut line = String::new();
+        reader.read_line(&mut line)?;
+        serde_json::from_str(&line).map_err(|_| ApiError::bad("Invalid OMP session header"))
+    };
+    let mut header = line()?;
+    let title = if header["type"] == "title" {
+        let title = header["title"]
+            .as_str()
+            .filter(|title| !title.trim().is_empty())
+            .map(|title| {
+                title
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(120)
+                    .collect()
+            });
+        header = line()?;
+        title
+    } else {
+        None
+    };
+    if header["type"] != "session" {
+        return Err(ApiError::bad("Choose an OMP session history file"));
+    }
+    let id = header["id"]
+        .as_str()
+        .filter(|id| !id.is_empty() && id.len() <= 128 && !id.chars().any(char::is_control))
+        .ok_or_else(|| ApiError::bad("OMP session header has no valid ID"))?
+        .into();
+    let cwd = header["cwd"]
+        .as_str()
+        .ok_or_else(|| ApiError::bad("OMP session header has no working directory"))?
+        .into();
+    Ok(Header { id, cwd, title })
+}
+
+pub(super) fn same_root(header: &Header, root: &Root) -> io::Result<bool> {
+    if root.environment == "windows" {
+        Ok(workspace::canonical_dir(FsPath::new(&header.cwd))? == root.path)
+    } else {
+        Ok(FsPath::new(&header.cwd) == root.path)
+    }
+}
+
+fn selected_program(host: &Host, root: &Root) -> Result<Command> {
+    if let Some(target) = root.wsl()? {
+        return Ok(target.command("omp")?);
+    }
+    if let Some(error) = &host.engine.error {
+        return Err(ApiError::conflict(error));
+    }
+    let exe = host
+        .engine
+        .path
+        .as_ref()
+        .ok_or_else(|| ApiError::conflict("Configure the OMP executable first"))?;
+    let mut command = Command::new(exe);
+    command.current_dir(workspace::canonical_dir(&root.path)?);
+    Ok(command)
+}
+
+fn probe(command: Command, args: &[&str]) -> Result<Vec<u8>> {
+    let program = command.get_program().to_owned();
+    let cwd = command.get_current_dir().map(FsPath::to_path_buf);
+    let prefix: Vec<_> = command.get_args().map(std::ffi::OsStr::to_owned).collect();
+    let (out, _) = crate::providers::probe(
+        &|| {
+            let mut command = Command::new(&program);
+            command.args(&prefix);
+            if let Some(cwd) = &cwd {
+                command.current_dir(cwd);
+            }
+            command
+        },
+        args,
+    )?;
+    Ok(out)
+}
+
+pub(super) async fn discover(
+    State(app): State<App>,
+    Path((workspace_id, root_id)): Path<(String, String)>,
+    Query(find): Query<Find>,
+) -> Result<Json<Value>> {
+    if find.q.len() > 256 {
+        return Err(ApiError::bad("Search text is too long"));
+    }
+    let (root, program, known) = {
+        let host = app.lock()?;
+        let root = store::root(&host.db, &workspace_id, &root_id)?;
+        let program = selected_program(&host, &root)?;
+        let known: HashMap<_, _> = store::sessions(&host.db)?
+            .into_iter()
+            .filter(|s| s.environment == root.environment)
+            .filter_map(|s| s.omp_file.map(|path| (key(&path, &root.environment), s.id)))
+            .collect();
+        (root, program, known)
+    };
+    tokio::task::spawn_blocking(move || discover_in_scope(root, program, known, &find.q))
+        .await
+        .map_err(|_| ApiError::internal("Session discovery worker stopped"))?
+}
+
+fn key(path: &str, environment: &str) -> String {
+    if environment == "windows" {
+        path.to_lowercase()
+    } else {
+        path.into()
+    }
+}
+
+fn discover_in_scope(
+    root: Root,
+    program: Command,
+    known: HashMap<String, String>,
+    query: &str,
+) -> Result<Json<Value>> {
+    let out = probe(program, &["config", "path"])?;
+    let scope = std::str::from_utf8(&out)
+        .map_err(|_| ApiError::conflict("OMP returned an unreadable configuration path"))?
+        .trim();
+    if scope.is_empty() {
+        return Err(ApiError::conflict(
+            "OMP did not return its configuration path",
+        ));
+    }
+    let windows = root.environment == "windows";
+    let root_path = if windows {
+        FsPath::new(scope)
+            .join("sessions")
+            .to_string_lossy()
+            .into_owned()
+    } else {
+        format!("{}/sessions", scope.trim_end_matches('/'))
+    };
+    let physical = match history_location(&root_path, &root.environment) {
+        Ok(path) => path,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(Json(json!({"sessions":[],"truncated":false})));
+        }
+        Err(error) => return Err(error.into()),
+    };
+    if !physical.is_dir() {
+        return Ok(Json(json!({"sessions":[],"truncated":false})));
+    }
+    let query = query.trim().to_lowercase();
+    let mut count = 0;
+    let mut truncated = false;
+    let mut matches = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    // OMP's 19.3.0 store has exactly one project bucket level below its sessions directory.
+    'buckets: for bucket in fs::read_dir(physical)? {
+        count += 1;
+        if count > MAX_CANDIDATES || Instant::now() >= deadline {
+            truncated = true;
+            break;
+        }
+        let Ok(bucket) = bucket else {
+            continue;
+        };
+        if !bucket
+            .file_type()
+            .is_ok_and(|kind| kind.is_dir() && !kind.is_symlink())
+        {
+            continue;
+        }
+        let Some(bucket_name) = bucket.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        let Ok(files) = fs::read_dir(bucket.path()) else {
+            continue;
+        };
+        for file in files {
+            count += 1;
+            if count > MAX_CANDIDATES || Instant::now() >= deadline {
+                truncated = true;
+                break 'buckets;
+            }
+            let Ok(entry) = file else {
+                continue;
+            };
+            let file = entry.path();
+            if file.extension().and_then(|ext| ext.to_str()) != Some("jsonl")
+                || !entry
+                    .file_type()
+                    .is_ok_and(|kind| kind.is_file() && !kind.is_symlink())
+            {
+                continue;
+            }
+            let Ok(header) = read_header(&file) else {
+                continue;
+            };
+            if !same_root(&header, &root).unwrap_or(false) {
+                continue;
+            }
+            let Some(file_name) = file.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            let name = header
+                .title
+                .unwrap_or_else(|| file_name.trim_end_matches(".jsonl").to_string());
+            if !query.is_empty()
+                && !name.to_lowercase().contains(&query)
+                && !header.id.to_lowercase().contains(&query)
+            {
+                continue;
+            }
+            let path = if windows {
+                workspace::canonical(&file)?.to_string_lossy().into_owned()
+            } else {
+                format!("{root_path}/{bucket_name}/{file_name}")
+            };
+            let updated = entry
+                .metadata()
+                .and_then(|meta| meta.modified())
+                .ok()
+                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_secs());
+            matches.push(Candidate {
+                id: header.id,
+                imported_id: known.get(&key(&path, &root.environment)).cloned(),
+                path,
+                name,
+                updated,
+            });
+        }
+    }
+    matches.sort_unstable_by(|a, b| b.updated.cmp(&a.updated).then_with(|| a.id.cmp(&b.id)));
+    truncated |= matches.len() > MAX_MATCHES;
+    matches.truncate(MAX_MATCHES);
+    Ok(Json(json!({"sessions":matches,"truncated":truncated})))
+}
+
+struct ExportFile(PathBuf);
+
+impl Drop for ExportFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+pub(super) async fn export(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Value>> {
+    let (root, source, program) = {
+        let host = app.lock()?;
+        let session = store::session(&host.db, &id)?;
+        let source = session
+            .omp_file
+            .ok_or_else(|| ApiError::conflict("This session has no saved OMP history"))?;
+        if host
+            .live
+            .get(&id)
+            .is_some_and(|live| !live.settled || live.fork.is_some())
+        {
+            return Err(ApiError::conflict(
+                "Wait for the OMP session to settle before exporting",
+            ));
+        }
+        let root = store::root(&host.db, &session.workspace_id, &session.root_id)?;
+        let program = selected_program(&host, &root)?;
+        (root, source, program)
+    };
+    tokio::task::spawn_blocking(move || {
+        let (source, _) = validate_resume(&source, &root)?;
+        let dir = app.root.join("exports");
+        fs::create_dir_all(&dir)?;
+        let file = ExportFile(dir.join(format!("{}.html", Uuid::new_v4())));
+        let target = if let Some(wsl) = root.wsl()? {
+            wsl.translate_windows_path(&file.0)?
+        } else {
+            file.0.clone()
+        };
+        let selection = format!("--export={source}");
+        let target = target
+            .to_str()
+            .ok_or_else(|| ApiError::conflict("The OMP export path must be Unicode"))?;
+        probe(program, &[&selection, target])?;
+        let mut bytes = Vec::new();
+        fs::File::open(&file.0)?
+            .take(MAX_EXPORT + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_EXPORT {
+            return Err(ApiError::conflict(
+                "OMP export exceeds the 16 MiB download limit",
+            ));
+        }
+        let html = String::from_utf8(bytes)
+            .map_err(|_| ApiError::conflict("OMP returned a non-UTF-8 export"))?;
+        Ok(Json(json!({"filename":"omp-session.html","html":html})))
+    })
+    .await
+    .map_err(|_| ApiError::internal("Session export worker stopped"))?
+}

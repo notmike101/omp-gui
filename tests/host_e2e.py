@@ -1,5 +1,6 @@
 """Windows host acceptance with real OMP and a deterministic loopback model."""
 import argparse
+import base64
 from concurrent.futures import ThreadPoolExecutor
 import http.server
 import json
@@ -151,7 +152,30 @@ def main():
             wait_for(lambda: any(item["event"]["type"] == "session_settled"
                                  for item in host.request(independent_route + "/events")["events"]), "independent session settlement")
             assert host.request(base + "/events")["pending"][0]["id"] == dialog["id"]
-            assert host.request(independent_route + "/detach", {})["detached"]
+            def independent_file():
+                return next(row["omp_file"] for row in host.request("/v1/sessions") if row["id"] == independent["id"])
+
+            original = wait_for(independent_file, "independent canonical history")
+            fork_id = str(uuid.uuid4())
+            request = {"id": fork_id, "action": "fork", "data": {}}
+            assert host.request(independent_route + "/actions", request)["accepted"]
+            def fork_notice():
+                for item in host.request(independent_route + "/events")["events"]:
+                    event = item["event"]
+                    if event["type"] == "host_fork_error" or (
+                        event.get("id") == fork_id and event["type"] == "response"
+                        and (not event.get("success") or event.get("data", {}).get("cancelled"))
+                    ):
+                        raise AssertionError(f"OMP fork failed: {event}")
+                    if event["type"] == "host_session_forked":
+                        return event["session"]
+
+            forked = wait_for(fork_notice, "canonical OMP fork")
+            assert forked["id"] == fork_id and independent_file() == original
+            assert not os.path.samefile(forked["omp_file"], original)
+            assert not host.request(independent_route + "/events")["attached"]
+            assert host.request(independent_route + "/actions", request)["duplicate"]
+            assert host.request("/v1/sessions/" + fork_id + "/detach", {})["detached"]
 
             def answer(value):
                 try:
@@ -167,6 +191,21 @@ def main():
             wait_for(lambda: find_event(lambda event: event["type"] == "session_settled"), "session settlement")
             assert send("prompt", prompt, first_id)["duplicate"]
             wait_for(lambda: primary_session()["omp_file"], "canonical history path")
+            page_id = str(uuid.uuid4())
+            assert send("get_messages_page", {"limit": 1}, page_id)["accepted"]
+            page = wait_for(lambda: find_event(lambda e: e.get("id") == page_id and e["type"] == "response"), "first OMP history page")
+            assert page["success"] and len(page["data"]["messages"]) == 1
+            assert page["data"]["totalMessages"] > 1 and page["data"]["nextCursor"]
+            next_id = str(uuid.uuid4())
+            assert send("get_messages_page", {"cursor": page["data"]["nextCursor"], "limit": 1}, next_id)["accepted"]
+            following = wait_for(lambda: find_event(lambda e: e.get("id") == next_id and e["type"] == "response"), "next OMP history page")
+            assert following["success"] and following["data"]["messages"] != page["data"]["messages"]
+            listing = host.request(f"/v1/workspaces/{workspace['id']}/roots/{left['id']}/sessions")
+            assert any(row["imported_id"] == session["id"] for row in listing["sessions"]), listing
+            assert all(row["imported_id"] != independent["id"] for row in listing["sessions"])
+            exported = host.request(base + "/export", {})
+            payload = exported["html"].split('<script id="session-data" type="application/json">', 1)[1].split("</script>", 1)[0]
+            assert exported["filename"].endswith(".html") and b"Synthetic answer received." in base64.b64decode(payload)
             assert host.request(base + "/detach", {})["detached"]
             assert host.request(base + "/events")["attached"] is False
 

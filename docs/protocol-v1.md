@@ -11,10 +11,12 @@ Reference implementation is the Rust host. Desktop reads `%LOCALAPPDATA%\OMP GUI
 | GET / POST `/v1/workspaces` | List, or create using `project`, `name` and ordered absolute Windows `paths` or `roots:[{path,environment}]`. Environment is `windows` or `wsl:<distribution>` |
 | PATCH `/v1/workspaces/{id}` | Local-only edit with optional `expected` revision, `name`, `project` and a full ordered `roots` replacement. Keep a root's `id` for reorder or relocation. Omitting an ID in the replacement removes its collection reference and preserves files |
 | GET / POST `/v1/sessions` | List, or create using `workspace_id`, `root_id`, `name`, optional absolute OMP `resume` path, `model` selector and `context_root_ids` |
+| GET `/v1/workspaces/{id}/roots/{id}/sessions?q=` | Discover matching CLI histories under the active profile's standard sessions directory. Returns `sessions:[{id,path,name,updated,imported_id}]` and `truncated`. Import using `resume:path` on session creation |
 | PATCH `/v1/sessions/{id}` | Optional GUI-owned `name`, `pinned` and `archived`. Detach the engine before archiving |
 | GET `/v1/sessions/{id}/events?after=0` | Ordered envelopes `{seq,event}`, `cursor`, `epoch`, `gap`, `status`, current `pending` dialogs and `attached` |
 | POST `/v1/sessions/{id}/actions` | `{id,action,data}`. Use a fresh UUID per logical action. `accepted` means the host queued the command |
 | POST `/v1/sessions/{id}/detach` | Detach a settled engine so its canonical history can be opened in another process |
+| POST `/v1/sessions/{id}/export` | Export a saved, settled session through OMP. Returns `{filename,html}` as download data |
 | GET `/v1/workspaces/{id}/roots/{id}/files?path=` | List entries or preview a bounded UTF-8 text file under the selected root |
 | GET `/v1/workspaces/{id}/roots/{id}/review` | Selected checkout branch, porcelain status, unstaged and staged unified diffs |
 | POST `/v1/workspaces/{id}/roots/{id}/review` | Stage or unstage a literal file with `{kind,path,token}`. Use the current review token |
@@ -41,5 +43,7 @@ HTTP errors from host handlers carry `{error}`. Client input rejection by the HT
 Event ordering is per GUI session and host epoch. Send the last applied cursor and epoch on reconnect. On a gap, discard derived transcript state and request `get_messages`; use the authoritative pending-dialog list on each page. Unknown OMP event types can pass through. The bounded OMP v1 history response can fail for very large histories. History itself remains in OMP's session store.
 
 Correlate ordinary OMP responses using the UUID on the wire. For extension dialogs the on-wire ID belongs to OMP, and the outer UUID still identifies the host request. The host journals mutation claims before enqueueing to OMP. A repeated claim in the same session is acknowledged without producing a second side effect. After a crash a claim can have uncertain delivery. Inspect the canonical history before issuing a new logical request. One desktop or browser request can claim a pending dialog. Further answers receive a conflict.
+
+Use `get_messages_page` with optional `limit` and `cursor` to page chronological history. Discard partial snapshots on an OMP `stale_cursor` or `session_busy` response. `get_entries` and `get_tree` return OMP's canonical entry IDs. The `fork` action accepts optional `entryId` on a saved, settled engine; success publishes `host_session_forked` with the new GUI session object. The original remains available as a detached session. `navigate_tree` applies to the current history file.
 
 Use OMP's correlated `prompt_result` or a response with `data.agentInvoked:false` as the prompt outcome. `agent_end` tracks the run's yield, and `session_settled` tracks whether background work can still wake the session. Read raw OMP event fields against the pinned upstream contract. [OMP v19.3.0 JSON-RPC documentation](https://github.com/can1357/oh-my-pi/blob/v19.3.0/docs/rpc.md)

@@ -293,11 +293,14 @@ fn api_scope(method: &Method, path: &str) -> Option<Scope> {
     let parts: Vec<_> = path.trim_start_matches('/').split('/').collect();
     match (method, parts.as_slice()) {
         (&Method::GET, ["v1", "hello" | "workspaces" | "sessions" | "environments"])
-        | (&Method::GET, ["v1", "sessions", _, "events"]) => Some(Scope::View),
-        (&Method::POST, ["v1", "workspaces"]) => Some(Scope::CreateWorkspaces),
+        | (&Method::GET, ["v1", "sessions", _, "events"])
+        | (&Method::GET, ["v1", "workspaces", _, "roots", _, "sessions"]) => Some(Scope::View),
+        (&Method::POST, ["v1", "workspaces"]) | (&Method::PATCH, ["v1", "workspaces", _]) => {
+            Some(Scope::CreateWorkspaces)
+        }
         (&Method::POST, ["v1", "sessions"]) => Some(Scope::CreateSessions),
         (&Method::PATCH, ["v1", "sessions", _])
-        | (&Method::POST, ["v1", "sessions", _, "actions" | "detach"]) => {
+        | (&Method::POST, ["v1", "sessions", _, "actions" | "detach" | "export"]) => {
             Some(Scope::SessionActions)
         }
         (&Method::GET, ["v1", "engine"])

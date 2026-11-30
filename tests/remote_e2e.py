@@ -1,0 +1,242 @@
+"""Loopback API acceptance for remote access, using OMP 19.3.0 on Windows."""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+import http.client
+import http.server
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import tempfile
+import threading
+import uuid
+
+from host_e2e import Host, SyntheticModel, wait_for
+
+
+ORIGIN = "https://omp.example.test"
+PAIR = "/v1/remote/pairing"
+SCOPES = ["view", "create_sessions", "session_actions"]
+PROMPT = {"message": "Show the fixture form using the ask tool, then answer."}
+
+
+def request(port, route, *, method="GET", headers=None, body=None):
+    with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=10)) as connection:
+        connection.request(method, route, body=json.dumps(body) if body is not None else None,
+                           headers=headers or {})
+        response = connection.getresponse()
+        payload = response.read()
+        if response.getheader("Content-Type", "").startswith("application/json"):
+            payload = json.loads(payload)
+        return response.status, response.headers, payload
+
+
+def cookie(headers, name):
+    value = next(value for value in headers.get_all("Set-Cookie") if value.startswith(name + "="))
+    attributes = set(value.split("; ")[1:])
+    assert {"Path=/", "Secure", "HttpOnly", "SameSite=Strict"} <= attributes
+    assert not any(attribute.lower().startswith("domain=") for attribute in attributes)
+    return value.split(";", 1)[0]
+
+
+def action(kind, data):
+    return {"id": str(uuid.uuid4()), "action": kind, "data": data}
+
+
+def close_desktop(process, env, root):
+    # Send the native window-close request and require the normal desktop exit.
+    command = (
+        f"$p = Get-Process -Id {process.pid}; "
+        "if (!$p -or !$p.CloseMainWindow()) { exit 1 }"
+    )
+    powershell = str(Path(env["SYSTEMROOT"]) / "System32/WindowsPowerShell/v1.0/powershell.exe")
+    wait_for(lambda: subprocess.run(
+        [powershell, "-NoProfile", "-NonInteractive", "-Command", command],
+        env=env, cwd=root, capture_output=True, timeout=5, creationflags=subprocess.CREATE_NO_WINDOW,
+    ).returncode == 0, "desktop window close")
+    assert process.wait(timeout=15) == 0
+
+
+def exercise(host, desktop, env, root, port):
+    local_port = int(host.endpoint["url"].rsplit(":", 1)[1])
+    local_headers = {"Authorization": "Bearer " + host.endpoint["token"]}
+
+    def local(route, method="GET", body=None):
+        return request(local_port, route, method=method, body=body,
+                       headers={**local_headers, "Content-Type": "application/json"})
+
+    # Model the headers sent by Serve directly to its IPv4 loopback backend.
+    # shortcut: no proxy or TLS here, run the Android checklist for browser coverage.
+    forwarded = {
+        "Host": ORIGIN.removeprefix("https://"), "X-Forwarded-Proto": "https",
+        "Origin": ORIGIN, "Content-Type": "application/json",
+    }
+
+    def remote(route, method="GET", body=None, lease=""):
+        return request(port, route, method=method, body=body,
+                       headers={**forwarded, "Cookie": lease})
+
+    assert request(port, "/v1/hello")[0] == 403
+    assert remote("/v1/hello")[0] == 401
+    status, _, invite = local("/v1/remote/invites", "POST")
+    assert status == 201 and invite["url"].startswith(ORIGIN + "/#pair=")
+    payload = {"name": "Synthetic phone", "challenge": invite["url"].split("#pair=", 1)[1]}
+    status, headers, pairing = remote(PAIR, "POST", payload)
+    assert status == 201 and pairing["status"] == "pending"
+    assert remote(PAIR, "POST", payload)[0] == 410
+    pending = cookie(headers, "__Host-omp-pair")
+    assert remote(PAIR + "/claim", "POST", lease=pending)[0] == 409
+    approve = f'/v1/remote/pairings/{pairing["id"]}/approve'
+    assert remote(approve, "POST", {"code": pairing["code"], "scopes": SCOPES}, pending)[0] == 404
+    assert local(approve, "POST", {"code": pairing["code"], "scopes": SCOPES})[0] == 200
+    status, headers, device = remote(PAIR + "/claim", "POST", lease=pending)
+    assert status == 200 and device["scopes"] == SCOPES
+    assert remote(PAIR + "/claim", "POST", lease=pending)[0] == 404
+    lease = cookie(headers, "__Host-omp-remote")
+
+    def phone(route, method="GET", body=None):
+        return remote(route, method, body, lease)
+
+    def read_phone(route):
+        status, _, payload = phone(route)
+        assert status == 200, (route, status)
+        return payload
+
+    hello = read_phone("/v1/hello")
+    assert hello["engine"]["version"] == "19.3.0" and not hello["engine"]["error"]
+    assert phone("/v1/workspaces", "POST", {})[0] == 403
+    assert phone("/v1/shutdown", "POST", {})[0] == 404
+    workspace = host.request("/v1/workspaces", {
+        "project": "Synthetic", "name": "Remote acceptance", "paths": [str(root)],
+    })
+    status, _, session = phone("/v1/sessions", "POST", {
+        "workspace_id": workspace["id"], "root_id": workspace["roots"][0]["id"],
+        "name": "Remote fixture session",
+    })
+    assert status == 200, status
+    base = "/v1/sessions/" + session["id"]
+    events, actions = base + "/events", base + "/actions"
+    page = read_phone(events)
+    first = action("prompt", PROMPT)
+
+    # Confirm acceptance locally, then drop the client's connection without reading its reply.
+    with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=10)) as disconnected:
+        disconnected.request("POST", actions, json.dumps(first), {**forwarded, "Cookie": lease})
+        dialog = wait_for(lambda: next(iter(host.request(events)["pending"]), None), "real OMP form")
+    assert dialog["method"] == "form"
+    close_desktop(desktop, env, root)
+    assert read_phone("/v1/hello")["epoch"] == hello["epoch"]
+    resumed = read_phone(f'{events}?epoch={page["epoch"]}&after={page["cursor"]}')
+    assert resumed["attached"] and not resumed["gap"]
+    assert resumed["cursor"] > page["cursor"] and resumed["events"]
+    assert [entry["id"] for entry in resumed["pending"]] == [dialog["id"]]
+    status, _, duplicate = phone(actions, "POST", first)
+    assert status == 200 and duplicate["duplicate"]
+
+    def answer(value):
+        return action("extension_ui_response", {"id": dialog["id"], "data": {"answer": value}})
+
+    ready = threading.Barrier(2, timeout=10)
+
+    def submit(client, value):
+        body = answer(value)
+        ready.wait()
+        return client(actions, "POST", body)[0]
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        desktop_answer = pool.submit(submit, local, "desktop")
+        phone_answer = pool.submit(submit, phone, "phone")
+        assert sorted([desktop_answer.result(), phone_answer.result()]) == [200, 409]
+
+    def settled():
+        return any(item["event"]["type"] == "session_settled"
+                   for item in read_phone(events)["events"])
+
+    wait_for(settled, "real OMP settlement over remote API")
+    assert "Synthetic answer received." in json.dumps(read_phone(events))
+    second = action("prompt", PROMPT)
+    assert phone(actions, "POST", second)[2]["accepted"]
+    dialog = wait_for(lambda: next(iter(read_phone(events)["pending"]), None), "second OMP form")
+    assert local("/v1/remote/devices/" + device["id"], "DELETE")[0] == 200
+    assert phone("/v1/remote/me")[0] == 401
+    assert phone(events)[0] == 401
+    assert phone(actions, "POST", answer("revoked"))[0] == 401
+    assert host.request(events)["pending"][0]["id"] == dialog["id"]
+    assert local(actions, "POST", answer("local after revoke"))[0] == 200
+
+    def completed_after_revoke():
+        return any(event["type"] == "prompt_result" and event.get("id") == second["id"]
+                   and event["status"] == "completed"
+                   for event in (item["event"] for item in host.request(events)["events"]))
+
+    wait_for(completed_after_revoke, "accepted OMP work completed after revocation")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("bin_dir", type=Path, help="directory containing omp-host.exe and omp-gui.exe")
+    parser.add_argument("omp", type=Path)
+    args = parser.parse_args()
+    omp = args.omp.resolve(strict=True)
+    host_exe = (args.bin_dir / "omp-host.exe").resolve(strict=True)
+    desktop_exe = (args.bin_dir / "omp-gui.exe").resolve(strict=True)
+    with tempfile.TemporaryDirectory(prefix="omp-remote-e2e-", ignore_cleanup_errors=True) as scratch, \
+            http.server.ThreadingHTTPServer(("127.0.0.1", 0), SyntheticModel) as model:
+        root = Path(scratch)
+        home = root / "home"
+        agent = home / "agent"
+        agent.mkdir(parents=True)
+        workspace = root / "Synthetic workspace"
+        workspace.mkdir()
+        (agent / "models.yml").write_text(f"""providers:
+  fixture:
+    baseUrl: http://127.0.0.1:{model.server_port}/v1
+    api: openai-completions
+    apiKey: fixture-only
+    models:
+      - id: fixture-model
+        name: Fixture Model
+        contextWindow: 32768
+        maxTokens: 1024
+""", encoding="utf-8")
+        system_root = os.environ["SYSTEMROOT"]
+        env = {name: str(home) for name in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP")}
+        env.update(SYSTEMROOT=system_root, WINDIR=system_root,
+                   COMSPEC=str(Path(system_root) / "System32/cmd.exe"),
+                   PATH=str(Path(system_root) / "System32"),
+                   OMP_GUI_OMP=str(omp), PI_CODING_AGENT_DIR=str(agent),
+                   OMP_GUI_DATA_DIR=str(root / "gui"), OMP_REMOTE_ORIGIN=ORIGIN)
+        with socket.socket() as reservation:
+            reservation.bind(("127.0.0.1", 0))
+            port = reservation.getsockname()[1]
+        env["OMP_REMOTE_PORT"] = str(port)
+        worker = threading.Thread(target=model.serve_forever, daemon=True)
+        worker.start()
+        host = desktop = None
+        try:
+            host = Host(host_exe, env, workspace)
+            desktop = subprocess.Popen([desktop_exe], env=env, cwd=workspace)
+            try:
+                exercise(host, desktop, env, workspace, port)
+            finally:
+                if desktop.poll() is None:
+                    desktop.kill()
+                    desktop.wait(timeout=15)
+        finally:
+            try:
+                if host is not None:
+                    try:
+                        host.close()
+                    finally:
+                        host.kill()
+            finally:
+                model.shutdown()
+                worker.join()
+    print("PASS: loopback pairing, desktop close, real OMP disconnect/retry, race, and revocation")
+
+
+if __name__ == "__main__":
+    main()

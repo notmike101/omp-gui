@@ -162,7 +162,7 @@ fn list_models(omp: &impl Fn() -> Command) -> io::Result<Vec<ModelChoice>> {
     Ok(catalog.models)
 }
 
-fn probe(omp: &impl Fn() -> Command, args: &[&str]) -> io::Result<(Vec<u8>, Vec<u8>)> {
+pub(crate) fn probe(omp: &impl Fn() -> Command, args: &[&str]) -> io::Result<(Vec<u8>, Vec<u8>)> {
     let mut command = omp();
     crate::workspace::hidden(&mut command);
     let mut child = command

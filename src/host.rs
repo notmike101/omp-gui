@@ -1,4 +1,5 @@
 mod engines;
+mod history;
 mod operations;
 mod providers;
 mod session;
@@ -187,6 +188,7 @@ struct Live {
     started_from: String,
     ready: bool,
     environment: String,
+    fork: Option<session::Fork>,
 }
 
 fn api() -> Router<App> {
@@ -198,6 +200,11 @@ fn api() -> Router<App> {
         .route("/v1/sessions", get(sessions).post(add_session))
         .route("/v1/sessions/{id}", patch(session::metadata))
         .route("/v1/sessions/{id}/events", get(events))
+        .route("/v1/sessions/{id}/export", post(history::export))
+        .route(
+            "/v1/workspaces/{workspace}/roots/{root}/sessions",
+            get(history::discover),
+        )
         .route("/v1/sessions/{id}/actions", post(action))
         .route("/v1/sessions/{id}/detach", post(detach))
         .route("/v1/engine", get(engines::status))
@@ -505,29 +512,8 @@ fn validate_resume(path: &str, root: &Root) -> Result<(String, String)> {
         return Err(ApiError::bad("Choose an absolute OMP session .jsonl file"));
     }
     let file = history_location(path, &root.environment)?;
-    let mut reader = BufReader::new(fs::File::open(&file)?).take(128 * 1024);
-    let mut read_header = || -> Result<Value> {
-        let mut line = String::new();
-        reader.read_line(&mut line)?;
-        serde_json::from_str(&line).map_err(|_| ApiError::bad("Invalid OMP session header"))
-    };
-    let mut header = read_header()?;
-    if header["type"] == "title" {
-        header = read_header()?;
-    }
-    let recorded = header["cwd"]
-        .as_str()
-        .ok_or_else(|| ApiError::bad("OMP session header has no working directory"))?;
-    let omp_id = header["id"]
-        .as_str()
-        .filter(|id| !id.is_empty() && id.len() <= 128)
-        .ok_or_else(|| ApiError::bad("OMP session header has no valid ID"))?;
-    let correct_root = if root.environment == "windows" {
-        workspace::canonical_dir(FsPath::new(recorded))? == workspace::canonical_dir(&root.path)?
-    } else {
-        FsPath::new(recorded) == root.path
-    };
-    if header["type"] != "session" || !correct_root {
+    let header = history::read_header(&file)?;
+    if !history::same_root(&header, root)? {
         return Err(ApiError::bad(
             "The OMP session belongs to a different working directory",
         ));
@@ -537,7 +523,7 @@ fn validate_resume(path: &str, root: &Root) -> Result<(String, String)> {
     } else {
         path.into()
     };
-    Ok((selected, omp_id.into()))
+    Ok((selected, header.id))
 }
 
 async fn add_session(
