@@ -243,6 +243,48 @@ def exercise(host, desktop, env, root, port, *, origin=ORIGIN, tls_connection=No
 
     wait_for(completed_after_revoke, "accepted OMP work completed after revocation")
 
+    history_page = actions.removesuffix("/actions") + "/history-page"
+    page_request = {"id": str(uuid.uuid4()), "limit": 1}
+    assert remote(history_page, "POST", page_request)[0] == 401
+    status, _, invite = local("/v1/remote/invites", "POST")
+    assert status == 201
+    status, headers, viewer = remote(PAIR, "POST", {"name": "Synthetic viewer",
+        "challenge": invite["url"].split("#pair=", 1)[1]})
+    assert status == 201
+    pending = cookie(headers, "__Host-omp-pair")
+    assert local(f'/v1/remote/pairings/{viewer["id"]}/approve', "POST",
+                 {"code": viewer["code"], "scopes": ["view"]})[0] == 200
+    status, headers, viewer = remote(PAIR + "/claim", "POST", lease=pending)
+    assert status == 200 and viewer["scopes"] == ["view"]
+    view_lease = cookie(headers, "__Host-omp-remote")
+    assert remote(actions, "POST", first, view_lease)[0] == 403
+    assert remote(history_page, "POST", {**page_request, "action": "prompt"}, view_lease)[0] == 422
+    assert remote(history_page, "POST", {**page_request, "limit": 129}, view_lease)[0] == 400
+
+    def read_history_page(body):
+        assert remote(history_page, "POST", body, view_lease)[0] == 200
+
+        def response():
+            status, _, journal = remote(events, lease=view_lease)
+            assert status == 200
+            return next((item["event"] for item in journal["events"]
+                         if item["event"].get("id") == "view-history:" + body["id"]), None)
+
+        result = wait_for(response, "real OMP history page for a View device")
+        assert result["command"] == "get_messages_page" and result["success"]
+        return result["data"]
+
+    page = read_history_page(page_request)
+    assert len(page["messages"]) == 1 and page["nextCursor"]
+    following = read_history_page({"id": str(uuid.uuid4()), "limit": 1, "cursor": page["nextCursor"]})
+    assert len(following["messages"]) == 1 and following["messages"] != page["messages"]
+    assert local(actions.removesuffix("/actions") + "/detach", "POST", {})[0] == 200
+    assert remote(history_page, "POST", page_request, view_lease)[0] == 409
+    assert host.request(events)["attached"] is False
+    assert local('/v1/remote/devices/' + viewer["id"], "DELETE")[0] == 200
+    assert remote(events, lease=view_lease)[0] == 401
+    print("PASS: View device paged real OMP history and could not mutate or attach an engine", flush=True)
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

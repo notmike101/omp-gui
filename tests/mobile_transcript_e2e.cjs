@@ -18,6 +18,7 @@ const messages = Array.from({length: 3000}, (_, index) => ({
 }));
 const historyRequests = [];
 let revoked = false;
+let viewing = false;
 
 function emit(event) {
   events.push({seq: events.length + 1, event});
@@ -36,15 +37,20 @@ const server = http.createServer(async (request, response) => {
     response.writeHead(200, {"Content-Type": mime});
     return response.end(content);
   }
-  if (route === "/v1/remote/me") return reply({name: "Fixture", scopes: ["view", "session_actions"]});
-  if (route === "/v1/hello") return reply({version: 1, capabilities: ["workspaces", "sessions"]});
+  if (route === "/v1/remote/me") return reply({name: "Fixture", scopes: viewing ? ["view"] : ["view", "session_actions"]});
+  if (route === "/v1/hello") return reply({version: 1, capabilities: ["workspaces", "sessions", "view-history"]});
   if (route === "/v1/workspaces") return reply([{id: "w", project: "Synthetic", name: "Root", roots: [root]}]);
   if (route === "/v1/sessions") return reply([session]);
   if (route === "/v1/sessions/s/draft") return reply({revision: 0, text: ""});
-  if (route === "/v1/sessions/s/actions") {
+  if (route === "/v1/sessions/s/actions" || route === "/v1/sessions/s/history-page") {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
-    const {id, action, data} = JSON.parse(Buffer.concat(chunks));
+    const input = JSON.parse(Buffer.concat(chunks));
+    const viewPage = route.endsWith("/history-page");
+    assert.equal(viewPage, viewing, "View devices may only use the read-only history route");
+    const {id, action, data} = viewPage ?
+      {id: `view-history:${input.id}`, action: "get_messages_page", data: input} : input;
+    if (viewPage) assert.equal(input.action, undefined);
     assert.notEqual(action, "get_messages", "client must not request an unbounded snapshot");
     if (action === "get_messages_page") {
       historyRequests.push(data);
@@ -150,6 +156,27 @@ async function main() {
     console.log(`Visible fixture snapshot ${Math.round(firstMs)} ms, next update ${Math.round(updateMs)} ms. Includes polling.`);
     console.log("PASS tool arguments and failed output expand in the conversation");
     console.log("PASS command output is selectable session text and clears on revocation");
+    await page.close();
+    viewing = true;
+    revoked = false;
+    events.length = historyRequests.length = 0;
+    const viewer = await browser.newPage({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true});
+    viewer.setDefaultTimeout(8000);
+    viewer.on("pageerror", error => errors.push(error.message));
+    await viewer.goto(`http://127.0.0.1:${server.address().port}`);
+    await viewer.getByRole("button", {name: /Synthetic transcript/}).tap();
+    await viewer.locator("#messages").getByText(/Synthetic row #2999/).waitFor();
+    assert.equal(historyRequests.length, 24);
+    assert(await viewer.locator("#composer").isHidden());
+    await viewer.locator("#session-history summary").tap();
+    assert(await viewer.locator("#fork-session").isHidden());
+    assert(await viewer.locator("#export-session").isHidden());
+    await viewer.getByRole("button", {name: "Load transcript"}).tap();
+    await viewer.locator("#history-transcript").getByText(/Synthetic row #49 /).waitFor();
+    await viewer.getByRole("button", {name: "Next page"}).tap();
+    await viewer.locator("#history-transcript").getByText(/Synthetic row #50 /).waitFor();
+    assert.deepEqual(errors, []);
+    console.log("PASS View device restored and browsed history without session controls");
   } finally {
     await browser.close();
   }

@@ -30,6 +30,7 @@ const button = (label, click) => {
 };
 const has = (scope) => state.device?.scopes.includes(scope);
 const supports = (capability) => !state.capabilities || state.capabilities.includes(capability);
+const canViewHistory = (active) => active?.attached && has("view") && supports("view-history");
 const encode = encodeURIComponent;
 const imageTypes = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 const maxImageBytes = 680 * 1024;
@@ -706,6 +707,19 @@ async function poll(active) {
     }
     active.cursor = page.cursor;
     active.events.splice(0, Math.max(0, active.events.length - 60));
+    for (const [id, request] of active.pendingActions) {
+      if (!request.viewDeadline || (page.attached && performance.now() < request.viewDeadline)) continue;
+      active.pendingActions.delete(id);
+      const message = page.attached ? "OMP did not return the transcript page. Try Load transcript again." : "OMP detached before returning the transcript page.";
+      if (request.restore && active.recovering === request.restore) {
+        active.recovering = null;
+        active.actionStatus = message;
+      }
+      if (active.historyRequest === id) {
+        active.historyRequest = null;
+        setStatus("history-status", message);
+      }
+    }
     if (Array.isArray(page.pending)) {
       const pending = new Set(page.pending.map(({id}) => id));
       for (const id of active.dialogs.keys()) if (!pending.has(id)) active.dialogs.delete(id);
@@ -722,8 +736,10 @@ async function poll(active) {
       active.initialState = false;
       if (!savedDetached) await sendAction("get_state", {}, active);
     }
-    if (has("session_actions") && !active.archived && !active.metadataBusy && !savedDetached && !active.recovering &&
-        (page.gap || active.historyAfterSettle && active.status === "idle")) {
+    const firstView = active.initialState && canViewHistory(active);
+    if ((has("session_actions") || canViewHistory(active)) && !active.archived && !active.metadataBusy &&
+        !savedDetached && !active.recovering && (firstView || page.gap || active.historyAfterSettle && active.status === "idle")) {
+      active.initialState = false;
       active.historyAfterSettle = false;
       restoreConversation(active);
     }
@@ -873,7 +889,10 @@ function handleResponse(active, event) {
     return;
   }
   if (event.command === "get_messages_page" && event.id === "host:history") {
-    if (event.success && has("session_actions") && !active.recovering) restoreConversation(active, event.data);
+    if (event.success && (has("session_actions") || canViewHistory(active)) && !active.recovering) {
+      if (!has("session_actions")) active.initialState = false;
+      restoreConversation(active, event.data);
+    }
     return;
   }
   if (request?.subagent) {
@@ -961,7 +980,7 @@ function handleResponse(active, event) {
       (data?.aborted ? "Stopped the current work and delivered the queue." : "No work was stopped.");
     setStatus("queue-status", status);
   }
-  if (request && event.command !== "prompt") active.actionStatus = `${event.command.replaceAll("_", " ")} completed.`;
+  if (request && !request.history && event.command !== "prompt") active.actionStatus = `${event.command.replaceAll("_", " ")} completed.`;
   else if (request && data?.agentInvoked === false) active.actionStatus = "OMP command completed.";
 }
 
@@ -1076,7 +1095,7 @@ function renderSession(changed = true) {
   if (!writable) renderSessionStats();
   if ((!writable || active.archived) && active?.subagents) resetSubagentPanel();
   $("session-metadata").hidden = !writable;
-  $("session-history").hidden = !writable || !supports("sessions");
+  $("session-history").hidden = !(writable || canViewHistory(active)) || !supports("sessions");
   renderHistoryControls(active);
   $("pin-session").textContent = active?.pinned ? "Unpin" : "Pin";
   $("archive-session").textContent = active?.archived ? "Restore" : "Archive";
@@ -1085,6 +1104,7 @@ function renderSession(changed = true) {
     $(id).disabled = Boolean(active?.metadataBusy);
   }
   setStatus("event-gap", active?.recovering ? "Loading saved conversation…" :
+    !writable && active?.actionStatus ? active.actionStatus :
     active?.gap ? "Some live events expired. Refresh the transcript to recover saved messages." : "");
   const tools = active?.attached ? [...active.runningTools.values()] : [];
   const running = tools.length ? `Running tools · ${tools.slice(0, 8).join(", ")}${tools.length > 8 ? ` and ${tools.length - 8} more` : ""}` : "";
@@ -1739,12 +1759,18 @@ function resetSessionHistory() {
 
 function renderHistoryControls(active) {
   const busy = Boolean(active?.historyRequest || state.forks.has(active?.id));
-  for (const id of ["load-transcript", "load-entries", "load-tree", "fork-session"]) {
+  const writable = has("session_actions");
+  const readable = writable || canViewHistory(active);
+  $("load-transcript").hidden = !readable || Boolean(active?.archived);
+  $("load-transcript").disabled = busy;
+  $("export-session").hidden = !writable;
+  for (const id of ["load-entries", "load-tree", "fork-session"]) {
     $(id).disabled = busy;
-    $(id).hidden = Boolean(active?.archived);
+    $(id).hidden = !writable || Boolean(active?.archived);
   }
   const entry = $("tree-entry").value;
-  $("navigate-tree").disabled = $("fork-entry").disabled = busy || !entry;
+  $("navigate-tree").hidden = $("fork-entry").hidden = !writable;
+  $("navigate-tree").disabled = $("fork-entry").disabled = !writable || busy || !entry;
   $("history-previous").disabled = busy || !active?.historyIndex;
   $("history-next").disabled = busy || !active?.pageCursors[active.historyIndex + 1];
 }
@@ -1752,6 +1778,7 @@ function renderHistoryControls(active) {
 async function requestHistory(action, data = {}, index = 0, flatTree = false) {
   const active = state.active;
   if (!active || active.historyRequest || state.forks.has(active.id)) return;
+  if (!has("session_actions") && !(action === "get_messages_page" && canViewHistory(active))) return;
   setStatus("history-status", "Waiting for OMP…");
   try {
     await sendAction(action, data, active, {history: {index, flatTree}});
@@ -1879,9 +1906,12 @@ async function exportSession() {
 
 async function sendAction(action, data = {}, active = state.active, context = {}) {
   if (!active || active.archived || state.active !== active) return;
-  const id = crypto.randomUUID();
+  const uuid = crypto.randomUUID();
+  const viewHistory = action === "get_messages_page" && !has("session_actions") && canViewHistory(active);
+  const id = viewHistory ? `view-history:${uuid}` : uuid;
   active.pendingActions.set(id, {
     action, data: context.submission ? {} : data, ...context,
+    ...(viewHistory ? {viewDeadline: performance.now() + 15000} : {}),
   });
   if (context.submission) {
     context.submission.id = id;
@@ -1898,7 +1928,8 @@ async function sendAction(action, data = {}, active = state.active, context = {}
   }
   if (active.pendingActions.size > 120) active.pendingActions.delete(active.pendingActions.keys().next().value);
   try {
-    const reply = await api(`${sessionPath(active.id)}/actions`, "POST", {id, action, data});
+    const route = `${sessionPath(active.id)}/${viewHistory ? "history-page" : "actions"}`;
+    const reply = await api(route, "POST", viewHistory ? {id: uuid, ...data} : {id, action, data});
     if (!reply.accepted) throw new Error("The host did not accept the action.");
     if (!context.subagent && !context.restore && state.active === active && active.pendingActions.has(id)) {
       active.actionStatus = "Accepted. Waiting for OMP.";

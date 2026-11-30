@@ -208,6 +208,7 @@ pub(super) fn ensure_live(app: &App, host: &mut Host, session: &store::Session) 
             environment: session.environment.clone(),
             fork: None,
             mcp_check: None,
+            view_history: None,
         },
     );
     store::status(&host.db, &session.id, "starting")?;
@@ -269,6 +270,15 @@ fn receive(host: &mut Host, id: &str, generation: Uuid, event: EngineEvent) {
     }
     let kind = frame["type"].as_str().unwrap_or_default();
     let frame_id = frame["id"].as_str().unwrap_or_default();
+    if kind == "response"
+        && frame["command"] == "get_messages_page"
+        && live
+            .view_history
+            .as_ref()
+            .is_some_and(|(request, _)| request == frame_id)
+    {
+        live.view_history = None;
+    }
     if kind == "command_output"
         && let Some(check) = &mut live.mcp_check
     {
@@ -584,6 +594,61 @@ pub(super) async fn events(
         "pending":pending, "attached":host.live.contains_key(&id),
         "interruption_reason":session.interruption_reason
     })))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ViewHistoryPage {
+    id: Uuid,
+    cursor: Option<String>,
+    limit: u16,
+}
+
+pub(super) async fn history_page(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    Json(input): Json<ViewHistoryPage>,
+) -> Result<Json<Value>> {
+    if !(1..=128).contains(&input.limit)
+        || input
+            .cursor
+            .as_ref()
+            .is_some_and(|cursor| cursor.is_empty() || cursor.len() > 2048)
+    {
+        return Err(ApiError::bad(
+            "Use a valid OMP page cursor and a limit between 1 and 128",
+        ));
+    }
+    let mut host = app.lock()?;
+    if host.stopping {
+        return Err(ApiError::conflict("Host is shutting down"));
+    }
+    let live = host
+        .live
+        .get_mut(&id)
+        .filter(|live| live.ready && live.fork.is_none())
+        .ok_or_else(|| {
+            ApiError::conflict("Attach this session to OMP before viewing its transcript")
+        })?;
+    if live
+        .view_history
+        .as_ref()
+        .is_some_and(|(_, submitted)| submitted.elapsed().as_secs() < 10)
+    {
+        return Err(ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "OMP is already reading a transcript page".into(),
+        ));
+    }
+    // View requests share the event feed with session actions. Use a distinct ID namespace.
+    let request = format!("view-history:{}", input.id);
+    let mut frame = json!({"type":"get_messages_page","id":request,"limit":input.limit});
+    if let Some(cursor) = input.cursor {
+        frame["cursor"] = json!(cursor);
+    }
+    live.engine.send(&frame)?;
+    live.view_history = Some((request, std::time::Instant::now()));
+    Ok(Json(json!({"accepted":true})))
 }
 
 #[derive(Deserialize)]

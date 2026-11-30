@@ -14,6 +14,7 @@ Reference implementation is the Rust host. Desktop reads `%LOCALAPPDATA%\OMP GUI
 | GET `/v1/workspaces/{id}/roots/{id}/sessions?q=` | Discover matching CLI histories under the active profile's standard sessions directory. Returns `sessions:[{id,path,name,updated,imported_id}]` and `truncated`. Import using `resume:path` on session creation |
 | PATCH `/v1/sessions/{id}` | Optional GUI-owned `name`, `pinned` and `archived`. Detach the engine before archiving |
 | GET `/v1/sessions/{id}/events?after=0` | Ordered envelopes `{seq,event}`, `cursor`, `epoch`, `gap`, `status`, `interruption_reason`, current `pending` dialogs and `attached` |
+| POST `/v1/sessions/{id}/history-page` | With the `view-history` capability, send `{id,limit,cursor?}` with a UUID, limit 1–128, and optional OMP cursor. Requires View. Accepts a read from an attached engine and publishes an OMP `get_messages_page` response to the event feed under `view-history:<uuid>`. The request never attaches an engine. |
 | POST `/v1/sessions/{id}/actions` | `{id,action,data}`. Use a fresh UUID per logical action. `accepted` means the host queued the command |
 | POST `/v1/sessions/{id}/detach` | Detach a settled engine so its canonical history can be opened in another process |
 | POST `/v1/sessions/{id}/export` | Export a saved, settled session through OMP. Returns `{filename,html}` as download data |

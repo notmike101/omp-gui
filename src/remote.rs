@@ -308,6 +308,7 @@ fn api_scope(method: &Method, path: &str) -> Option<Scope> {
     match (method, parts.as_slice()) {
         (&Method::GET, ["v1", "hello" | "workspaces" | "sessions" | "environments"])
         | (&Method::GET, ["v1", "sessions", _, "events"])
+        | (&Method::POST, ["v1", "sessions", _, "history-page"])
         | (&Method::GET, ["v1", "workspaces", _, "roots", _, "sessions"]) => Some(Scope::View),
         (&Method::POST, ["v1", "workspaces"]) | (&Method::PATCH, ["v1", "workspaces", _]) => {
             Some(Scope::CreateWorkspaces)
@@ -759,6 +760,14 @@ mod tests {
         assert_eq!(
             api_scope(&Method::GET, "/v1/environments"),
             Some(Scope::View)
+        );
+        assert_eq!(
+            api_scope(&Method::POST, "/v1/sessions/test/history-page"),
+            Some(Scope::View)
+        );
+        assert_eq!(
+            api_scope(&Method::POST, "/v1/sessions/test/actions"),
+            Some(Scope::SessionActions)
         );
         assert_eq!(api_scope(&Method::GET, "/v1/engine"), Some(Scope::Admin));
         assert_eq!(
