@@ -47,6 +47,16 @@ No usable alternate certificate and LAN origin were found. The Windows personal 
 
 The Windows HTTPS client also passed the full remote API exercise through the private LAN listener with chain and IP validation enabled. It paired through one approved invitation, closed the native desktop during an OMP turn, dropped and reconnected a TLS client, raced two answers, revoked the device, and completed accepted work locally. Trusted Android Chrome navigation and its browser acceptance scenarios remain unverified.
 
+A failed revocation run returned a fixture-generated 502. Instrumenting the proxy reproduced Windows error 10053 while reading the host response headers. The fixture now buffers its bounded upstream request headers and body together. Twelve runs passed with that change under concurrent load. The revocation checks require HTTP 403 and report the scope and actual status on failure.
+
+The disposable Android Studio AVD reached the same workstation LAN address with a TCP connection to the running fixture. The check used Android Toybox with a three-second connection timeout and sent no application data. Reproduce it against the one private listener started by the fixture:
+
+```powershell
+adb -s <disposable-emulator-id> shell toybox nc -4 -n -z -w 3 <fixture-LAN-IPv4> <fixture-port>
+```
+
+A successful TCP probe confirms the AVD can reach the LAN listener. Chrome TLS trust, pairing, and in-browser recovery must still pass on Android.
+
 ### Reproduce on an interactive Windows desktop
 
 1. Identify the private IPv4 address of the physical LAN adapter with `Get-NetIPConfiguration`. Start a disposable Android Studio AVD with Chrome from Device Manager. The URL in this test uses the physical LAN address. Android's `10.0.2.2` address is a special alias for the host loopback interface. [Android Emulator network addresses](https://developer.android.com/studio/run/emulator-networking-address)

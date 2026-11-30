@@ -79,6 +79,27 @@ else:
     (certificates/'ca.pem').write_bytes(ca.public_bytes(serialization.Encoding.PEM))
     (certificates/'leaf.pem').write_bytes(leaf.public_bytes(serialization.Encoding.PEM))
     (certificates/'leaf.key').write_bytes(leaf_key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+class BufferedFixtureConnection(http.client.HTTPConnection):
+    # The host can reject a revoked request as soon as it receives headers.
+    # Buffer the bounded fixture request so Python does not send its body on a closing socket.
+    request_parts = None
+
+    def request(self, method, url, body=None, headers=None, *, encode_chunked=False):
+        self.request_parts = []
+        try:
+            super().request(method, url, body, headers or {}, encode_chunked=encode_chunked)
+            request_bytes = b"".join(self.request_parts)
+        finally:
+            self.request_parts = None
+        super().send(request_bytes)
+
+    def send(self, data):
+        if self.request_parts is None:
+            super().send(data)
+        else:
+            self.request_parts.append(data)
+
+
 class Proxy(http.server.BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
     def log_message(self, *args): pass
@@ -102,12 +123,13 @@ class Proxy(http.server.BaseHTTPRequestHandler):
             return
         headers = {key:self.headers[key] for key in ('Cookie','Origin','Content-Type','Accept') if key in self.headers}
         headers.update({'Host':authority,'X-Forwarded-Proto':'https'})
-        with closing(http.client.HTTPConnection('127.0.0.1', remote_port, timeout=12)) as conn:
+        with closing(BufferedFixtureConnection('127.0.0.1', remote_port, timeout=12)) as conn:
             try:
                 conn.request(self.command,self.path,body=self.rfile.read(length) if length else None,headers=headers)
                 res = conn.getresponse()
                 body = res.read()
-            except OSError:
+            except OSError as error:
+                print(f"Fixture proxy upstream error: {type(error).__name__} ({error.errno})", flush=True)
                 self.send_error(502)
                 return
         self.send_response(res.status)
