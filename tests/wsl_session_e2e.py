@@ -28,6 +28,7 @@ ANSWER = "Synthetic answer received."
 PROMPT = "Use the ask tool to display the WSL fixture form, then answer."
 MODEL_SOURCE = Path(__file__).resolve().parent / "fixtures/omp/probe.py"
 ECHO_SOURCE = Path(__file__).resolve().parent / "fixtures/mcp_echo.py"
+PLUGIN_SOURCE = Path(__file__).resolve().parent / "fixtures/omp/fixture-tui.ts"
 MCP_SERVER = "wsl-fixture"
 
 MODEL_SERVER = """
@@ -333,6 +334,31 @@ def exercise(executable, scratch, env, data, linux, distro, fixture, selected, r
         print("PASS WSL UNC preview and editor launch with one qualified file-and-line argument", flush=True)
 
         management = root_route + "/management"
+
+        def plugin_edit(action_name, target="fixture-plugin@fixture-market", plugin_scope="project"):
+            assert request(management + "/plugin", {
+                "action": action_name, "target": target, "scope": plugin_scope, "confirmed": True,
+            }) == {"ok": True}
+
+        def installed_plugins():
+            return request(management)["plugins"]["marketplace"]
+
+        def plugin_commands():
+            check = action(request, base, "get_commands")
+            result = wait_for(lambda: event(request, base, lambda item:
+                              item["type"] == "response" and item.get("id") == check), "guest commands")
+            assert result["success"], result
+            return {command["name"] for command in result["data"]["commands"]}
+
+        plugin_edit("marketplace_add", "./marketplace", "user")
+        plugin_edit("install")
+        plugin, = installed_plugins()
+        assert plugin["scope"] == "project" and plugin["entries"][0].get("enabled", True) is True
+        plugin_edit("disable")
+        assert not installed_plugins()[0]["entries"][0]["enabled"]
+        plugin_edit("enable")
+        assert installed_plugins()[0]["entries"][0].get("enabled", True) is True
+
         def mcp_config(value):
             assert request(management + "/config", {
                 "scope": "project", "kind": "mcp", "key": MCP_SERVER, "value": value, "confirmed": True,
@@ -387,6 +413,7 @@ def exercise(executable, scratch, env, data, linux, distro, fixture, selected, r
         assert result["status"] == "completed", result
         wait_for(lambda: event(request, base, lambda item: item["type"] == "session_settled"),
                  "OMP session settlement")
+        assert "fixture-tui" in plugin_commands()
         check = action(request, base, "mcp_check", {"server": MCP_SERVER})
         checked = wait_for(lambda: event(request, base, lambda item:
                            item["type"] == "response" and item.get("id") == check), "guest MCP connection")
@@ -409,6 +436,9 @@ def exercise(executable, scratch, env, data, linux, distro, fixture, selected, r
             f"OMP recorded working directory {header.get('cwd')!r}, expected {repo!r}")
         assert request(base + "/detach", {})["detached"]
         assert not request(base + "/events")["attached"]
+        plugin_edit("uninstall")
+        plugin_edit("marketplace_remove", "fixture-market", "user")
+        assert not installed_plugins()
         mcp_config({"enabled": False})
         (_, disabled), = echo_sources()
         assert not disabled["enabled"]
@@ -431,6 +461,8 @@ def exercise(executable, scratch, env, data, linux, distro, fixture, selected, r
                          "resumed OMP state")
         assert state["success"] and state["data"]["sessionId"] == header["id"]
         assert state["data"]["sessionFile"] == history
+        assert "fixture-tui" not in plugin_commands()
+        print("PASS WSL project plugin lifecycle and live extension command discovery", flush=True)
         assert all(not tool["name"].endswith("_echo") for tool in state["data"]["dumpTools"])
         assert linux("cat", "--", trace) == disabled_trace
         mcp_config(None)
@@ -540,6 +572,16 @@ def main():
         assert linux(selected, "--version").strip() == "omp/" + VERSION
         put(fixture + "/model.py", MODEL_SOURCE.read_text(encoding="utf-8"))
         put(fixture + "/mcp echo.py", ECHO_SOURCE.read_text(encoding="utf-8"))
+        market = repo + "/marketplace"
+        linux("mkdir", "-p", "--", market + "/.omp-plugin", market + "/package")
+        put(market + "/.omp-plugin/marketplace.json", json.dumps({
+            "name": "fixture-market", "owner": {"name": "Fixture"},
+            "plugins": [{"name": "fixture-plugin", "source": "./package", "version": "1.0.0"}],
+        }))
+        put(market + "/package/package.json", json.dumps({
+            "name": "fixture-plugin", "version": "1.0.0", "omp": {"extensions": ["./index.ts"]},
+        }))
+        put(market + "/package/index.ts", PLUGIN_SOURCE.read_text(encoding="utf-8"))
 
         def git(*command):
             return linux("/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "HOME=" + fixture + "/home",

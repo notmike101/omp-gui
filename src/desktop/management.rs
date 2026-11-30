@@ -867,16 +867,22 @@ fn inventory(ui: &mut egui::Ui, data: &Value, tab: Tab, search: &str) -> Option<
                 let id = field(plugin, "id");
                 let scope = field(plugin, "scope");
                 let entry = &plugin["entries"][0];
+                let active = entry["enabled"].as_bool().unwrap_or(true);
                 let detail = format!(
                     "{} · Marketplace · {} · {}",
                     label(SCOPES, scope),
                     field(entry, "version"),
-                    enabled(&entry["enabled"])
+                    if active { "Enabled" } else { "Disabled" }
                 );
                 row(
                     id,
                     &detail,
-                    Some(Draft::new(tab, scope, plugin_toggle(&entry["enabled"]), id)),
+                    Some(Draft::new(
+                        tab,
+                        scope,
+                        if active { "disable" } else { "enable" },
+                        id,
+                    )),
                 );
             }
         }
@@ -917,12 +923,26 @@ mod tests {
             }},
             "mcp":[{"scope":"project","path":".omp/mcp.json","editable":true,"servers":[
                 {"name":"local-fixture","transport":"stdio","enabled":false,"env":{"SECRET":"private-marker"}}
-            ]}]
+            ]}],
+            "plugins":{"marketplace":[
+                {"id":"default-plugin@fixture","scope":"project","entries":[{"version":"1.0.0"}]},
+                {"id":"disabled-plugin@fixture","scope":"project","entries":[{"version":"1.0.0","enabled":false}]}
+            ]}
         });
         let ctx = egui::Context::default();
         for (tab, query, expected) in [
             (Tab::Settings, "FiXtUrE searchable", "fixture.option"),
             (Tab::Mcp, "local-fixture disabled", "local-fixture"),
+            (
+                Tab::Plugins,
+                "default-plugin enabled",
+                "default-plugin@fixture",
+            ),
+            (
+                Tab::Plugins,
+                "disabled-plugin disabled",
+                "disabled-plugin@fixture",
+            ),
         ] {
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 inventory(ui, &snapshot, tab, query);
