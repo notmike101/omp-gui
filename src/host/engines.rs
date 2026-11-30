@@ -479,7 +479,7 @@ pub(super) async fn install_pinned(
         .try_lock()
         .map_err(|_| ApiError::conflict("An OMP installation change is already running"))?;
     if let Some(root) = scoped_wsl_root(&app, &input.target)? {
-        return wsl::change(&app, root, wsl::Operation::Install).await;
+        return wsl::change(&app, &input.target, root, wsl::Operation::Install).await;
     }
     let root = app.root.clone();
     let candidate = tokio::task::spawn_blocking(move || install::install_pinned(&root))
@@ -514,7 +514,7 @@ pub(super) async fn rollback(
         .try_lock()
         .map_err(|_| ApiError::conflict("An OMP installation change is already running"))?;
     if let Some(root) = scoped_wsl_root(&app, &input.target)? {
-        return wsl::change(&app, root, wsl::Operation::Rollback).await;
+        return wsl::change(&app, &input.target, root, wsl::Operation::Rollback).await;
     }
     let mut selection = {
         let host = app.lock()?;
@@ -544,7 +544,13 @@ pub(super) async fn choose_path(
         .try_lock()
         .map_err(|_| ApiError::conflict("An OMP installation change is already running"))?;
     if let Some(root) = scoped_wsl_root(&app, &input.target)? {
-        return wsl::change(&app, root, wsl::Operation::Select(input.path)).await;
+        return wsl::change(
+            &app,
+            &input.target,
+            root,
+            wsl::Operation::Select(input.path),
+        )
+        .await;
     }
     let root = app.root.clone();
     let mut selection = {

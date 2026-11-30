@@ -1,6 +1,7 @@
 """Run the real OMP session acceptance in an explicitly named disposable WSL distro."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import json
 import os
@@ -232,6 +233,31 @@ def exercise(executable, scratch, env, data, linux, distro, fixture, selected, r
         assert releases["external_installation"]["resolved_path"] == selected
         assert releases["external_installation"]["owner"] == "Guest fixture manager"
         assert not releases.get("external_check")
+
+        if managed:
+            alternate = fixture + "/slow engine"
+            started, release = fixture + "/probe started", fixture + "/release probe"
+            script = (f"#!/bin/sh\nset -eu\n: > {shlex.quote(started)}\n"
+                      f"until [ -e {shlex.quote(release)} ]; do sleep 0.1; done\n"
+                      f"exec {shlex.quote(selected)} \"$@\"\n")
+            linux("/bin/sh", "-c", 'cat > "$1" && chmod 700 "$1"', "fixture", alternate, payload=script)
+            workspace_route = "/v1/workspaces/" + workspace["id"]
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                pending = pool.submit(request, "/v1/engine/path",
+                                      {**scope, "confirmed": True, "path": alternate}, status=409)
+                try:
+                    wait_for(lambda: linux("/bin/sh", "-c", 'test -f "$1" && echo yes || :',
+                                           "fixture", started).strip() == "yes", "WSL version probe began")
+                    request("/v1/engine/path", {**scope, "confirmed": True, "path": selected}, status=409)
+                    relocated = request(workspace_route, {"expected": workspace["revision"],
+                                         "roots": [{"id": root["id"], "path": str(scratch), "environment": "windows"}]},
+                                        method="PATCH")
+                finally:
+                    linux("touch", "--", release)
+                assert "moved" in pending.result()["error"]
+            request(workspace_route, {"expected": relocated["revision"], "roots": [root]}, method="PATCH")
+            assert request(engine_route)["engine"] == chosen
+            print("PASS concurrent WSL mutations and a stale workspace root were rejected", flush=True)
 
         root_route = f"/v1/workspaces/{workspace['id']}/roots/{root['id']}"
         review = request(root_route + "/review")

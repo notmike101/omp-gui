@@ -59,7 +59,7 @@ The host verifies the exact Linux engine version, canonicalizes a workspace alia
 
 The fixture stops on a failed or timed-out WSL preflight. A successful local `--check` covers only preparation and the synthetic model.
 
-Add `--managed` to test confirmed host activation of the pinned Linux release and rollback to the fixture's external executable. The check also rejects a missing executable and confirms that the existing OMP turn keeps its pending form through selection changes. Allow room in the disposable distro for a managed copy.
+Add `--managed` to test confirmed host activation of the pinned Linux release and rollback to the fixture's external executable. The check rejects a missing executable and confirms that the existing OMP turn keeps its pending form through selection changes. It also holds a version probe open, verifies that a competing engine change is refused, moves the workspace root during the probe, and confirms that the stale request cannot change the saved distro selection. Allow room in the disposable distro for a managed copy.
 
 ## November 30, 2026 acceptance
 

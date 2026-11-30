@@ -190,7 +190,12 @@ pub(super) enum Operation {
     Select(PathBuf),
 }
 
-pub(super) async fn change(app: &App, root: Root, operation: Operation) -> Result<Json<Value>> {
+pub(super) async fn change(
+    app: &App,
+    scope: &ReleaseTarget,
+    root: Root,
+    operation: Operation,
+) -> Result<Json<Value>> {
     let mut selection = {
         let host = app.lock()?;
         if host.stopping {
@@ -239,6 +244,16 @@ pub(super) async fn change(app: &App, root: Root, operation: Operation) -> Resul
     let host = app.lock()?;
     if host.stopping {
         return Err(ApiError::conflict("Host is shutting down"));
+    }
+    match scope.root(&host.db) {
+        Ok(Some(current))
+            if current.environment == root.environment && current.path == root.path => {}
+        Ok(_) | Err(ApiError(StatusCode::NOT_FOUND, _)) => {
+            return Err(ApiError::conflict(
+                "The workspace root moved or was removed. Refresh it before changing OMP.",
+            ));
+        }
+        Err(error) => return Err(error),
     }
     selection.save(&host.db, &root)?;
     Ok(Json(json!({"engine":engine})))
