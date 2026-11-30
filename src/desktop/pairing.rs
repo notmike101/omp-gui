@@ -28,6 +28,7 @@ pub(super) struct PairingPanel {
 #[derive(Deserialize)]
 struct RemoteStatus {
     origin: String,
+    bind: Option<String>,
     scopes: Vec<String>,
     pairings: Vec<Pairing>,
     devices: Vec<Device>,
@@ -79,6 +80,7 @@ enum Action {
     Approve(String, Value),
     Deny(String),
     Revoke(String),
+    RevokeScope(String, &'static str),
 }
 
 enum Response {
@@ -156,6 +158,9 @@ impl PairingPanel {
         };
 
         ui.label(format!("HTTPS origin: {}", status.origin));
+        if let Some(bind) = &status.bind {
+            ui.label(format!("Proxy loopback listener {bind}"));
+        }
         if let Some(invite) = &self.invite {
             paint_qr(ui, &invite.qr);
             if ui.button("Copy one-time URL").clicked() {
@@ -232,9 +237,23 @@ impl PairingPanel {
                         device.scopes.join(", "),
                         device.expires_in
                     ));
-                    if ui.add_enabled(ready, egui::Button::new("Revoke")).clicked() {
-                        *action = Some(Action::Revoke(device.id.clone()));
-                    }
+                    ui.horizontal_wrapped(|ui| {
+                        for (scope, label) in
+                            [("terminal", "Revoke terminal"), ("admin", "Revoke admin")]
+                        {
+                            if device.scopes.iter().any(|granted| granted == scope)
+                                && ui.add_enabled(ready, egui::Button::new(label)).clicked()
+                            {
+                                *action = Some(Action::RevokeScope(device.id.clone(), scope));
+                            }
+                        }
+                        if ui
+                            .add_enabled(ready, egui::Button::new("Revoke device"))
+                            .clicked()
+                        {
+                            *action = Some(Action::Revoke(device.id.clone()));
+                        }
+                    });
                 });
             });
         }
@@ -260,6 +279,12 @@ impl PairingPanel {
                 Response::Change,
                 "DELETE",
                 format!("/v1/remote/devices/{}", segment(&id)),
+                None,
+            ),
+            Action::RevokeScope(id, scope) => (
+                Response::Change,
+                "DELETE",
+                format!("/v1/remote/devices/{}/scopes/{scope}", segment(&id)),
                 None,
             ),
         };

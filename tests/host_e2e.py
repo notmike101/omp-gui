@@ -45,10 +45,10 @@ class Host:
             return None
         return config if response["version"] == 1 else None
 
-    def request(self, route, body=None, endpoint=None):
+    def request(self, route, body=None, endpoint=None, method=None):
         config = endpoint or self.endpoint
         data = json.dumps(body).encode() if body is not None else None
-        req = urllib.request.Request(config["url"] + route, data, headers={
+        req = urllib.request.Request(config["url"] + route, data, method=method, headers={
             "Authorization": "Bearer " + config["token"],
             "Content-Type": "application/json",
         })
@@ -116,6 +116,17 @@ def main():
                 "context_root_ids": [right["id"]],
             })
             base = "/v1/sessions/" + session["id"]
+            draft = base + "/draft"
+            assert host.request(draft) == {"text": "", "revision": 0}
+            draft_update = {"text": "A draft saved before restart", "expected": 0}
+            saved = host.request(draft, draft_update, method="PATCH")
+            assert saved == {"text": draft_update["text"], "revision": 1}
+            assert host.request(draft, draft_update, method="PATCH") == saved
+            try:
+                host.request(draft, {"text": "Conflicting edit", "expected": 0}, method="PATCH")
+                raise AssertionError("A stale draft edit overwrote saved text")
+            except urllib.error.HTTPError as error:
+                assert error.code == 409
             files = f"/v1/workspaces/{workspace['id']}/roots/{right['id']}/files"
             assert host.request(files + "?path=marker.txt")["text"] == "Synthetic context root"
 
@@ -134,6 +145,25 @@ def main():
             assert send("prompt", prompt, first_id)["accepted"]
             dialog = wait_for(lambda: next(iter(host.request(base + "/events")["pending"]), None), "OMP interactive form")
             assert dialog["method"] == "form"
+            protocol = wait_for(lambda: find_event(lambda e: e.get("id") == "host:protocol-v2"), "OMP v2 negotiation")
+            assert protocol["success"] and protocol["data"]["protocolVersion"] == 2
+            try:
+                send("extension_ui_response", {"id": dialog["id"], "confirmed": True})
+                raise AssertionError("A confirmation was accepted for an OMP form")
+            except urllib.error.HTTPError as error:
+                assert error.code == 400
+            assert host.request(base + "/events")["pending"][0]["id"] == dialog["id"]
+            queued_text = "Temporary queued fixture; remove before delivery"
+            assert send("follow_up", {"message": queued_text})["accepted"]
+            wait_for(lambda: find_event(lambda e: e.get("type") == "queue_update"
+                                       and queued_text in e.get("followUp", [])), "queued follow-up")
+            remove_id = str(uuid.uuid4())
+            removal = {"message": queued_text, "queue": "followUp"}
+            assert send("remove_queued_message", removal, remove_id)["accepted"]
+            removed = wait_for(lambda: find_event(lambda e: e.get("id") == remove_id
+                               and e.get("type") == "response"), "removed queued follow-up")
+            assert removed["success"] and removed["data"]["removed"]
+            assert send("remove_queued_message", removal, remove_id)["duplicate"]
             independent = host.request("/v1/sessions", {
                 "workspace_id": workspace["id"], "root_id": right["id"], "name": "Independent root",
             })
@@ -232,6 +262,7 @@ def main():
             host = Host(executable, env, root)
             restored = primary_session()
             assert restored["status"] == "interrupted"
+            assert host.request(draft) == saved
             assert host.request(base + "/events?epoch=" + old_epoch)["gap"]
             assert send("prompt", prompt, second_id)["duplicate"]
             assert not host.request(base + "/events")["attached"]

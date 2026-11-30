@@ -123,7 +123,7 @@ pub(super) async fn discover(
         let program = selected_program(&host, &root)?;
         let known: HashMap<_, _> = store::sessions(&host.db)?
             .into_iter()
-            .filter(|s| s.environment == root.environment)
+            .filter(|s| s.omp_environment == root.environment)
             .filter_map(|s| s.omp_file.map(|path| (key(&path, &root.environment), s.id)))
             .collect();
         (root, program, known)
@@ -275,6 +275,11 @@ pub(super) async fn export(State(app): State<App>, Path(id): Path<String>) -> Re
     let (root, source, program) = {
         let host = app.lock()?;
         let session = store::session(&host.db, &id)?;
+        if session.omp_environment != session.environment {
+            return Err(ApiError::conflict(
+                "This saved OMP history belongs to the root's previous environment",
+            ));
+        }
         let source = session
             .omp_file
             .ok_or_else(|| ApiError::conflict("This session has no saved OMP history"))?;

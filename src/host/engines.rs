@@ -1,5 +1,9 @@
 use super::*;
 use crate::install::{self, ManagedCandidate, PINNED_VERSION};
+use std::time::Duration;
+
+const UPSTREAM_RELEASES: &str = "https://github.com/can1357/oh-my-pi/releases";
+const LATEST_RELEASE: &str = "https://api.github.com/repos/can1357/oh-my-pi/releases/latest";
 
 #[derive(Clone, Serialize)]
 pub(super) struct EngineInfo {
@@ -125,9 +129,138 @@ pub(super) async fn status(State(app): State<App>) -> Result<Json<Value>> {
     Ok(Json(
         json!({"engine":host.engine,"pinned":install::pinned_release().ok(),"previous":selection.previous,
         "rollback_to_existing": selection.active.is_some() && selection.previous.is_none(),
-        "release_page":"https://github.com/can1357/oh-my-pi/releases",
+        "release_page":UPSTREAM_RELEASES,
         "remediation":"For a manager-owned copy, update through its original manager or choose the app-managed pin."}),
     ))
+}
+
+#[derive(Deserialize)]
+pub(super) struct ReleaseTarget {
+    workspace_id: Option<String>,
+    root_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct UpstreamRelease {
+    tag_name: String,
+    published_at: String,
+}
+
+fn describe_release(release: UpstreamRelease) -> std::result::Result<Value, &'static str> {
+    let version = release
+        .tag_name
+        .strip_prefix('v')
+        .unwrap_or(&release.tag_name);
+    let components: Vec<_> = version.split('.').collect();
+    if version.len() > 32
+        || components.len() != 3
+        || components
+            .iter()
+            .any(|part| part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()))
+    {
+        return Err("Upstream returned an unrecognized stable release tag");
+    }
+    Ok(
+        json!({"version":version,"tag":release.tag_name,"published_at":release.published_at,
+        "url":format!("{UPSTREAM_RELEASES}/tag/{}",release.tag_name),"compatible":version == PINNED_VERSION}),
+    )
+}
+
+fn latest_release() -> std::result::Result<Value, &'static str> {
+    const MAX_BYTES: u64 = 512 * 1024;
+    let response = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(8))
+        .redirects(0)
+        .build()
+        .get(LATEST_RELEASE)
+        .set("Accept", "application/vnd.github+json")
+        .set("User-Agent", "OMP-GUI")
+        .call()
+        .map_err(|_| "Could not reach upstream releases. Check the network and try again.")?;
+    let mut bytes = Vec::new();
+    response
+        .into_reader()
+        .take(MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "Could not read the upstream release response")?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err("Upstream release response exceeded the size limit");
+    }
+    describe_release(
+        serde_json::from_slice(&bytes).map_err(|_| "Upstream release metadata was invalid")?,
+    )
+}
+
+pub(super) async fn releases(
+    State(app): State<App>,
+    Query(target): Query<ReleaseTarget>,
+) -> Result<Json<Value>> {
+    let (root, engine) = {
+        let host = app.lock()?;
+        let root = match (target.workspace_id, target.root_id) {
+            (Some(workspace), Some(root)) => Some(store::root(&host.db, &workspace, &root)?),
+            (None, None) => None,
+            _ => return Err(ApiError::bad("Supply both a workspace ID and root ID")),
+        };
+        (root, host.engine.clone())
+    };
+    let result = tokio::task::spawn_blocking(move || -> Result<Value> {
+        let wsl = root.as_ref().map(Root::wsl).transpose()?.flatten();
+        let environment = root
+            .as_ref()
+            .map_or("windows", |root| root.environment.as_str());
+        let (installed, probe_error, source, external_check) = if let Some(target) = wsl {
+            let (version, error) = match target.omp_version("omp") {
+                Ok(version) => (Some(version), None),
+                Err(error) => (None, Some(error.to_string())),
+            };
+            let check = version
+                .as_ref()
+                .map(|_| json!({"executable":"omp","args":["update","--check"]}));
+            (version, error, "external WSL installation", check)
+        } else {
+            let check = engine
+                .path
+                .as_ref()
+                .filter(|_| engine.source != "app-managed")
+                .map(|path| json!({"executable":path,"args":["update","--check"]}));
+            let version = engine.version.or_else(|| {
+                engine
+                    .path
+                    .as_deref()
+                    .and_then(|path| install::read_version(path).ok())
+            });
+            (version, engine.error, engine.source, check)
+        };
+        let (available, release_error) = match latest_release() {
+            Ok(release) => (Some(release), None),
+            Err(error) => (None, Some(error)),
+        };
+        Ok(
+            json!({"environment":environment,"installed":installed,"probe_error":probe_error,
+            "source":source,"app_version":env!("CARGO_PKG_VERSION"),"pinned":PINNED_VERSION,
+            "available":available,"release_error":release_error,"external_check":external_check}),
+        )
+    })
+    .await
+    .map_err(|_| ApiError::internal("Release check worker stopped"))??;
+    Ok(Json(result))
+}
+
+#[test]
+fn release_tags_are_scoped_and_compatibility_is_exact() {
+    let release = |tag: &str| {
+        describe_release(UpstreamRelease {
+            tag_name: tag.into(),
+            published_at: "2026-11-30".into(),
+        })
+    };
+    assert_eq!(
+        release(&format!("v{PINNED_VERSION}")).unwrap()["compatible"],
+        true
+    );
+    assert_eq!(release("v99.0.0").unwrap()["compatible"], false);
+    assert!(release("../v19.3.0").is_err());
 }
 
 #[derive(Deserialize)]

@@ -1,3 +1,4 @@
+use base64::Engine as _;
 use serde_json::Value;
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -12,6 +13,7 @@ use std::time::Duration;
 use uuid::Uuid;
 
 const MAX_FRAME_BYTES: usize = 1024 * 1024;
+const MAX_LOGICAL_BYTES: usize = 8 * 1024 * 1024;
 const QUEUE_CAPACITY: usize = 8;
 const PROCESS_POLL: Duration = Duration::from_millis(25);
 
@@ -226,21 +228,14 @@ impl Engine {
 
     /// Enqueues one frame without waiting for pipe I/O. A full queue returns WouldBlock.
     pub fn send(&mut self, command: &Value) -> io::Result<()> {
+        self.send_encoded(Self::encode(command)?)
+    }
+
+    pub(crate) fn send_encoded(&mut self, frame: Vec<u8>) -> io::Result<()> {
         if !self.running.load(Ordering::Acquire) {
             return Err(closed_command_stream());
         }
-        if !command.is_object() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "OMP command must be a JSON object",
-            ));
-        }
-
-        let mut frame = CommandFrame(Vec::new());
-        serde_json::to_writer(&mut frame, command)
-            .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
-        frame.0.push(b'\n');
-        match self.commands.try_send(frame.0) {
+        match self.commands.try_send(frame) {
             Ok(()) => Ok(()),
             Err(TrySendError::Full(_)) => Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
@@ -248,6 +243,20 @@ impl Engine {
             )),
             Err(TrySendError::Disconnected(_)) => Err(closed_command_stream()),
         }
+    }
+
+    pub(crate) fn encode(command: &Value) -> io::Result<Vec<u8>> {
+        if !command.is_object() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "OMP command must be a JSON object",
+            ));
+        }
+        let mut frame = CommandFrame(Vec::new());
+        serde_json::to_writer(&mut frame, command)
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
+        frame.0.push(b'\n');
+        Ok(frame.0)
     }
 }
 
@@ -323,6 +332,7 @@ impl Write for CommandFrame {
 fn read_frames(mut input: impl BufRead, callback: &impl Fn(EngineEvent)) -> io::Result<()> {
     let mut line = Vec::new();
     let mut oversized = false;
+    let mut decoder = ChunkDecoder::default();
     loop {
         let buf = match input.fill_buf() {
             Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
@@ -332,6 +342,7 @@ fn read_frames(mut input: impl BufRead, callback: &impl Fn(EngineEvent)) -> io::
             if !line.is_empty() {
                 protocol_error(callback, "OMP stdout ended with an incomplete frame");
             }
+            decoder.interrupted(callback);
             return Ok(());
         }
 
@@ -339,6 +350,7 @@ fn read_frames(mut input: impl BufRead, callback: &impl Fn(EngineEvent)) -> io::
         let bytes = &buf[..end.unwrap_or(buf.len())];
         if !oversized {
             if bytes.len() >= MAX_FRAME_BYTES - line.len() {
+                decoder.interrupted(callback);
                 protocol_error(callback, "OMP stdout frame exceeds 1 MiB");
                 oversized = true;
                 line.clear();
@@ -352,8 +364,11 @@ fn read_frames(mut input: impl BufRead, callback: &impl Fn(EngineEvent)) -> io::
         if end.is_some() {
             if !oversized && !line.iter().all(u8::is_ascii_whitespace) {
                 match serde_json::from_slice::<Value>(&line) {
-                    Ok(value) if value.is_object() => callback(EngineEvent::Frame(value)),
-                    _ => protocol_error(callback, "OMP stdout frame is not a JSON object"),
+                    Ok(value) if value.is_object() => decoder.read(value, callback),
+                    _ => {
+                        decoder.interrupted(callback);
+                        protocol_error(callback, "OMP stdout frame is not a JSON object");
+                    }
                 }
             }
             line.clear();
@@ -362,9 +377,130 @@ fn read_frames(mut input: impl BufRead, callback: &impl Fn(EngineEvent)) -> io::
     }
 }
 
+#[derive(Default)]
+struct ChunkDecoder {
+    limit: usize,
+    negotiated: bool,
+    sequence: Option<Sequence>,
+}
+
+struct Sequence {
+    id: String,
+    count: usize,
+    length: usize,
+    next: usize,
+    bytes: Vec<u8>,
+}
+
+impl ChunkDecoder {
+    fn interrupted(&mut self, callback: &impl Fn(EngineEvent)) {
+        if self.sequence.take().is_some() {
+            protocol_error(callback, "OMP interrupted a chunked frame");
+        }
+    }
+
+    fn read(&mut self, value: Value, callback: &impl Fn(EngineEvent)) {
+        if value["type"] != "rpc_chunk" {
+            self.interrupted(callback);
+            if value["type"] == "ready" {
+                self.limit = value["maxReassembledFrameBytes"]
+                    .as_u64()
+                    .and_then(|length| usize::try_from(length).ok())
+                    .unwrap_or_default()
+                    .min(MAX_LOGICAL_BYTES);
+                self.negotiated = false;
+            }
+            if value["type"] == "response"
+                && value["command"] == "negotiate_protocol"
+                && value["success"] == true
+            {
+                self.negotiated = value["data"]["protocolVersion"] == 2 && self.limit > 0;
+            }
+            callback(EngineEvent::Frame(value));
+            return;
+        }
+        match self.chunk(&value) {
+            Ok(Some(frame)) => callback(EngineEvent::Frame(frame)),
+            Ok(None) => {}
+            Err(()) => {
+                self.sequence = None;
+                protocol_error(callback, "OMP sent an invalid or oversized chunked frame");
+            }
+        }
+    }
+
+    fn chunk(&mut self, value: &Value) -> Result<Option<Value>, ()> {
+        let number = |key: &str| {
+            value[key]
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or(())
+        };
+        let id = value["chunkId"]
+            .as_str()
+            .filter(|id| !id.is_empty() && id.len() <= 128)
+            .ok_or(())?;
+        let index = number("index")?;
+        let count = number("count")?;
+        let length = number("byteLength")?;
+        if !self.negotiated
+            || length == 0
+            || length > self.limit
+            || count == 0
+            || count > length
+            || count > 1024
+            || index >= count
+        {
+            return Err(());
+        }
+        if index == 0 && self.sequence.is_none() {
+            self.sequence = Some(Sequence {
+                id: id.into(),
+                count,
+                length,
+                next: 0,
+                bytes: Vec::new(),
+            });
+        }
+        let active = self.sequence.as_mut().ok_or(())?;
+        if active.id != id
+            || active.count != count
+            || active.length != length
+            || active.next != index
+        {
+            return Err(());
+        }
+        let segment = value["data"].as_str().ok_or(())?;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(segment)
+            .map_err(|_| ())?;
+        if bytes.is_empty() || bytes.len() > length.saturating_sub(active.bytes.len()) {
+            return Err(());
+        }
+        active.bytes.extend_from_slice(&bytes);
+        active.next += 1;
+        if active.next != count {
+            return Ok(None);
+        }
+        let active = self.sequence.take().expect("active frame");
+        if active.bytes.len() != length {
+            return Err(());
+        }
+        let text = std::str::from_utf8(&active.bytes).map_err(|_| ())?;
+        let frame: Value = serde_json::from_str(text).map_err(|_| ())?;
+        if !frame.is_object() || frame["type"] == "rpc_chunk" {
+            return Err(());
+        }
+        Ok(Some(frame))
+    }
+}
+
 fn protocol_error(callback: &impl Fn(EngineEvent), message: impl Into<String>) {
     callback(EngineEvent::ProtocolError(message.into()));
 }
+
+#[cfg(test)]
+mod chunk_tests;
 
 #[cfg(windows)]
 mod windows_job {

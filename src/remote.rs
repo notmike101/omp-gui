@@ -166,6 +166,10 @@ impl Remote {
             .route("/v1/remote/pairings/{id}/approve", post(approve))
             .route("/v1/remote/pairings/{id}/deny", post(deny))
             .route("/v1/remote/devices/{id}", delete(revoke))
+            .route(
+                "/v1/remote/devices/{id}/scopes/{scope}",
+                delete(revoke_scope),
+            )
             .layer(DefaultBodyLimit::max(4096))
             .with_state(self.clone())
     }
@@ -300,10 +304,13 @@ fn api_scope(method: &Method, path: &str) -> Option<Scope> {
         }
         (&Method::POST, ["v1", "sessions"]) => Some(Scope::CreateSessions),
         (&Method::PATCH, ["v1", "sessions", _])
+        | (&Method::GET | &Method::PATCH, ["v1", "sessions", _, "draft"])
         | (&Method::POST, ["v1", "sessions", _, "actions" | "detach" | "export"]) => {
             Some(Scope::SessionActions)
         }
         (&Method::GET, ["v1", "engine"])
+        | (&Method::GET, ["v1", "engine", "releases"])
+        | (&Method::POST, ["v1", "workspaces", _, "roots", _, "editor"])
         | (&Method::POST, ["v1", "engine", "install" | "rollback"]) => Some(Scope::Admin),
         (&Method::GET | &Method::POST | &Method::DELETE, ["v1", "providers"])
         | (&Method::GET | &Method::POST | &Method::DELETE, ["v1", "providers", "custom"]) => {
@@ -313,12 +320,17 @@ fn api_scope(method: &Method, path: &str) -> Option<Scope> {
         | (&Method::GET | &Method::DELETE, ["v1", "terminals", _])
         | (&Method::POST, ["v1", "terminals", _, "input" | "resize"]) => Some(Scope::Terminal),
         (&Method::GET, ["v1", "worktrees"])
-        | (&Method::GET, ["v1", "workspaces", _, "roots", _, "review"]) => Some(Scope::Review),
+        | (&Method::GET, ["v1", "workspaces", _, "roots", _, "review"])
+        | (&Method::GET, ["v1", "workspaces", _, "roots", _, "review", "file"]) => {
+            Some(Scope::Review)
+        }
         (&Method::POST, ["v1", "worktrees", _, "cleanup"])
         | (&Method::POST, ["v1", "workspaces", _, "roots", _, "review" | "worktrees"]) => {
             Some(Scope::ReviewWrite)
         }
-        (&Method::GET, ["v1", "workspaces", _, "roots", _, "files"]) => Some(Scope::Files),
+        (&Method::GET, ["v1", "workspaces", _, "roots", _, "files" | "search"]) => {
+            Some(Scope::Files)
+        }
         _ => None,
     }
 }
@@ -462,7 +474,7 @@ async fn local_status(State(remote): State<Remote>) -> Response {
     let devices: Vec<_> = access.devices.values().map(device_view).collect();
     (
         [(header::CACHE_CONTROL, "no-store")],
-        Json(json!({"origin": remote.origin, "scopes": SCOPES, "pairings": pairings, "devices": devices})),
+        Json(json!({"origin": remote.origin, "bind": remote.bind_addr().to_string(), "scopes": SCOPES, "pairings": pairings, "devices": devices})),
     ).into_response()
 }
 
@@ -547,6 +559,20 @@ async fn revoke(State(remote): State<Remote>, Path(id): Path<String>) -> ApiResu
         return Err(error(StatusCode::NOT_FOUND, "Device is expired or revoked"));
     }
     Ok(Json(json!({"status": "revoked"})).into_response())
+}
+
+async fn revoke_scope(
+    State(remote): State<Remote>,
+    Path((id, scope)): Path<(String, Scope)>,
+) -> ApiResult {
+    let mut access = remote.access();
+    let device = access
+        .devices
+        .values_mut()
+        .find(|device| device.id == id)
+        .ok_or_else(|| error(StatusCode::NOT_FOUND, "Device is expired or revoked"))?;
+    device.scopes.retain(|granted| *granted != scope);
+    Ok(Json(device_view(device)).into_response())
 }
 
 #[derive(Deserialize)]
@@ -784,6 +810,8 @@ mod tests {
         let public = remote.public_routes(
             Router::new()
                 .route("/v1/hello", get(|| async { Json(json!({"version": 1})) }))
+                .route("/v1/engine", get(|| async { StatusCode::OK }))
+                .route("/v1/terminals", get(|| async { StatusCode::OK }))
                 .route("/v1/sessions", post(|| async { StatusCode::CREATED }))
                 .route("/v1/private", get(|| async { StatusCode::OK })),
         );
@@ -847,7 +875,7 @@ mod tests {
             &approval,
             ORIGIN,
             "",
-            json!({"code":pairing["code"],"scopes":["view"]}),
+            json!({"code":pairing["code"],"scopes":["view","admin","terminal"]}),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
@@ -864,6 +892,8 @@ mod tests {
 
         for (method, path, expected) in [
             ("GET", "/v1/hello", StatusCode::OK),
+            ("GET", "/v1/engine", StatusCode::OK),
+            ("GET", "/v1/terminals", StatusCode::OK),
             ("POST", "/v1/sessions", StatusCode::FORBIDDEN),
             ("GET", "/v1/private", StatusCode::NOT_FOUND),
         ] {
@@ -871,6 +901,26 @@ mod tests {
             assert_eq!(status, expected);
         }
         let device_path = format!("/v1/remote/devices/{}", device["id"].as_str().unwrap());
+        for (scope, path) in [("terminal", "/v1/terminals"), ("admin", "/v1/engine")] {
+            let revoke_path = format!("{device_path}/scopes/{scope}");
+            let (status, _, _) = call(
+                &public,
+                "DELETE",
+                &revoke_path,
+                ORIGIN,
+                session,
+                Value::Null,
+            )
+            .await;
+            assert_eq!(status, StatusCode::NOT_FOUND);
+            let (status, _, _) =
+                call(&local, "DELETE", &revoke_path, ORIGIN, "", Value::Null).await;
+            assert_eq!(status, StatusCode::OK);
+            let (status, _, _) = call(&public, "GET", path, ORIGIN, session, Value::Null).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+        }
+        let (status, _, _) = call(&public, "GET", "/v1/hello", ORIGIN, session, Value::Null).await;
+        assert_eq!(status, StatusCode::OK);
         let (status, _, _) = call(&local, "DELETE", &device_path, ORIGIN, "", Value::Null).await;
         assert_eq!(status, StatusCode::OK);
         let (status, _, _) = call(&public, "GET", "/v1/hello", ORIGIN, session, Value::Null).await;

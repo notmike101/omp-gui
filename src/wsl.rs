@@ -1,7 +1,10 @@
 use std::{
-    io,
+    io::{self, Read},
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
+    process::{Command, Stdio},
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -220,11 +223,62 @@ fn wsl() -> io::Result<Command> {
 }
 
 fn capture(command: &mut Command, operation: &str) -> io::Result<Vec<u8>> {
-    let Output {
-        status,
-        stdout,
-        stderr,
-    } = command.stdin(Stdio::null()).output()?;
+    capture_for(command, operation, Duration::from_secs(10))
+}
+
+fn capture_for(command: &mut Command, operation: &str, timeout: Duration) -> io::Result<Vec<u8>> {
+    const OUTPUT_LIMIT: u64 = 256 * 1024;
+    fn collect(pipe: impl Read + Send + 'static) -> mpsc::Receiver<io::Result<Vec<u8>>> {
+        let (sender, receiver) = mpsc::channel();
+        thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let result = pipe
+                .take(OUTPUT_LIMIT + 1)
+                .read_to_end(&mut bytes)
+                .and_then(|_| {
+                    if bytes.len() as u64 > OUTPUT_LIMIT {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "WSL probe output exceeded its limit",
+                        ));
+                    }
+                    Ok(bytes)
+                });
+            let _ = sender.send(result);
+        });
+        receiver
+    }
+
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stdout = collect(child.stdout.take().expect("piped stdout"));
+    let stderr = collect(child.stderr.take().expect("piped stderr"));
+    let deadline = Instant::now() + timeout;
+    let timed_out = || {
+        io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!("{operation} timed out. Check WSL health and retry."),
+        )
+    };
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(25)),
+            result => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(result.err().unwrap_or_else(timed_out));
+            }
+        }
+    };
+    let receive = |pipe: mpsc::Receiver<io::Result<Vec<u8>>>| {
+        pipe.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|_| timed_out())?
+    };
+    let (stdout, stderr) = (receive(stdout)?, receive(stderr)?);
     if status.success() {
         return Ok(stdout);
     }
@@ -272,6 +326,18 @@ fn decode(bytes: &[u8]) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_stalled_wsl_probe_returns_a_bounded_error() {
+        let mut command = Command::new("powershell.exe");
+        command.args(["-NoProfile", "-Command", "Start-Sleep -Seconds 10"]);
+        let start = Instant::now();
+        let error =
+            capture_for(&mut command, "fixture probe", Duration::from_millis(100)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
 
     #[test]
     fn discovers_names_from_utf16le_without_confusing_unicode_names() {

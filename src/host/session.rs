@@ -1,4 +1,5 @@
 use super::*;
+use base64::Engine as _;
 
 pub(super) struct Fork {
     request: String,
@@ -16,6 +17,11 @@ pub(super) fn ensure_live(app: &App, host: &mut Host, session: &store::Session) 
         ));
     }
     let root = store::root(&host.db, &session.workspace_id, &session.root_id)?;
+    if session.omp_file.is_some() && session.omp_environment != session.environment {
+        return Err(ApiError::conflict(
+            "This saved OMP history belongs to the root's previous environment",
+        ));
+    }
     let wsl = root.wsl()?;
     let command = || -> Result<std::process::Command> {
         if let Some(target) = &wsl {
@@ -64,8 +70,9 @@ pub(super) fn ensure_live(app: &App, host: &mut Host, session: &store::Session) 
     if let Some((file, omp_id)) = &resume {
         // OMP can report a busy canonical session itself. This catches duplicate GUI attachment first.
         let other: bool = host.db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM session WHERE lower(omp_file) = lower(?1) AND id != ?2)",
-            params![file, session.id],
+            "SELECT EXISTS(SELECT 1 FROM session WHERE omp_environment=?3 AND id!=?2
+              AND (omp_file=?1 OR (?3='windows' AND lower(omp_file)=lower(?1))))",
+            params![file, session.id, session.environment],
             |row| row.get(0),
         )?;
         if other {
@@ -225,6 +232,12 @@ fn receive(host: &mut Host, id: &str, generation: Uuid, event: EngineEvent) {
     match kind {
         "ready" => {
             live.ready = true;
+            if frame["supportedProtocolVersions"]
+                .as_array()
+                .is_some_and(|versions| versions.iter().any(|version| version == 2))
+            {
+                let _ = live.engine.send(&json!({"type":"negotiate_protocol","id":"host:protocol-v2","protocolVersion":2}));
+            }
         }
         "agent_start" => {
             live.settled = false;
@@ -286,8 +299,8 @@ fn receive(host: &mut Host, id: &str, generation: Uuid, event: EngineEvent) {
                 .zip(state["model"]["id"].as_str())
                 .map(|(provider, model)| format!("{provider}/{model}"));
             let _ = host.db.execute(
-                "UPDATE session SET omp_file = COALESCE(?2,omp_file), model = ?3 WHERE id = ?1",
-                params![id, path, model],
+                "UPDATE session SET omp_file = COALESCE(?2,omp_file), model = ?3, omp_environment=?4 WHERE id = ?1",
+                params![id, path, model, live.environment],
             );
             if current == "starting" && live.prompts.is_empty() {
                 live.settled = state["isSettled"] != false;
@@ -363,8 +376,8 @@ fn finish_fork(host: &mut Host, id: &str, frame: Value) {
         }
         let tx = host.db.transaction()?;
         tx.execute(
-            "INSERT INTO session (id,workspace_id,root_id,name,status,omp_file,model,context_ids)
-             SELECT ?2,workspace_id,root_id,substr(name,1,113)||' (fork)','idle',?3,model,context_ids
+            "INSERT INTO session (id,workspace_id,root_id,name,status,omp_file,model,context_ids,omp_environment)
+             SELECT ?2,workspace_id,root_id,substr(name,1,113)||' (fork)','idle',?3,model,context_ids,omp_environment
              FROM session WHERE id=?1",
             params![id, fork.request, path],
         )?;
@@ -434,7 +447,11 @@ fn rpc(action: &Action) -> Result<Value> {
     let allowed: &[&str] = match action.action.as_str() {
         "prompt" => &["message", "images", "streamingBehavior"],
         "steer" | "follow_up" => &["message", "images"],
+        "remove_queued_message" => &["message", "queue"],
+        "promote_queued_message" => &["message"],
         "abort"
+        | "abort_and_deliver_queue"
+        | "resume"
         | "get_state"
         | "get_messages"
         | "get_commands"
@@ -467,6 +484,23 @@ fn rpc(action: &Action) -> Result<Value> {
         return Err(ApiError::bad("Unexpected fields for OMP action"));
     }
     let mut data = action.data.clone();
+    if let Some(images) = data.get("images") {
+        validate_images(images)?;
+    }
+    if matches!(
+        action.action.as_str(),
+        "remove_queued_message" | "promote_queued_message"
+    ) && (data.get("message").and_then(Value::as_str).is_none()
+        || action.action == "remove_queued_message"
+            && !matches!(
+                data.get("queue").and_then(Value::as_str),
+                Some("steering" | "followUp")
+            ))
+    {
+        return Err(ApiError::bad(
+            "Choose an upstream queued message and its queue",
+        ));
+    }
     let wire = match action.action.as_str() {
         "get_commands" => "get_available_commands",
         "get_thinking_levels" => "get_available_thinking_levels",
@@ -496,12 +530,50 @@ fn rpc(action: &Action) -> Result<Value> {
     Ok(Value::Object(data))
 }
 
+fn validate_images(images: &Value) -> Result<()> {
+    let images = images
+        .as_array()
+        .filter(|images| images.len() <= 4)
+        .ok_or_else(|| ApiError::bad("Attach up to four images"))?;
+    let invalid =
+        || ApiError::bad("Attach PNG, JPEG, GIF, or WebP images smaller than 680 KiB total");
+    let mut bytes_total = 0;
+    for image in images {
+        let object = image
+            .as_object()
+            .filter(|object| object.len() == 3 && image["type"] == "image")
+            .ok_or_else(invalid)?;
+        let data = object
+            .get("data")
+            .and_then(Value::as_str)
+            .filter(|data| data.len() <= 930_000)
+            .ok_or_else(invalid)?;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .map_err(|_| invalid())?;
+        let format = match image["mimeType"].as_str() {
+            Some("image/png") => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+            Some("image/jpeg") => bytes.starts_with(b"\xff\xd8\xff"),
+            Some("image/gif") => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
+            Some("image/webp") => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"),
+            _ => false,
+        };
+        bytes_total += bytes.len();
+        if !format || bytes_total > 680 * 1024 {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
 pub(super) async fn action(
     State(app): State<App>,
     Path(id): Path<String>,
     Json(input): Json<Action>,
 ) -> Result<Json<Value>> {
     let frame = rpc(&input)?;
+    let encoded = Engine::encode(&frame)
+        .map_err(|_| ApiError::bad("OMP commands must fit within the 1 MiB input frame limit"))?;
     let mut host = app.lock()?;
     if host.stopping {
         return Err(ApiError::conflict("Host is shutting down"));
@@ -536,15 +608,19 @@ pub(super) async fn action(
     }
     let ui = input.action == "extension_ui_response";
     let dialog = frame["id"].as_str().unwrap_or_default();
-    if ui
-        && !host
+    if ui {
+        let pending = host
             .live
             .get(&id)
-            .is_some_and(|live| live.pending.contains_key(dialog))
-    {
-        return Err(ApiError::conflict("This dialog has already closed"));
+            .and_then(|live| live.pending.get(dialog))
+            .ok_or_else(|| ApiError::conflict("This dialog has already closed"))?;
+        validate_dialog(pending, &input.data)?;
     }
-    if input.action == "abort" && !host.live.contains_key(&id) {
+    if matches!(
+        input.action.as_str(),
+        "abort" | "abort_and_deliver_queue" | "remove_queued_message" | "promote_queued_message"
+    ) && !host.live.contains_key(&id)
+    {
         return Err(ApiError::conflict("Session is detached"));
     }
     if host.live.get(&id).is_some_and(|live| live.fork.is_some()) {
@@ -582,12 +658,10 @@ pub(super) async fn action(
             None
         };
     ensure_live(&app, &mut host, &session)?;
+    let prior_status = store::session(&host.db, &id)?.status;
     // Persist the claim before touching stdin. A crash can make delivery uncertain, never repeat it.
     if !readonly {
-        let started = matches!(
-            input.action.as_str(),
-            "prompt" | "steer" | "follow_up" | "compact"
-        );
+        let started = matches!(input.action.as_str(), "prompt" | "compact");
         let tx = host.db.transaction()?;
         tx.execute(
             "INSERT INTO mutation VALUES (?1,?2,?3)",
@@ -599,19 +673,29 @@ pub(super) async fn action(
         tx.commit()?;
     }
     let live = host.live.get_mut(&id).expect("engine attached");
+    if let Err(error) = live.engine.send_encoded(encoded) {
+        let busy = error.kind() == io::ErrorKind::WouldBlock;
+        let tx = host.db.transaction()?;
+        if !readonly {
+            tx.execute("DELETE FROM mutation WHERE id=?1", [&key])?;
+        }
+        store::status(&tx, &id, if busy { &prior_status } else { "interrupted" })?;
+        tx.commit()?;
+        return Err(if busy {
+            ApiError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "The OMP command queue is full. Retry the same request ID.".into(),
+            )
+        } else {
+            ApiError::conflict("The OMP command stream closed before accepting this request")
+        });
+    }
     if ui {
         live.pending.remove(dialog);
     }
     if input.action == "prompt" {
         live.prompts.insert(key);
         live.settled = false;
-    }
-    if let Err(error) = live.engine.send(&frame) {
-        store::status(&host.db, &id, "interrupted")?;
-        return Err(ApiError::conflict(format!(
-            "OMP delivery was interrupted. Inspect session history before sending again. ({:?})",
-            error.kind()
-        )));
     }
     if let Some(fork) = fork {
         live.fork = Some(fork);
@@ -624,6 +708,32 @@ pub(super) async fn action(
         );
     }
     Ok(Json(json!({"accepted":true})))
+}
+
+fn validate_dialog(pending: &Value, data: &Map<String, Value>) -> Result<()> {
+    let invalid = || ApiError::bad("The reply does not match this OMP dialog");
+    if data.len() != 2 {
+        return Err(invalid());
+    }
+    if data.get("cancelled") == Some(&Value::Bool(true)) {
+        return Ok(());
+    }
+    let valid = match pending["method"].as_str() {
+        Some("confirm") => data.get("confirmed").is_some_and(Value::is_boolean),
+        Some("select") => data
+            .get("value")
+            .and_then(Value::as_str)
+            .is_some_and(|selected| {
+                pending["options"]
+                    .as_array()
+                    .is_some_and(|options| options.iter().any(|option| option == selected))
+            }),
+        Some("input" | "editor") => data.get("value").is_some_and(Value::is_string),
+        Some("ask") => data.get("answers").is_some_and(Value::is_array),
+        Some("form") => data.get("data").is_some_and(Value::is_object),
+        _ => false,
+    };
+    if valid { Ok(()) } else { Err(invalid()) }
 }
 
 pub(super) async fn detach(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Value>> {

@@ -109,6 +109,14 @@ pub fn probe_engine(path: &Path) -> Result<String, String> {
 }
 
 fn probe_version(path: &Path, expected: &str) -> Result<(), String> {
+    let version = read_version(path)?;
+    if version != expected {
+        return Err(format!("Expected OMP {expected}, got {version:?}"));
+    }
+    Ok(())
+}
+
+pub(crate) fn read_version(path: &Path) -> Result<String, String> {
     let path = path
         .canonicalize()
         .map_err(|err| format!("{}: {err}", path.display()))?;
@@ -158,10 +166,11 @@ fn probe_version(path: &Path, expected: &str) -> Result<(), String> {
     let version = std::str::from_utf8(&bytes)
         .map_err(|err| format!("OMP version was not UTF-8: {err}"))?
         .trim();
-    if bytes.len() > 4096 || version.strip_prefix("omp/").unwrap_or(version) != expected {
-        return Err(format!("Expected OMP {expected}, got {version:?}"));
+    let version = version.strip_prefix("omp/").unwrap_or(version);
+    if version.len() > 64 || version.is_empty() || version.chars().any(char::is_control) {
+        return Err("OMP reported an invalid version".into());
     }
-    Ok(())
+    Ok(version.into())
 }
 
 /// Downloads, verifies and probes a release before publishing its versioned path.

@@ -11,7 +11,7 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
         "PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 3000;",
     )?;
     let version: u32 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    if version > 2 {
+    if version > 3 {
         return Err(rusqlite::Error::InvalidQuery);
     }
     if version == 0 {
@@ -56,6 +56,37 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
                 root_id TEXT NOT NULL REFERENCES root(id), registration TEXT NOT NULL);
              PRAGMA user_version = 2;
              COMMIT;",
+        )?;
+    }
+    if version < 3 {
+        if version == 2 {
+            let backup = path.with_extension("pre-v3.db");
+            if !backup.is_file() {
+                conn.backup(rusqlite::MAIN_DB, backup, None)?;
+            }
+        }
+        conn.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             BEGIN IMMEDIATE;
+             CREATE TABLE session_v3 (
+                 id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL REFERENCES workspace(id),
+                 root_id TEXT NOT NULL REFERENCES root(id), name TEXT NOT NULL, status TEXT NOT NULL,
+                 omp_file TEXT, model TEXT, context_ids TEXT NOT NULL,
+                 created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                 archived INTEGER NOT NULL DEFAULT 0, pinned INTEGER NOT NULL DEFAULT 0,
+                 omp_environment TEXT NOT NULL DEFAULT 'windows');
+             INSERT INTO session_v3
+                 SELECT s.*, r.environment FROM session s JOIN root r ON r.id=s.root_id;
+             DROP TABLE session;
+             ALTER TABLE session_v3 RENAME TO session;
+             CREATE UNIQUE INDEX session_windows_file ON session(lower(omp_file)) WHERE omp_environment='windows';
+             CREATE UNIQUE INDEX session_other_file ON session(omp_environment,omp_file) WHERE omp_environment!='windows';
+             CREATE TABLE draft (
+                 session_id TEXT PRIMARY KEY REFERENCES session(id) ON DELETE CASCADE,
+                 text TEXT NOT NULL, revision INTEGER NOT NULL);
+             PRAGMA user_version = 3;
+             COMMIT;
+             PRAGMA foreign_keys = ON;",
         )?;
     }
     conn.execute(
@@ -178,13 +209,15 @@ pub struct Session {
     pub created: String,
     pub updated: String,
     pub omp_file: Option<String>,
+    pub omp_environment: String,
     #[serde(skip)]
     pub context_ids: Vec<String>,
 }
 
 const SESSION_QUERY: &str =
     "SELECT s.id, s.workspace_id, s.root_id, s.name, s.status, s.model, r.path, s.created,
-            s.updated, s.omp_file, s.context_ids, r.environment, s.archived, s.pinned FROM session s JOIN root r ON r.id = s.root_id";
+            s.updated, s.omp_file, s.context_ids, r.environment, s.archived, s.pinned,
+            s.omp_environment FROM session s JOIN root r ON r.id = s.root_id";
 
 fn read_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
     let contexts: String = row.get(10)?;
@@ -205,6 +238,7 @@ fn read_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
         created: row.get(7)?,
         updated: row.get(8)?,
         omp_file: row.get(9)?,
+        omp_environment: row.get(14)?,
         context_ids,
     })
 }
@@ -236,6 +270,63 @@ pub fn status(db: &Connection, id: &str, status: &str) -> rusqlite::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn migrates_v2_preserving_mutations_and_scoping_linux_paths() {
+        let fixture = tempfile::tempdir().unwrap();
+        let path = fixture.path().join("data.db");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE workspace (id TEXT PRIMARY KEY);
+             CREATE TABLE root (id TEXT PRIMARY KEY, environment TEXT NOT NULL, path TEXT NOT NULL);
+             CREATE TABLE session (
+                id TEXT PRIMARY KEY, workspace_id TEXT, root_id TEXT, name TEXT, status TEXT,
+                omp_file TEXT UNIQUE, model TEXT, context_ids TEXT, created TEXT, updated TEXT,
+                archived INTEGER, pinned INTEGER);
+             CREATE TABLE mutation (id TEXT PRIMARY KEY, session_id TEXT REFERENCES session(id), digest BLOB);
+             INSERT INTO workspace VALUES('w');
+             INSERT INTO root VALUES('a','wsl:Alpine','/home/dev/project'),('b','wsl:Ubuntu','/home/dev/project');
+             INSERT INTO session VALUES('s','w','a','Test','working','/sessions/session.jsonl',NULL,'[]',
+                CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,0,1);
+             INSERT INTO mutation VALUES('m','s',X'11');
+             PRAGMA user_version = 2;",
+        ).unwrap();
+        drop(db);
+        let db = open(&path).unwrap();
+        let backup = Connection::open(path.with_extension("pre-v3.db")).unwrap();
+        assert_eq!(
+            backup
+                .pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
+                .unwrap(),
+            2
+        );
+        let session = session(&db, "s").unwrap();
+        assert_eq!(session.omp_environment, "wsl:Alpine");
+        assert_eq!(session.status, "interrupted");
+        assert!(session.pinned);
+        assert_eq!(
+            db.query_row("SELECT digest FROM mutation WHERE id='m'", [], |r| r
+                .get::<_, Vec<u8>>(0))
+                .unwrap(),
+            [0x11]
+        );
+        let duplicate = |id: &str, root: &str, environment: &str| {
+            db.execute(
+            "INSERT INTO session (id,workspace_id,root_id,name,status,omp_file,context_ids,omp_environment)
+              VALUES (?1,'w',?2,'Test','detached','/sessions/session.jsonl','[]',?3)", params![id,root,environment])
+        };
+        duplicate("other", "b", "wsl:Ubuntu").unwrap();
+        assert!(duplicate("collision", "a", "wsl:Alpine").is_err());
+        assert!(
+            db.prepare("PRAGMA foreign_key_check")
+                .unwrap()
+                .query([])
+                .unwrap()
+                .next()
+                .unwrap()
+                .is_none()
+        );
+    }
 
     #[test]
     fn restart_marks_work_interrupted_without_replaying_it() {

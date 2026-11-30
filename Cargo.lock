@@ -2365,6 +2365,7 @@ name = "omp-gui"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64",
  "eframe",
  "fs2",
  "portable-pty",

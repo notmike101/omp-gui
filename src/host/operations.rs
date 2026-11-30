@@ -96,9 +96,12 @@ pub(super) async fn review(
 
 #[derive(Deserialize)]
 pub(super) struct IndexChange {
-    kind: String,
+    kind: workspace::ReviewAction,
     path: String,
     token: String,
+    hunk: Option<String>,
+    #[serde(default)]
+    confirmed: bool,
 }
 
 pub(super) async fn change_index(
@@ -106,14 +109,18 @@ pub(super) async fn change_index(
     Path((workspace_id, root_id)): Path<(String, String)>,
     Json(input): Json<IndexChange>,
 ) -> Result<Json<workspace::Review>> {
-    let stage = match input.kind.as_str() {
-        "stage" => true,
-        "unstage" => false,
-        _ => return Err(ApiError::bad("Choose stage or unstage")),
-    };
+    if input.kind == workspace::ReviewAction::Discard && !input.confirmed {
+        return Err(ApiError::bad("Confirm discarding the selected change"));
+    }
     let root = resolve(&app, &workspace_id, &root_id)?;
     let review = tokio::task::spawn_blocking(move || {
-        workspace::change_index(&root, &input.path, &input.token, stage)
+        workspace::change_review(
+            &root,
+            &input.path,
+            &input.token,
+            input.kind,
+            input.hunk.as_deref(),
+        )
     })
     .await
     .map_err(|_| ApiError::internal("Review worker stopped"))?
@@ -125,6 +132,38 @@ pub(super) async fn change_index(
         }
     })?;
     Ok(Json(review))
+}
+
+pub(super) async fn review_file(
+    State(app): State<App>,
+    Path((workspace_id, root_id)): Path<(String, String)>,
+    Query(query): Query<FilePath>,
+) -> Result<Json<workspace::FileReview>> {
+    let root = resolve(&app, &workspace_id, &root_id)?;
+    let file = tokio::task::spawn_blocking(move || workspace::review_file(&root, &query.path))
+        .await
+        .map_err(|_| ApiError::internal("Review worker stopped"))??;
+    Ok(Json(file))
+}
+
+#[derive(Deserialize)]
+pub(super) struct SearchQuery {
+    q: String,
+    #[serde(default)]
+    path: String,
+}
+
+pub(super) async fn search(
+    State(app): State<App>,
+    Path((workspace_id, root_id)): Path<(String, String)>,
+    Query(query): Query<SearchQuery>,
+) -> Result<Json<workspace::Search>> {
+    let root = resolve(&app, &workspace_id, &root_id)?;
+    let matches =
+        tokio::task::spawn_blocking(move || workspace::search(&root, &query.path, &query.q))
+            .await
+            .map_err(|_| ApiError::internal("Search worker stopped"))??;
+    Ok(Json(matches))
 }
 
 #[derive(Deserialize)]

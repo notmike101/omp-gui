@@ -1,3 +1,4 @@
+mod drafts;
 mod engines;
 mod history;
 mod operations;
@@ -199,15 +200,28 @@ fn api() -> Router<App> {
         .route("/v1/workspaces/{id}", patch(workspace_edit::edit))
         .route("/v1/sessions", get(sessions).post(add_session))
         .route("/v1/sessions/{id}", patch(session::metadata))
+        .route(
+            "/v1/sessions/{id}/draft",
+            get(drafts::get).patch(drafts::edit),
+        )
         .route("/v1/sessions/{id}/events", get(events))
         .route("/v1/sessions/{id}/export", post(history::export))
         .route(
             "/v1/workspaces/{workspace}/roots/{root}/sessions",
             get(history::discover),
         )
+        .route(
+            "/v1/workspaces/{workspace}/roots/{root}/search",
+            get(operations::search),
+        )
+        .route(
+            "/v1/workspaces/{workspace}/roots/{root}/review/file",
+            get(operations::review_file),
+        )
         .route("/v1/sessions/{id}/actions", post(action))
         .route("/v1/sessions/{id}/detach", post(detach))
         .route("/v1/engine", get(engines::status))
+        .route("/v1/engine/releases", get(engines::releases))
         .route("/v1/engine/install", post(engines::install_pinned))
         .route("/v1/engine/rollback", post(engines::rollback))
         .route("/v1/worktrees", get(worktree_api::list))
@@ -233,6 +247,10 @@ fn api() -> Router<App> {
             get(review).post(operations::change_index),
         )
         .route("/v1/workspaces/{workspace}/roots/{root}/files", get(files))
+        .route(
+            "/v1/workspaces/{workspace}/roots/{root}/editor",
+            post(operations::open_editor),
+        )
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
 }
 
@@ -308,10 +326,6 @@ pub async fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let remote = crate::remote::Remote::from_env().map_err(io::Error::other)?;
     let mut routes = api()
         .route("/v1/shutdown", post(shutdown_host))
-        .route(
-            "/v1/workspaces/{workspace}/roots/{root}/editor",
-            post(operations::open_editor),
-        )
         .route("/v1/engine/path", post(engines::choose_path))
         .with_state(app.clone());
     let mut remote_task = None;
@@ -573,8 +587,8 @@ async fn add_session(
     let contexts = serde_json::to_string(&input.context_root_ids)
         .map_err(|_| ApiError::bad("Invalid roots"))?;
     host.db.execute(
-        "INSERT INTO session (id,workspace_id,root_id,name,status,omp_file,context_ids,model) VALUES (?1,?2,?3,?4,'detached',?5,?6,?7)",
-        params![id,input.workspace_id,input.root_id,name,resume,contexts,input.model],
+        "INSERT INTO session (id,workspace_id,root_id,name,status,omp_file,context_ids,model,omp_environment) VALUES (?1,?2,?3,?4,'detached',?5,?6,?7,?8)",
+        params![id,input.workspace_id,input.root_id,name,resume,contexts,input.model,root.environment],
     )?;
     Ok(Json(store::session(&host.db, &id)?))
 }
