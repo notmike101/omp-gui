@@ -132,6 +132,7 @@ pub(super) fn ensure_live(app: &App, host: &mut Host, session: &store::Session) 
             generation,
             pending: HashMap::new(),
             prompts: HashSet::new(),
+            pending_resume: None,
             settled: false,
             started_from: session.status.clone(),
             ready: false,
@@ -158,7 +159,7 @@ fn receive(host: &mut Host, id: &str, generation: Uuid, event: EngineEvent) {
     let frame = match event {
         EngineEvent::Frame(frame) => frame,
         EngineEvent::Exited => {
-            let status = if live.settled {
+            let status = if live.is_settled() {
                 "engine-exited"
             } else if !live.ready && live.started_from != "interrupted" {
                 "startup-error"
@@ -244,7 +245,11 @@ fn receive(host: &mut Host, id: &str, generation: Uuid, event: EngineEvent) {
         }
         "session_settled" => {
             live.settled = true;
-            if live.prompts.is_empty() && current != "error" && current != "cancelled" {
+            if live.is_settled()
+                && live.prompts.is_empty()
+                && current != "error"
+                && current != "cancelled"
+            {
                 status = Some("idle");
             }
             let _ = live
@@ -256,12 +261,14 @@ fn receive(host: &mut Host, id: &str, generation: Uuid, event: EngineEvent) {
             if frame["sessionSettled"] == true {
                 live.settled = true;
             }
-            status = Some(match frame["status"].as_str() {
-                Some("error") => "error",
-                Some("aborted") => "cancelled",
-                _ if live.settled => "idle",
-                _ => "waiting",
-            });
+            if live.pending_resume.is_none() {
+                status = Some(match frame["status"].as_str() {
+                    Some("error") => "error",
+                    Some("aborted") => "cancelled",
+                    _ if live.settled => "idle",
+                    _ => "waiting",
+                });
+            }
             let _ = live
                 .engine
                 .send(&json!({"type":"get_state","id":"host:yield-state"}));
@@ -271,7 +278,10 @@ fn receive(host: &mut Host, id: &str, generation: Uuid, event: EngineEvent) {
                 && (frame["success"] == false || frame["data"]["agentInvoked"] == false) =>
         {
             live.prompts.remove(frame_id);
-            if live.prompts.is_empty() && matches!(current.as_str(), "working" | "starting") {
+            if live.pending_resume.is_none()
+                && live.prompts.is_empty()
+                && matches!(current.as_str(), "working" | "starting")
+            {
                 status = Some(if frame["success"] == true {
                     "idle"
                 } else {
@@ -279,6 +289,37 @@ fn receive(host: &mut Host, id: &str, generation: Uuid, event: EngineEvent) {
                 });
                 live.settled = true;
             }
+        }
+        "response"
+            if frame["command"] == "resume" && live.pending_resume.as_deref() == Some(frame_id) =>
+        {
+            // OMP acknowledges admission. Its state distinguishes a fast completion
+            // or a failed continuation from an abort-and-restart handoff still in progress.
+            let snapshot = format!("host:resume-state:{frame_id}");
+            if live
+                .engine
+                .send(&json!({"type":"get_state","id":snapshot}))
+                .is_ok()
+            {
+                live.pending_resume = Some(snapshot);
+            } else {
+                live.pending_resume = None;
+                status = Some(if live.settled { "idle" } else { "working" });
+            }
+        }
+        "response"
+            if frame["command"] == "get_state"
+                && live.pending_resume.as_deref() == Some(frame_id) =>
+        {
+            live.pending_resume = None;
+            if let Some(settled) = frame["data"]["isSettled"].as_bool() {
+                live.settled = settled;
+            }
+            status = Some(if live.settled && live.prompts.is_empty() {
+                "idle"
+            } else {
+                "working"
+            });
         }
         "response" if frame["command"] == "get_state" && frame["success"] == true => {
             let state = &frame["data"];
@@ -606,6 +647,17 @@ pub(super) async fn action(
         }
         return Ok(Json(json!({"accepted":true,"duplicate":true})));
     }
+    let resume = input.action == "resume";
+    if resume
+        && host
+            .live
+            .get(&id)
+            .is_some_and(|live| live.pending_resume.is_some())
+    {
+        return Err(ApiError::conflict(
+            "An OMP resume is already being admitted",
+        ));
+    }
     let ui = input.action == "extension_ui_response";
     let dialog = frame["id"].as_str().unwrap_or_default();
     if ui {
@@ -628,40 +680,39 @@ pub(super) async fn action(
             "Wait for OMP to finish forking this session",
         ));
     }
-    let fork =
-        if input.action == "fork" {
-            if !host.live.get(&id).is_some_and(|live| {
-                live.settled && live.pending.is_empty() && live.prompts.is_empty()
-            }) {
-                return Err(ApiError::conflict(
-                    "Open a saved, settled session before forking",
-                ));
-            }
-            if host.db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM session WHERE id = ?1)",
-                [&key],
-                |row| row.get::<_, bool>(0),
-            )? {
-                return Err(ApiError::conflict(
-                    "A session already uses this fork identifier",
-                ));
-            }
-            let original = session.omp_file.clone().ok_or_else(|| {
-                ApiError::conflict("Send a prompt to save this OMP session before forking")
-            })?;
-            Some(Fork {
-                request: key.clone(),
-                original,
-                switched: false,
-            })
-        } else {
-            None
-        };
+    let fork = if input.action == "fork" {
+        if !host.live.get(&id).is_some_and(|live| {
+            live.is_settled() && live.pending.is_empty() && live.prompts.is_empty()
+        }) {
+            return Err(ApiError::conflict(
+                "Open a saved, settled session before forking",
+            ));
+        }
+        if host.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM session WHERE id = ?1)",
+            [&key],
+            |row| row.get::<_, bool>(0),
+        )? {
+            return Err(ApiError::conflict(
+                "A session already uses this fork identifier",
+            ));
+        }
+        let original = session.omp_file.clone().ok_or_else(|| {
+            ApiError::conflict("Send a prompt to save this OMP session before forking")
+        })?;
+        Some(Fork {
+            request: key.clone(),
+            original,
+            switched: false,
+        })
+    } else {
+        None
+    };
     ensure_live(&app, &mut host, &session)?;
     let prior_status = store::session(&host.db, &id)?.status;
     // Persist the claim before touching stdin. A crash can make delivery uncertain, never repeat it.
     if !readonly {
-        let started = matches!(input.action.as_str(), "prompt" | "compact");
+        let started = resume || matches!(input.action.as_str(), "prompt" | "compact");
         let tx = host.db.transaction()?;
         tx.execute(
             "INSERT INTO mutation VALUES (?1,?2,?3)",
@@ -696,6 +747,8 @@ pub(super) async fn action(
     if input.action == "prompt" {
         live.prompts.insert(key);
         live.settled = false;
+    } else if resume {
+        live.pending_resume = Some(key);
     }
     if let Some(fork) = fork {
         live.fork = Some(fork);
@@ -740,7 +793,10 @@ pub(super) async fn detach(State(app): State<App>, Path(id): Path<String>) -> Re
     let mut host = app.lock()?;
     let session = store::session(&host.db, &id)?;
     if host.live.get(&id).is_some_and(|live| {
-        !live.settled || !live.pending.is_empty() || !live.prompts.is_empty() || live.fork.is_some()
+        !live.is_settled()
+            || !live.pending.is_empty()
+            || !live.prompts.is_empty()
+            || live.fork.is_some()
     }) {
         return Err(ApiError::conflict(
             "Wait for OMP to settle or abort before detaching this engine",

@@ -302,7 +302,7 @@ pub(super) async fn export(State(app): State<App>, Path(id): Path<String>) -> Re
         if host
             .live
             .get(&id)
-            .is_some_and(|live| !live.settled || live.fork.is_some())
+            .is_some_and(|live| !live.is_settled() || live.fork.is_some())
         {
             return Err(ApiError::conflict(
                 "Wait for the OMP session to settle before exporting",

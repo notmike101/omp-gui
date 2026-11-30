@@ -186,11 +186,18 @@ struct Live {
     generation: Uuid,
     pending: HashMap<String, Value>,
     prompts: HashSet<String>,
+    pending_resume: Option<String>,
     settled: bool,
     started_from: String,
     ready: bool,
     environment: String,
     fork: Option<session::Fork>,
+}
+
+impl Live {
+    fn is_settled(&self) -> bool {
+        self.settled && self.pending_resume.is_none()
+    }
 }
 
 fn api() -> Router<App> {

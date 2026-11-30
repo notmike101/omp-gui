@@ -409,6 +409,55 @@ export default function (pi) {
             assert send("get_state")["accepted"]
             history = wait_for(lambda: find_event(lambda event: event.get("id") == "host:history"), "resumed OMP history")
             assert history["success"] and "Synthetic answer received." in json.dumps(history)
+            before_resume = host.request(base + "/events")["cursor"]
+            resume_id = str(uuid.uuid4())
+            assert send("resume", request_id=resume_id)["accepted"]
+            assert send("resume", request_id=resume_id)["duplicate"]
+            def resume_events():
+                page = host.request(f"{base}/events?after={before_resume}")
+                return page, [row["event"] for row in page["events"]]
+
+            result = wait_for(
+                lambda: next((event for event in resume_events()[1]
+                              if event.get("id") == resume_id and event["type"] == "response"), None),
+                "explicit OMP resume acknowledgement",
+            )
+            assert result["command"] == "resume" and result["success"], result
+            def continued_or_waiting():
+                page, events = resume_events()
+                if page["pending"]:
+                    return page
+                if any(event["type"] == "agent_start" for event in events) and any(
+                    event["type"] == "session_settled" for event in events
+                ):
+                    return page
+
+            resumed = wait_for(continued_or_waiting, "actual upstream continuation")
+            if resumed["pending"]:
+                rejects(409, lambda: host.request(base + "/detach", {}))
+                pending = resumed["pending"][0]
+                assert send("extension_ui_response", {"id": pending["id"], "data": {"answer": "resumed"}})["accepted"]
+            wait_for(lambda: host.request(base + "/events")["status"] == "idle", "resumed turn settles")
+            assert Path(primary_session()["omp_file"]).samefile(path)
+            print("PASS: explicit OMP resume continues the same history and does not replay a retried action")
+            empty = host.request("/v1/sessions", {
+                "workspace_id": workspace["id"], "root_id": left["id"], "name": "Empty resume fixture",
+            })
+            empty_route = f"/v1/sessions/{empty['id']}"
+            empty_resume = str(uuid.uuid4())
+            assert host.request(empty_route + "/actions", {
+                "id": empty_resume, "action": "resume", "data": {},
+            })["accepted"]
+            def rejected_resume():
+                page = host.request(empty_route + "/events")
+                return page["status"] == "idle" and any(
+                    row["event"].get("id") == empty_resume
+                    and row["event"].get("command") == "resume"
+                    and row["event"].get("success") is False for row in page["events"]
+                )
+
+            wait_for(rejected_resume, "OMP rejects continuation of an empty history and returns to idle")
+            assert host.request(empty_route + "/detach", {})["detached"]
             shutdown_id = str(uuid.uuid4())
             assert send("prompt", prompt, shutdown_id)["accepted"]
             wait_for(lambda: host.request(base + "/events")["pending"], "form before confirmed shutdown")

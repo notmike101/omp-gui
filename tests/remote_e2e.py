@@ -179,10 +179,17 @@ def exercise(host, desktop, env, root, port, *, origin=ORIGIN, tls_connection=No
     device_path = "/v1/remote/devices/" + device["id"]
     for scope, route in [("admin", "/v1/engine"), ("terminal", "/v1/terminals")]:
         assert phone(route)[0] == 200
-        assert local(f"{device_path}/scopes/{scope}", "DELETE")[0] == 200
-        assert phone(route)[0] == 403
-        assert phone("/v1/shutdown", "POST", {})[0] == 403
-        assert phone("/v1/engine/path", "POST", {"path": hello["engine"]["path"], "confirmed": True})[0] == 403
+        status, _, permissions = local(f"{device_path}/scopes/{scope}", "DELETE")
+        assert status == 200, (scope, status)
+        assert scope not in permissions["scopes"], scope
+        denied_checks = [
+            ("GET", route, None),
+            ("POST", "/v1/shutdown", {}),
+            ("POST", "/v1/engine/path", {"path": hello["engine"]["path"], "confirmed": True}),
+        ]
+        for method, endpoint, body in denied_checks:
+            status, _, _ = phone(endpoint, method, body)
+            assert status == 403, (scope, method, endpoint, status)
         assert [pending["id"] for pending in read_phone(events)["pending"]] == [dialog["id"]]
     assert local(device_path, "DELETE")[0] == 200
     assert phone("/v1/remote/me")[0] == 401
