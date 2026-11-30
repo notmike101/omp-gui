@@ -155,6 +155,7 @@ fn windows_environment() -> String {
 pub(super) enum InterruptionReason {
     HostShutdown,
     HostExit,
+    HostRestartUnknown,
     OsRestart,
     EngineExit,
     #[serde(other)]
@@ -169,6 +170,7 @@ impl Session {
         match self.interruption_reason {
             Some(InterruptionReason::HostShutdown) => "Interrupted by host shutdown",
             Some(InterruptionReason::HostExit) => "Interrupted by unexpected host exit",
+            Some(InterruptionReason::HostRestartUnknown) => "Interrupted after host restart",
             Some(InterruptionReason::OsRestart) => "Interrupted by Windows restart",
             Some(InterruptionReason::EngineExit) => "Interrupted by OMP exit",
             _ => &self.status,

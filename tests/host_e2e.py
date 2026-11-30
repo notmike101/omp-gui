@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 import http.server
 import json
 import os
+import sqlite3
 from pathlib import Path
 import subprocess
 import sys
@@ -385,11 +386,22 @@ export default function (pi) {
                 raise AssertionError((error.read().decode(), header, str(primary))) from error
             wait_for(lambda: host.request(base + "/events")["pending"], "second form")
             old_epoch = host.request("/v1/hello")["epoch"]
+            def boot_marker():
+                with sqlite3.connect(Path(env["OMP_GUI_DATA_DIR"]) / "workbench.db") as db:
+                    return db.execute("SELECT value FROM settings WHERE key='host_boot'").fetchone()
+
+            previous_boot = boot_marker()
             host.kill()
             host = Host(executable, env, root)
             restored = primary_session()
             assert restored["status"] == "interrupted"
-            assert restored["interruption_reason"] == "host_exit", restored
+            current_boot = boot_marker()
+            if previous_boot and current_boot:
+                assert previous_boot == current_boot, "Windows changed boots during a single fixture run"
+                expected_reason = "host_exit"
+            else:
+                expected_reason = "host_restart_unknown"
+            assert restored["interruption_reason"] == expected_reason, restored
             assert host.request(draft) == saved
             assert host.request(base + "/events?epoch=" + old_epoch)["gap"]
             assert send("prompt", prompt, second_id)["duplicate"]

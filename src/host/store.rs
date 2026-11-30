@@ -117,13 +117,11 @@ pub fn open_with_boot(path: &Path, boot: Option<u64>) -> rusqlite::Result<Connec
         )
         .optional()?;
     let previous = previous.and_then(|value| value.parse::<u64>().ok());
-    let reason = previous.zip(boot).map(|(old, current)| {
-        if old == current {
-            "host_exit"
-        } else {
-            "os_restart"
-        }
-    });
+    let reason = match previous.zip(boot) {
+        Some((old, current)) if old != current => "os_restart",
+        Some(_) => "host_exit",
+        None => "host_restart_unknown",
+    };
     tx.execute(
         "UPDATE session SET status = 'interrupted',
          interruption_reason = COALESCE(interruption_reason, ?1), updated = CURRENT_TIMESTAMP
@@ -475,5 +473,12 @@ mod tests {
         let record = session(&db, "s").unwrap();
         assert_eq!(record.status, "interrupted");
         assert_eq!(record.interruption_reason.as_deref(), Some("host_shutdown"));
+        status(&db, "s", "working").unwrap();
+        drop(db);
+        let db = open_with_boot(&file, None).unwrap();
+        assert_eq!(
+            session(&db, "s").unwrap().interruption_reason.as_deref(),
+            Some("host_restart_unknown")
+        );
     }
 }

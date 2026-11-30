@@ -939,6 +939,7 @@ function renderSession(changed = true) {
   const interruption = {
     host_shutdown: "Interrupted by host shutdown",
     host_exit: "Interrupted by unexpected host exit",
+    host_restart_unknown: "Interrupted after host restart",
     os_restart: "Interrupted by Windows restart",
     engine_exit: "Interrupted by OMP exit",
   };
