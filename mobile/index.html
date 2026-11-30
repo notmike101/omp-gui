@@ -6,6 +6,7 @@
   <title>OMP GUI</title>
   <link rel="stylesheet" href="/app.css">
   <script defer src="/app.js"></script>
+  <script defer src="/terminal.js"></script>
 </head>
 <body>
   <header class="bar">
@@ -53,6 +54,10 @@
             <input id="project" required>
             <label for="workspace-name">Name</label>
             <input id="workspace-name" required>
+            <div id="workspace-environment-field" hidden>
+              <label for="workspace-environment">Environment</label>
+              <select id="workspace-environment"></select>
+            </div>
             <label for="workspace-paths">Host paths, one per line</label>
             <textarea id="workspace-paths" rows="2" placeholder="D:\projects\example" required></textarea>
             <button class="primary" type="submit">Add workspace</button>
@@ -69,6 +74,8 @@
           <form id="session-form">
             <label for="session-name">Name</label>
             <input id="session-name" required>
+            <label for="session-model">Model (optional)</label>
+            <input id="session-model" placeholder="provider/model-id" maxlength="256">
             <label for="resume">Resume reference (optional)</label>
             <input id="resume">
             <label for="context-roots">Context roots (optional)</label>
@@ -84,6 +91,7 @@
           <button type="button" data-view="review" aria-pressed="false" hidden>Git review</button>
           <button type="button" data-view="files" aria-pressed="false" hidden>Files</button>
           <button type="button" data-view="engine" aria-pressed="false" hidden>Engine</button>
+          <button type="button" data-view="terminal" aria-pressed="false" hidden>Terminal</button>
         </nav>
 
         <section id="view-session" class="panel view" aria-label="Session">
@@ -157,6 +165,14 @@
             <button type="button" id="refresh-review">Refresh</button>
           </div>
           <p id="branch" class="muted"></p>
+          <form id="review-form" hidden>
+            <label for="review-path">Repository-relative file path</label>
+            <input id="review-path" required autocomplete="off">
+            <div class="actions">
+              <button type="submit" value="stage">Stage file</button>
+              <button type="submit" value="unstage">Unstage file</button>
+            </div>
+          </form>
           <h2>Status</h2>
           <pre id="git-status" tabindex="0" aria-label="Git status"></pre>
           <h2>Diff</h2>
@@ -184,6 +200,32 @@
           <div class="actions">
             <button class="primary" type="button" id="engine-install" disabled>Install pinned release</button>
             <button type="button" id="engine-rollback" disabled>Roll back</button>
+          </div>
+        </section>
+
+        <section id="view-terminal" class="panel view" aria-labelledby="terminal-title" hidden>
+          <div class="section-head">
+            <h1 id="terminal-title">Terminal</h1>
+            <button type="button" id="terminal-refresh">Refresh</button>
+          </div>
+          <label for="terminal-list">Open terminals</label>
+          <select id="terminal-list"></select>
+          <form id="terminal-form" hidden>
+            <label for="terminal-shell">Start in the selected root</label>
+            <div class="actions">
+              <select id="terminal-shell"><option value="powershell">PowerShell</option><option value="omp">OMP CLI</option></select>
+              <button type="submit" class="primary">Open terminal</button>
+            </div>
+          </form>
+          <p id="terminal-status" role="status" class="muted"></p>
+          <div id="terminal-surface" aria-label="Terminal output"></div>
+          <div id="terminal-actions" class="actions" hidden>
+            <button type="button" data-key="escape">Esc</button>
+            <button type="button" data-key="tab">Tab</button>
+            <button type="button" data-key="interrupt">Ctrl+C</button>
+            <button type="button" data-key="up" aria-label="Up arrow">↑</button>
+            <button type="button" data-key="down" aria-label="Down arrow">↓</button>
+            <button type="button" id="terminal-close">Close terminal</button>
           </div>
         </section>
       </div>

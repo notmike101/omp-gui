@@ -18,6 +18,10 @@ sha2 = "0.10"
 subtle = "2"
 eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow", "accesskit"] }
 pulldown-cmark = { version = "0.13", default-features = false }
+portable-pty = "0.9"
+vt100 = "0.16"
+serde_yaml_ng = "0.10"
+url = "2"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]

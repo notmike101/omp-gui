@@ -1,0 +1,50 @@
+# Host terminal
+
+The host owns one `TerminalManager` and shares it across handlers. Each terminal runs in a Windows ConPTY, with its own input, output, dimensions, and child process. Cargo.lock pins `portable-pty` at `0.9.0`. Windows process termination uses the project's existing `windows-sys` dependency.
+
+## Manager API
+
+```rust
+pub type TerminalId = u64;
+
+pub enum TerminalShell {
+    PowerShell,
+    Wsl { distribution: Option<String> },
+    Omp { executable: PathBuf },
+}
+
+pub struct SpawnRequest {
+    pub cwd: PathBuf,
+    pub shell: TerminalShell,
+    pub cols: u16,
+    pub rows: u16,
+}
+
+pub struct TerminalOutput {
+    pub bytes: Vec<u8>,
+    pub next_cursor: u64,
+    pub dropped_bytes: u64,
+    pub exit_code: Option<u32>,
+    pub output_closed: bool,
+}
+
+TerminalManager::new() -> TerminalManager
+spawn(&self, request: SpawnRequest) -> io::Result<TerminalId>
+write(&self, id: TerminalId, bytes: &[u8]) -> io::Result<()>
+resize(&self, id: TerminalId, cols: u16, rows: u16) -> io::Result<()>
+output(&self, id: TerminalId, cursor: u64) -> io::Result<TerminalOutput>
+kill(&self, id: TerminalId) -> io::Result<()>
+remove(&self, id: TerminalId) -> io::Result<()>
+```
+
+- The host supplies an authorized, existing, absolute Windows workspace directory. Terminal dimensions are character cells in the range `1..=32767`.
+- `PowerShell` starts Windows PowerShell without loading profiles. It sets the process cwd and passes the same path as an environment value to a fixed `Set-Location -LiteralPath` startup command. This preserves paths containing spaces, brackets, or shell metacharacters.
+- `Wsl` starts the system `wsl.exe` with optional `--distribution` and a separate `--cd` path argument. It requires a distro that can access the Windows workspace path.
+- `Omp` starts the host-selected absolute native `.exe` directly in the workspace. It starts a separate interactive CLI with the user's normal OMP configuration for commands such as `/login` and extensions. The host supplies the executable from its trusted engine selection.
+- Start reading at cursor zero and keep each response's `next_cursor`. The cursor counts raw bytes. Each session keeps the newest 1 MiB. If the requested cursor predates retained output, `dropped_bytes` reports the gap and `bytes` starts at the oldest retained byte. A cursor ahead of output returns `InvalidInput`.
+- Forward raw terminal bytes to a VT-capable widget. Forward keystrokes and terminal replies through `write` in order. ConPTY can begin by sending the cursor-position query `ESC [ 6 n`, which the widget answers with `ESC [ row ; col R`. Use a blocking worker for writes and other PTY calls from async handlers.
+- `kill` requests process termination and preserves the session for final output. Poll until `exit_code` is available and `output_closed` is true. The exit status and end of output may arrive in either order. `remove` clears a completed entry and its scrollback, and returns `WouldBlock` while the child or reader is still active. The manager caps running and retained entries together at 16. Dropping the manager requests termination for its live children.
+
+## Windows verification
+
+Run `cargo test --locked --lib terminal::tests`. The synthetic Windows test opens a real ConPTY, answers the cursor query, sends PowerShell keystrokes, and verifies the literal cwd, resized console dimensions, normal exit status, forced termination, and cleanup on manager drop. Unit tests cover byte-cursor loss and the WSL and OMP launch argument structure.

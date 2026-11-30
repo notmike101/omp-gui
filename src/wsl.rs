@@ -1,0 +1,357 @@
+use std::{
+    io,
+    path::{Path, PathBuf},
+    process::{Command, Output, Stdio},
+};
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Distro {
+    pub name: String,
+    pub running: bool,
+}
+
+/// Lists registered distros and their observed running state without starting them.
+pub fn discover() -> io::Result<Vec<Distro>> {
+    let all = names(&capture(wsl()?.args(["--list", "--quiet"]), "WSL list")?)?;
+    if all.is_empty() {
+        return Ok(Vec::new());
+    }
+    let running = names(&capture(
+        wsl()?.args(["--list", "--running", "--quiet"]),
+        "WSL running list",
+    )?)?;
+    Ok(all
+        .into_iter()
+        .map(|name| Distro {
+            running: running.contains(&name),
+            name,
+        })
+        .collect())
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum WslUser {
+    #[default]
+    Default,
+    Root,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WslTarget {
+    distribution: String,
+    directory: String,
+    user: WslUser,
+}
+
+impl WslTarget {
+    pub fn new(distribution: &str, directory: &str, user: WslUser) -> io::Result<Self> {
+        if distribution.starts_with('-')
+            || distribution != distribution.trim()
+            || !unc_component(distribution)
+        {
+            return Err(invalid("Invalid WSL distribution name"));
+        }
+        if !linux_absolute(directory) {
+            return Err(invalid("WSL requires an absolute Linux working directory"));
+        }
+        Ok(Self {
+            distribution: distribution.into(),
+            directory: directory.into(),
+            user,
+        })
+    }
+
+    /// Builds a Linux invocation. Append Linux arguments with Command::args.
+    pub fn command(&self, program: &str) -> io::Result<Command> {
+        let bare_program = !program.is_empty()
+            && !program.starts_with('-')
+            && !matches!(program, "." | "..")
+            && !program.contains(['/', '\\', ':'])
+            && !program.chars().any(char::is_control);
+        if !bare_program && !(program != "/" && linux_absolute(program)) {
+            return Err(invalid("Choose a Linux executable name or absolute path"));
+        }
+        let mut command = wsl()?;
+        command.args(["--distribution", &self.distribution]);
+        if self.user == WslUser::Root {
+            command.args(["--user", "root"]);
+        }
+        // WSL's --cd parser can split a Linux path containing an escaped quote.
+        let initial_directory = if self.directory.contains(['"', '\\']) {
+            "/"
+        } else {
+            &self.directory
+        };
+        // WSL can launch from / after a failed --cd, so require the directory before exec.
+        command.args([
+            "--cd",
+            initial_directory,
+            "--exec",
+            "/bin/sh",
+            "-c",
+            r#"cd "$1" || exit; shift; exec "$@""#,
+            "omp-gui",
+            &self.directory,
+            program,
+        ]);
+        Ok(command)
+    }
+
+    /// Runs the configured Linux OMP executable as the same user as an engine launch.
+    pub fn omp_version(&self, executable: &str) -> io::Result<String> {
+        let stdout = capture(
+            self.command(executable)?.arg("--version"),
+            "Linux OMP version probe",
+        )?;
+        let stdout = decode(&stdout)?;
+        let version = stdout.trim();
+        let version = version.strip_prefix("omp/").unwrap_or(version);
+        if version.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "OMP returned no version",
+            ));
+        }
+        Ok(version.to_owned())
+    }
+
+    /// Translates a Windows path in this distro. The returned PathBuf represents a Linux path.
+    pub fn translate_windows_path(&self, path: &Path) -> io::Result<PathBuf> {
+        if !path.is_absolute() {
+            return Err(invalid("Choose an absolute Windows path to translate"));
+        }
+        let stdout = capture(
+            self.command("wslpath")?.args(["-a", "-u"]).arg(path),
+            "WSL path translation",
+        )?;
+        linux_path_output(&stdout).map(PathBuf::from)
+    }
+
+    /// Resolves the workspace directory as the selected Linux user.
+    pub fn real_directory(&self) -> io::Result<String> {
+        let stdout = capture(self.command("pwd")?.arg("-P"), "WSL physical directory")?;
+        linux_path_output(&stdout)
+    }
+
+    /// Builds Linux Git for host-selected review subcommands.
+    pub fn git_command(&self) -> io::Result<Command> {
+        let mut command = self.command("git")?;
+        command.args([
+            "--no-pager",
+            "--no-optional-locks",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.quotePath=false",
+        ]);
+        Ok(command)
+    }
+
+    /// Maps a Linux path to the Windows share, which uses the distro's default user.
+    pub fn unc_path(&self) -> io::Result<PathBuf> {
+        let parts = self.directory.split('/').filter(|part| !part.is_empty());
+        let mut path = format!(r"\\wsl.localhost\{}", self.distribution);
+        for part in parts {
+            if !unc_component(part) {
+                return Err(invalid(
+                    "Linux path cannot be represented as a Windows UNC path",
+                ));
+            }
+            path.push('\\');
+            path.push_str(part);
+        }
+        Ok(PathBuf::from(path))
+    }
+}
+
+fn linux_absolute(path: &str) -> bool {
+    path.starts_with('/')
+        && !path.starts_with("//")
+        && !path.chars().any(char::is_control)
+        && !path.split('/').any(|part| matches!(part, "." | ".."))
+}
+
+fn linux_path_output(bytes: &[u8]) -> io::Result<String> {
+    let text = decode(bytes)?;
+    let path = text
+        .strip_suffix("\r\n")
+        .or_else(|| text.strip_suffix('\n'))
+        .unwrap_or(&text);
+    if !linux_absolute(path) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "WSL did not return an absolute Linux path",
+        ));
+    }
+    Ok(path.to_owned())
+}
+
+fn unc_component(part: &str) -> bool {
+    !part.is_empty()
+        && !part.ends_with(['.', ' '])
+        && !part.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|'])
+        && !part.chars().any(char::is_control)
+}
+
+fn invalid(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message)
+}
+
+fn wsl() -> io::Result<Command> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+
+        let root = std::env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::NotFound, "Windows SystemRoot is unavailable")
+            })?;
+        let mut command = Command::new(root.join("System32").join("wsl.exe"));
+        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        Ok(command)
+    }
+    #[cfg(not(windows))]
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "WSL requires a Windows host",
+    ))
+}
+
+fn capture(command: &mut Command, operation: &str) -> io::Result<Vec<u8>> {
+    let Output {
+        status,
+        stdout,
+        stderr,
+    } = command.stdin(Stdio::null()).output()?;
+    if status.success() {
+        return Ok(stdout);
+    }
+    let diagnostic = if stderr.is_empty() { &stdout } else { &stderr };
+    let diagnostic =
+        decode(diagnostic).unwrap_or_else(|_| String::from_utf8_lossy(diagnostic).into_owned());
+    Err(io::Error::other(format!(
+        "{operation} failed ({status}): {}",
+        diagnostic.trim()
+    )))
+}
+
+fn names(bytes: &[u8]) -> io::Result<Vec<String>> {
+    Ok(decode(bytes)?
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect())
+}
+
+fn decode(bytes: &[u8]) -> io::Result<String> {
+    let bad_encoding = || io::Error::new(io::ErrorKind::InvalidData, "Invalid WSL output encoding");
+    let (bytes, endian): (&[u8], fn([u8; 2]) -> u16) =
+        if let Some(rest) = bytes.strip_prefix(&[0xff, 0xfe]) {
+            (rest, u16::from_le_bytes)
+        } else if let Some(rest) = bytes.strip_prefix(&[0xfe, 0xff]) {
+            (rest, u16::from_be_bytes)
+        } else if bytes.contains(&0) {
+            (bytes, u16::from_le_bytes)
+        } else {
+            let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
+            return String::from_utf8(bytes.to_vec()).map_err(|_| bad_encoding());
+        };
+    let (units, remainder) = bytes.as_chunks::<2>();
+    if !remainder.is_empty() {
+        return Err(bad_encoding());
+    }
+    let units: Vec<_> = units.iter().copied().map(endian).collect();
+    String::from_utf16(&units)
+        .map(|text| text.trim_end_matches('\0').to_owned())
+        .map_err(|_| bad_encoding())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discovers_names_from_utf16le_without_confusing_unicode_names() {
+        let listing = "Ubuntu Dev\r\n開発\r\n";
+        let utf16: Vec<_> = listing.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert_eq!(names(&utf16).unwrap(), ["Ubuntu Dev", "開発"]);
+        assert_eq!(names(listing.as_bytes()).unwrap(), ["Ubuntu Dev", "開発"]);
+        assert!(names(&[]).unwrap().is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn root_launch_keeps_user_path_and_arguments_separate() {
+        let target = WslTarget::new("Ubuntu Dev", "/tmp/a & b", WslUser::Root).unwrap();
+        let mut command = target.command("omp").unwrap();
+        command.args(["--mode", "rpc-ui", "--add-dir=/tmp/one two"]);
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            [
+                "--distribution",
+                "Ubuntu Dev",
+                "--user",
+                "root",
+                "--cd",
+                "/tmp/a & b",
+                "--exec",
+                "/bin/sh",
+                "-c",
+                r#"cd "$1" || exit; shift; exec "$@""#,
+                "omp-gui",
+                "/tmp/a & b",
+                "omp",
+                "--mode",
+                "rpc-ui",
+                "--add-dir=/tmp/one two",
+            ]
+        );
+        let target = WslTarget::new("Ubuntu Dev", "/tmp/a & b", WslUser::Default).unwrap();
+        assert!(
+            !target
+                .command("omp")
+                .unwrap()
+                .get_args()
+                .any(|arg| arg == "--user")
+        );
+        assert_eq!(
+            target.unc_path().unwrap(),
+            PathBuf::from(r"\\wsl.localhost\Ubuntu Dev\tmp\a & b")
+        );
+    }
+
+    #[test]
+    fn path_output_preserves_spaces_and_rejects_non_paths() {
+        assert_eq!(linux_path_output(b"/tmp/a \r\n").unwrap(), "/tmp/a ");
+        assert!(linux_path_output(b"relative\n").is_err());
+        assert!(linux_path_output(b"/tmp/a\nextra\n").is_err());
+        let target = WslTarget::new("Ubuntu", "/", WslUser::Default).unwrap();
+        assert!(
+            target
+                .translate_windows_path(Path::new("relative"))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn rejects_ambiguous_windows_paths_and_unsafe_unc_components() {
+        for bad in ["--system", "a\\b", "a/b", "..", "a:stream"] {
+            assert!(WslTarget::new(bad, "/", WslUser::Default).is_err());
+        }
+        for bad in [
+            "C:/repo",
+            "repo",
+            "//server/share",
+            "/tmp/../repo",
+            "/tmp/with\0nul",
+        ] {
+            assert!(WslTarget::new("Ubuntu", bad, WslUser::Default).is_err());
+        }
+        let target = WslTarget::new("Ubuntu", "/tmp/a\\b", WslUser::Default).unwrap();
+        assert!(target.unc_path().is_err());
+        #[cfg(windows)]
+        assert!(target.command("omp").is_ok());
+    }
+}

@@ -1,0 +1,32 @@
+# First-run OMP provider setup
+
+Use the OMP 19.3.0 executable selected by the host. Build a command factory that returns the same base command each time, with the workspace as the working directory and the same environment as the future RPC process. Set a named profile through `OMP_PROFILE` when appropriate. Keep operation-specific arguments and stdio out of the factory.
+
+## Host integration
+
+1. Call `ProviderSetup::inspect(&omp)` before starting a fresh engine. It gets the effective agent directory from `omp config path` and asks OMP for the available chat models with `omp models ls --kind chat --json`. Run the blocking setup operations away from the UI thread.
+2. If `models` is empty, prompt for an OpenAI-compatible endpoint or offer interactive OMP login. If inspection returns an error, show it and let the user retry. Use the returned `agent_dir` to locate the affected configuration if needed.
+3. For a custom endpoint, collect the API base URL, model ID, context window, maximum output tokens, and API key. Call `ProviderSetup::save_custom(&omp, &custom, api_key)`. Use the same operation to rotate the key. Call `ProviderSetup::remove_custom(&omp)` to remove the GUI-owned provider and key. Both operations return refreshed setup state.
+4. Pass the selected `ModelChoice.selector` as the value of `--model` on the first fresh `--mode rpc-ui` launch. The selector includes the provider and full model ID. Resume existing sessions through the host's existing session restore path.
+
+`ProviderSetup` exposes `agent_dir: PathBuf` and `models: Vec<ModelChoice>`. A model choice serializes exactly three fields, `provider`, `id`, and `selector`. The endpoint URL stays out of the returned state. `CustomProvider` takes `base_url` and `model_id` as strings and `context_window` and `max_tokens` as `u32`. The key is a separate borrowed input and has no field in the returned state. Keep it in a masked field and clear the input buffer after save.
+
+For built-in providers, open a real terminal in the same workspace and invoke the same pinned executable with `login` under the same profile environment. Follow OMP's prompts and rerun inspection when it exits. `providers::login_command(&omp)` prepares the invocation for a caller already attached to an interactive terminal. A GUI process without a terminal should show the command or open a terminal through the host's terminal integration. For example, in PowerShell, run `& 'C:/path/to/omp.exe' login`.
+
+## Configuration and credentials
+
+OMP 19.3.0 prefers `models.yml` over `models.yaml` in the effective agent directory and migrates legacy `models.json` when the YAML files are absent. The GUI edits the active YAML file, using `models.yml` on a fresh setup. It preserves unrelated YAML keys and values. The YAML serializer can change formatting, comments, and anchor notation.
+
+The GUI reserves `omp-gui-custom` with an ownership marker in the configured model name. It uses OMP's supported `openai-completions` API and provider `apiKey` field. OMP's auth CLI imports and exports credentials and manages its master key. It offers no command to delete an imported provider credential. Keeping this key in the models file lets the GUI create, rotate, and remove it in the same atomic file change.
+
+**Credential storage warning. The custom API key is stored in plaintext in the active models YAML file.** Use an agent directory with private permissions. Anyone who can read the file can read the key. The API key is passed separately from the endpoint URL and never placed on the command line or included in setup results or errors. OMP resolves `apiKey` as an environment lookup with literal fallback, so avoid a key that matches a populated environment variable name. The GUI rejects OMP's `!command` syntax. Use HTTPS for a remote endpoint that carries credentials.
+
+The module serializes concurrent GUI edits, validates the original configuration with OMP, stages and syncs the replacement beside it, and replaces the file atomically. It rechecks OMP's resulting model catalog and attempts to restore the previous bytes when verification fails, provided the file still matches its write. Save confirms that OMP lists the explicitly configured model as available. The GUI does not send an inference request or configure discovery for that endpoint. OMP's catalog command uses its online-if-uncached mode and may make its own catalog or configured-provider discovery requests. Endpoint reachability and key acceptance remain unverified until a request reaches the endpoint.
+
+The pinned upstream checkout defines these behaviors in `docs/models.md`, `packages/coding-agent/src/config/models-config.ts`, `config/model-registry.ts`, `config/resolve-config-value.ts`, `cli/config-cli.ts`, `cli/models-cli.ts`, `commands/auth.ts`, `commands/login.ts`, and `main.ts` under `packages/coding-agent/src/`.
+
+## Build and verification
+
+Export the module with `pub mod providers;`. Add `serde_yaml_ng = "0.10"` and `url = "2"` as direct dependencies. The module uses the existing `fs2`, `serde`, `serde_json`, and `uuid` dependencies and the existing `tempfile` development dependency.
+
+Set `OMP_GUI_PROVIDER_TEST_OMP` to the absolute path to the pinned executable and run `cargo test providers::tests`. The executable test uses a temporary home and agent directory, a synthetic key, and a reserved example endpoint. It exercises empty setup, custom model registration, a real `rpc-ui` `get_state` response, key rotation, and removal.

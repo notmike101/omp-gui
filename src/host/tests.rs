@@ -37,6 +37,7 @@ async fn local_router_checks_token_host_and_browser_origin() {
             live: HashMap::new(),
             journal: HashMap::new(),
             stopping: false,
+            worktree_previews: HashMap::new(),
         })),
         stop: watch::channel(false).0,
         authority: "127.0.0.1:41000".into(),
@@ -44,6 +45,8 @@ async fn local_router_checks_token_host_and_browser_origin() {
         epoch: Uuid::new_v4(),
         root: path.path().into(),
         engine_update: Arc::default(),
+        terminals: Arc::default(),
+        terminal_records: Arc::default(),
     };
     let router = api()
         .route_layer(middleware::from_fn_with_state(app.clone(), local_auth))

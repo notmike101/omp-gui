@@ -10,7 +10,7 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
         "PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 3000;",
     )?;
     let version: u32 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    if version > 1 {
+    if version > 2 {
         return Err(rusqlite::Error::InvalidQuery);
     }
     if version == 0 {
@@ -35,6 +35,20 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
              CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
              PRAGMA user_version = 1;
              COMMIT;"
+        )?;
+    }
+    if version < 2 {
+        conn.execute_batch(
+            "BEGIN IMMEDIATE;
+             ALTER TABLE root ADD COLUMN removed INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE session ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE session ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
+             CREATE TABLE worktree (
+                id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL REFERENCES workspace(id),
+                source_root_id TEXT NOT NULL REFERENCES root(id),
+                root_id TEXT NOT NULL REFERENCES root(id), registration TEXT NOT NULL);
+             PRAGMA user_version = 2;
+             COMMIT;",
         )?;
     }
     conn.execute(
@@ -63,7 +77,7 @@ fn read_root(row: &rusqlite::Row<'_>) -> rusqlite::Result<Root> {
 
 pub fn root(db: &Connection, workspace_id: &str, root_id: &str) -> rusqlite::Result<Root> {
     db.query_row(
-        "SELECT id, path, environment FROM root WHERE workspace_id = ?1 AND id = ?2",
+        "SELECT id, path, environment FROM root WHERE workspace_id = ?1 AND id = ?2 AND removed = 0",
         params![workspace_id, root_id],
         read_root,
     )
@@ -71,7 +85,7 @@ pub fn root(db: &Connection, workspace_id: &str, root_id: &str) -> rusqlite::Res
 
 pub fn roots(db: &Connection, workspace_id: &str) -> rusqlite::Result<Vec<Root>> {
     db.prepare(
-        "SELECT id, path, environment FROM root WHERE workspace_id = ? ORDER BY position, id",
+        "SELECT id, path, environment FROM root WHERE workspace_id = ? AND removed = 0 ORDER BY position, id",
     )?
     .query_map([workspace_id], read_root)?
     .collect()
@@ -90,7 +104,7 @@ pub fn add_workspace(
     db: &mut Connection,
     project: String,
     name: String,
-    paths: Vec<PathBuf>,
+    paths: Vec<(PathBuf, String)>,
 ) -> rusqlite::Result<Workspace> {
     let id = Uuid::new_v4().to_string();
     let tx = db.transaction()?;
@@ -108,9 +122,9 @@ pub fn add_workspace(
         "INSERT INTO workspace (id, project_id, name) VALUES (?1, ?2, ?3)",
         params![id, project_id, name],
     )?;
-    for (position, path) in paths.iter().enumerate() {
-        tx.execute("INSERT INTO root (id, workspace_id, path, position, environment) VALUES (?1, ?2, ?3, ?4, 'windows')",
-            params![Uuid::new_v4().to_string(), id, path.to_string_lossy(), position as i64])?;
+    for (position, (path, environment)) in paths.iter().enumerate() {
+        tx.execute("INSERT INTO root (id, workspace_id, path, position, environment) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![Uuid::new_v4().to_string(), id, path.to_string_lossy(), position as i64, environment])?;
     }
     let roots = roots(&tx, &id)?;
     tx.commit()?;
@@ -132,6 +146,9 @@ pub struct Session {
     pub status: String,
     pub model: Option<String>,
     pub cwd: String,
+    pub environment: String,
+    pub archived: bool,
+    pub pinned: bool,
     pub created: String,
     pub updated: String,
     pub omp_file: Option<String>,
@@ -141,7 +158,7 @@ pub struct Session {
 
 const SESSION_QUERY: &str =
     "SELECT s.id, s.workspace_id, s.root_id, s.name, s.status, s.model, r.path, s.created,
-            s.updated, s.omp_file, s.context_ids FROM session s JOIN root r ON r.id = s.root_id";
+            s.updated, s.omp_file, s.context_ids, r.environment, s.archived, s.pinned FROM session s JOIN root r ON r.id = s.root_id";
 
 fn read_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
     let contexts: String = row.get(10)?;
@@ -156,6 +173,9 @@ fn read_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
         status: row.get(4)?,
         model: row.get(5)?,
         cwd: row.get(6)?,
+        environment: row.get(11)?,
+        archived: row.get(12)?,
+        pinned: row.get(13)?,
         created: row.get(7)?,
         updated: row.get(8)?,
         omp_file: row.get(9)?,
@@ -164,9 +184,11 @@ fn read_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
 }
 
 pub fn sessions(db: &Connection) -> rusqlite::Result<Vec<Session>> {
-    db.prepare(&format!("{SESSION_QUERY} ORDER BY s.updated DESC, s.id"))?
-        .query_map([], read_session)?
-        .collect()
+    db.prepare(&format!(
+        "{SESSION_QUERY} ORDER BY s.archived, s.pinned DESC, s.updated DESC, s.id"
+    ))?
+    .query_map([], read_session)?
+    .collect()
 }
 
 pub fn session(db: &Connection, id: &str) -> rusqlite::Result<Session> {
@@ -194,7 +216,13 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("data.db");
         let mut db = open(&path).unwrap();
-        let ws = add_workspace(&mut db, "P".into(), "W".into(), vec![temp.path().into()]).unwrap();
+        let ws = add_workspace(
+            &mut db,
+            "P".into(),
+            "W".into(),
+            vec![(temp.path().into(), "windows".into())],
+        )
+        .unwrap();
         db.execute(
             "INSERT INTO session (id, workspace_id, root_id, name, status, context_ids)
             VALUES ('s', ?1, ?2, 'test', 'working', '[]')",

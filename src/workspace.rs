@@ -1,4 +1,5 @@
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
     io::{self, Read},
@@ -11,6 +12,26 @@ pub struct Root {
     pub id: String,
     pub path: PathBuf,
     pub environment: String,
+}
+
+impl Root {
+    pub fn wsl(&self) -> io::Result<Option<crate::wsl::WslTarget>> {
+        self.environment
+            .strip_prefix("wsl:")
+            .map(|distribution| {
+                crate::wsl::WslTarget::new(
+                    distribution,
+                    &self.path.to_string_lossy(),
+                    crate::wsl::WslUser::Default,
+                )
+            })
+            .transpose()
+    }
+
+    pub fn visible_path(&self) -> io::Result<PathBuf> {
+        self.wsl()?
+            .map_or_else(|| Ok(self.path.clone()), |target| target.unc_path())
+    }
 }
 
 #[derive(Serialize)]
@@ -33,6 +54,7 @@ pub struct Review {
     status: String,
     diff: String,
     staged: String,
+    token: String,
 }
 
 pub fn hidden(cmd: &mut Command) -> &mut Command {
@@ -75,7 +97,7 @@ pub fn files(root: &Path, relative: &str) -> io::Result<Files> {
     let relative_path = Path::new(relative);
     if relative_path
         .components()
-        .any(|part| !matches!(part, Component::Normal(_)))
+        .any(|part| !matches!(part, Component::Normal(name) if !name.eq_ignore_ascii_case(".git")))
     {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -129,12 +151,37 @@ pub fn files(root: &Path, relative: &str) -> io::Result<Files> {
     })
 }
 
-pub fn git(root: &Path, args: &[&str], limit: u64) -> io::Result<String> {
-    let mut command = Command::new("git");
+fn git(root: &Root, args: &[&str], limit: u64) -> io::Result<String> {
+    let mut command = if let Some(target) = root.wsl()? {
+        target.git_command()?
+    } else {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let exe = std::env::split_paths(&path)
+            .filter(|part| part.is_absolute())
+            .map(|part| part.join(if cfg!(windows) { "git.exe" } else { "git" }))
+            .find(|path| path.is_file())
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::NotFound, "Git executable was not found")
+            })?;
+        let mut command = Command::new(exe);
+        command.current_dir(&root.path);
+        command.args([
+            "--no-pager",
+            "--no-optional-locks",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.quotePath=false",
+        ]);
+        command
+    };
     let mut child = hidden(&mut command)
-        .current_dir(root)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_COMMON_DIR")
         .env("GIT_OPTIONAL_LOCKS", "0")
-        .args(["--no-pager", "-c", "core.quotePath=false"])
+        .arg("--literal-pathspecs")
         .args(args)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -166,9 +213,14 @@ pub fn git(root: &Path, args: &[&str], limit: u64) -> io::Result<String> {
     Ok(String::from_utf8_lossy(&output).into_owned())
 }
 
-pub fn review(root: &Path) -> io::Result<Review> {
+pub fn review(root: &Root) -> io::Result<Review> {
     let top = git(root, &["rev-parse", "--show-toplevel"], 32768)?;
-    if canonical_dir(Path::new(top.trim_end()))? != canonical_dir(root)? {
+    let same = if root.environment == "windows" {
+        canonical_dir(Path::new(top.trim_end()))? == canonical_dir(&root.path)?
+    } else {
+        Path::new(top.trim_end()) == root.path
+    };
+    if !same {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "Select the Git checkout root to review it",
@@ -178,7 +230,7 @@ pub fn review(root: &Path) -> io::Result<Review> {
         .or_else(|_| git(root, &["symbolic-ref", "--short", "HEAD"], 32768))?;
     let status = git(
         root,
-        &["status", "--porcelain=v1", "--untracked-files=normal"],
+        &["status", "--porcelain=v1", "--untracked-files=all"],
         512 * 1024,
     )?;
     let args = [
@@ -192,12 +244,48 @@ pub fn review(root: &Path) -> io::Result<Review> {
     let mut staged_args = args.to_vec();
     staged_args.push("--cached");
     let staged = git(root, &staged_args, 1024 * 1024)?;
+    let mut digest = Sha256::new();
+    for part in [&branch, &status, &diff, &staged] {
+        digest.update((part.len() as u64).to_le_bytes());
+        digest.update(part);
+    }
     Ok(Review {
         branch: branch.trim().into(),
         status,
         diff,
         staged,
+        token: format!("{:x}", digest.finalize()),
     })
+}
+
+pub fn change_index(root: &Root, path: &str, token: &str, stage: bool) -> io::Result<Review> {
+    let relative = Path::new(path);
+    if relative.as_os_str().is_empty()
+        || relative.components().any(
+            |part| !matches!(part, Component::Normal(name) if !name.eq_ignore_ascii_case(".git")),
+        )
+        || root.visible_path()?.join(relative).is_dir()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Select a single checkout-relative file",
+        ));
+    }
+    let before = review(root)?;
+    if before.token != token {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "The checkout changed. Refresh review before retrying.",
+        ));
+    }
+    if stage {
+        git(root, &["add", "--", path], 32768)?;
+    } else if git(root, &["rev-parse", "--verify", "HEAD"], 32768).is_ok() {
+        git(root, &["restore", "--staged", "--", path], 32768)?;
+    } else {
+        git(root, &["rm", "--cached", "--", path], 32768)?;
+    }
+    review(root)
 }
 
 #[cfg(test)]

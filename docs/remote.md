@@ -1,0 +1,70 @@
+# Remote access
+
+OMP GUI serves the mobile workbench through Tailscale Serve. The Windows host runs a separate IPv4 loopback listener for the mobile web assets, pairing, and the scoped v1 API. The desktop listener uses its own Bearer credential from `%LOCALAPPDATA%\OMP GUI\host.json`.
+
+## Enable on Windows
+
+1. Install Tailscale on the PC and phone and connect both to the tailnet. Grant network access to the PC's HTTPS Serve endpoint only to tailnet members who should be able to request pairing.
+2. In a Windows administrator terminal, run these commands. Follow the Tailscale prompt if it needs to enable HTTPS certificates.
+
+   ```powershell
+   tailscale serve --bg --https=443 http://127.0.0.1:31844
+   tailscale serve status
+   ```
+
+3. Shut down the existing OMP host from the desktop before configuring remote access. In a PowerShell session running as the same Windows user as the desktop app, set the origin to the exact HTTPS URL printed by Serve, with the trailing slash removed. Start OMP GUI from that session so the host inherits both environment variables. `OMP_REMOTE_PORT` must match the proxy target.
+
+   ```powershell
+   $env:OMP_REMOTE_ORIGIN = 'https://workstation.example.ts.net'
+   $env:OMP_REMOTE_PORT = '31844'
+   & 'C:\path\to\omp-gui.exe'
+   ```
+
+4. Open the Serve HTTPS URL on the phone or scan a desktop QR invitation. Enter a device name and request pairing. On the host PC, locate the pending request by name, compare the eight-character code displayed on the phone, and enter that code while approving the request. Select scopes for the device.
+5. Revoke the device from the local desktop API to remove its access. To stop serving the URL, run `tailscale serve --https=443 off` in the administrator terminal. To turn off the host's remote listener, remove both environment variables and restart the host.
+
+Use Tailscale **Serve** to keep the URL inside the tailnet. Point the proxy at the dedicated port from `OMP_REMOTE_PORT` and keep the desktop listener out of the Serve configuration. The remote listener checks the exact configured Host and requires Serve to forward `X-Forwarded-Proto: https`. Requests that modify state must also carry the exact HTTPS Origin. A plain HTTP connection to the loopback port receives 403.
+
+[Tailscale Serve CLI reference](https://tailscale.com/docs/reference/tailscale-cli/serve) · [Windows Serve setup examples](https://tailscale.com/docs/reference/examples/serve)
+
+## Device scopes
+
+| Scope | Access |
+| --- | --- |
+| `view` | Read host status, Windows and WSL environment discovery, workspace and root metadata, session metadata, and raw events. The browser uses this scope to list workspaces and sessions. |
+| `create_workspaces` | Register roots by host path. This can include directories outside existing workspaces. |
+| `create_sessions` | Create, resume, and add context roots to a session. Grant `view` as well to select workspace, root, and session from the browser. |
+| `session_actions` | Send OMP RPC actions and detach settled engines. Treat this as permission to operate OMP under the host Windows account, including any filesystem and command access OMP has. |
+| `review` | Read Git branch, status, staged diff, and unstaged diff in registered roots. |
+| `review_write` | Stage and unstage a literal repo-relative path using the current review token. The browser needs `review` to obtain that token. |
+| `files` | List and preview text in registered roots. Review this carefully alongside `create_workspaces`. |
+| `admin` | Read engine metadata, install the pinned release, roll back an engine selection, and access the provider setup API. Engine path selection and host shutdown are local desktop operations. |
+| `terminal` | Open, read, resize, send input to, and close PowerShell and independent OMP CLI processes. Treat this as permission to run arbitrary commands with the host Windows user's access. |
+
+The scopes apply to the host's workspaces and sessions as a whole. A device can hold any combination. Responses and assets are marked `no-store`. Pairing and device credentials are held in memory, so a host restart requires re-pairing. Challenges expire after five minutes and are claimable once by the requesting browser. A device lease expires after twelve hours. Revocation blocks subsequent API requests. Already accepted OMP work and open terminal processes can continue on the host.
+
+## Local desktop API
+
+Use the desktop listener, the host file's Bearer token, and the local loopback Host. Omit the browser Origin header.
+
+| Method and path | Request and result |
+| --- | --- |
+| `GET /v1/remote` | Returns `{origin, scopes, pairings, devices}`. Pairings contain `{id,name,status,expires_in}`. Devices contain `{id,name,scopes,expires_in}`. Remaining lifetimes are in seconds. |
+| `POST /v1/remote/invites` | Issues a five-minute, one-time QR invitation. Response is `201 {url}`. Encode the full URL in the QR. The challenge is carried only in its fragment. |
+| `POST /v1/remote/pairings/{id}/approve` | Takes `{code,scopes}`, where `code` is entered from the phone and `scopes` is a nonempty list. Returns `{status:"approved"}`. |
+| `POST /v1/remote/pairings/{id}/deny` | Denies a pending or approved but unclaimed request. Returns `{status:"denied"}`. |
+| `DELETE /v1/remote/devices/{id}` | Revokes the device. Returns `{status:"revoked"}`. |
+
+## Host integration
+
+Call `Remote::from_env()` once at startup. If both settings are absent, it returns `None`. If one setting is absent or invalid, startup reports the configuration error. Use `remote.bind_addr()` for the additional listener. Merge `remote.local_routes()` into the initialized desktop router before applying desktop authentication. Pass the initialized v1 router to `remote.public_routes(api)` before adding desktop authentication, engine path selection, or shutdown.
+
+The browser calls `GET /v1/remote/me` for its own device record and `DELETE /v1/remote/me` to sign out and revoke its lease. `POST /v1/remote/pairing` takes `{name,challenge?}` and sets an HTTP-only cookie. When the phone opens an invitation, the browser reads the `#pair=…` fragment and the host consumes that value atomically on successful submission. A used or expired invitation returns 410. QR pairing still requires an approved verification code. `GET /v1/remote/pairing` resumes a pending request. `POST /v1/remote/pairing/claim` exchanges an approved challenge for the session cookie. Both cookies are Secure, host-only, and SameSite Strict. The remote router checks the cookie and scope against an explicit v1 method and path allowlist before passing the request to the shared API router.
+
+## Browser terminal dependencies
+
+The host embeds the published browser builds of xterm.js 6.0.0 and FitAddon 0.11.0, with their MIT notices. They load from the same origin when the Terminal tab first opens. Browser builds are stored under `mobile/vendor/`. The xterm DOM renderer applies dynamic styles and scripts remain restricted to same-origin assets.
+
+[xterm.js 6.0.0 source and license](https://github.com/xtermjs/xterm.js/tree/6.0.0) · [FitAddon package](https://www.npmjs.com/package/@xterm/addon-fit/v/0.11.0)
+
+The browser renders named extension form inputs, textareas, and selects as native controls. Use OMP directly for extension forms that depend on custom scripting or unsupported field types.

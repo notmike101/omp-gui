@@ -1,0 +1,10 @@
+{"maxFrameBytes":1048576,"protocolVersion":1,"type":"ready"}
+{"command":"get_state","id":"get_state","success":true,"type":"response"}
+{"command":"get_messages","id":"get_messages","success":true,"type":"response"}
+{"command":"get_available_commands","id":"get_available_commands","success":true,"type":"response"}
+{"command":"get_available_models","id":"get_available_models","success":true,"type":"response"}
+{"command":"abort","id":"abort","success":true,"type":"response"}
+{"type":"message_update"}
+{"id":"fixture-ui-id","method":"form","type":"extension_ui_request"}
+{"agentInvoked":true,"id":"prompt","status":"completed","type":"prompt_result"}
+{"command":"get_state","data":{"messageCount":4,"sessionId":"fixture-session-id","sessionName":"Synthetic session"},"id":"resumed","success":true,"type":"response"}

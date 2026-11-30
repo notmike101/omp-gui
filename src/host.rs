@@ -1,9 +1,12 @@
 mod engines;
 mod operations;
+mod providers;
 mod session;
 mod store;
+mod terminals;
 #[cfg(test)]
 mod tests;
+mod worktree_api;
 use engines::EngineInfo;
 use operations::{files, review, shutdown_host};
 use session::{action, detach, events};
@@ -18,7 +21,7 @@ use axum::{
     http::{StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, patch, post},
 };
 use fs2::FileExt;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -96,6 +99,7 @@ struct Host {
     live: HashMap<String, Live>,
     journal: HashMap<String, Replay>,
     stopping: bool,
+    worktree_previews: worktree_api::Previews,
 }
 
 #[derive(Clone)]
@@ -107,6 +111,8 @@ struct App {
     epoch: Uuid,
     root: PathBuf,
     engine_update: Arc<tokio::sync::Mutex<()>>,
+    terminals: Arc<crate::terminal::TerminalManager>,
+    terminal_records: Arc<tokio::sync::Mutex<HashMap<Uuid, terminals::Terminal>>>,
 }
 
 impl App {
@@ -178,22 +184,44 @@ struct Live {
     prompts: HashSet<String>,
     settled: bool,
     started_from: String,
+    ready: bool,
+    environment: String,
 }
 
 fn api() -> Router<App> {
     Router::new()
         .route("/v1/hello", get(hello))
+        .route("/v1/environments", get(environments))
         .route("/v1/workspaces", get(workspaces).post(add_workspace))
         .route("/v1/sessions", get(sessions).post(add_session))
+        .route("/v1/sessions/{id}", patch(session::metadata))
         .route("/v1/sessions/{id}/events", get(events))
         .route("/v1/sessions/{id}/actions", post(action))
         .route("/v1/sessions/{id}/detach", post(detach))
         .route("/v1/engine", get(engines::status))
         .route("/v1/engine/install", post(engines::install_pinned))
         .route("/v1/engine/rollback", post(engines::rollback))
+        .route("/v1/worktrees", get(worktree_api::list))
+        .route(
+            "/v1/workspaces/{workspace}/roots/{root}/worktrees",
+            post(worktree_api::create),
+        )
+        .route("/v1/worktrees/{id}/cleanup", post(worktree_api::cleanup))
+        .route("/v1/providers", get(providers::list))
+        .route(
+            "/v1/providers/custom",
+            post(providers::save).delete(providers::remove),
+        )
+        .route("/v1/terminals", get(terminals::list).post(terminals::start))
+        .route(
+            "/v1/terminals/{id}",
+            get(terminals::output).delete(terminals::close),
+        )
+        .route("/v1/terminals/{id}/input", post(terminals::input))
+        .route("/v1/terminals/{id}/resize", post(terminals::resize))
         .route(
             "/v1/workspaces/{workspace}/roots/{root}/review",
-            get(review),
+            get(review).post(operations::change_index),
         )
         .route("/v1/workspaces/{workspace}/roots/{root}/files", get(files))
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
@@ -257,6 +285,7 @@ pub async fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             live: HashMap::new(),
             journal: HashMap::new(),
             stopping: false,
+            worktree_previews: HashMap::new(),
         })),
         stop,
         token: token.clone(),
@@ -264,6 +293,8 @@ pub async fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         epoch: Uuid::new_v4(),
         root: root.clone(),
         engine_update: Arc::default(),
+        terminals: Arc::default(),
+        terminal_records: Arc::default(),
     };
     let remote = crate::remote::Remote::from_env().map_err(io::Error::other)?;
     let mut routes = api()
@@ -323,7 +354,48 @@ async fn workspaces(State(app): State<App>) -> Result<Json<Vec<store::Workspace>
 struct NewWorkspace {
     project: String,
     name: String,
+    #[serde(default)]
     paths: Vec<PathBuf>,
+    #[serde(default)]
+    roots: Vec<NewRoot>,
+}
+
+#[derive(Deserialize)]
+struct NewRoot {
+    path: PathBuf,
+    environment: String,
+}
+
+async fn environments() -> Result<Json<Value>> {
+    let distros = tokio::task::spawn_blocking(crate::wsl::discover)
+        .await
+        .map_err(|_| ApiError::internal("WSL discovery worker stopped"))?;
+    let (wsl, error) = match distros {
+        Ok(distros) => (
+            distros
+                .into_iter()
+                .map(|d| json!({"name":d.name,"running":d.running}))
+                .collect(),
+            None,
+        ),
+        Err(error) => (Vec::new(), Some(error.to_string())),
+    };
+    Ok(Json(json!({"windows":true,"wsl":wsl,"wsl_error":error})))
+}
+
+fn normalize_root(NewRoot { path, environment }: NewRoot) -> Result<(PathBuf, String)> {
+    if environment == "windows" {
+        return Ok((workspace::canonical_dir(&path)?, environment));
+    }
+    let distribution = environment
+        .strip_prefix("wsl:")
+        .ok_or_else(|| ApiError::bad("Choose Windows or a named WSL distribution"))?;
+    let target = crate::wsl::WslTarget::new(
+        distribution,
+        &path.to_string_lossy(),
+        crate::wsl::WslUser::Default,
+    )?;
+    Ok((PathBuf::from(target.real_directory()?), environment))
 }
 
 fn label(value: &str) -> Result<String> {
@@ -340,17 +412,47 @@ async fn add_workspace(
 ) -> Result<Json<store::Workspace>> {
     let project = label(&input.project)?;
     let name = label(&input.name)?;
-    if !(1..=32).contains(&input.paths.len()) {
+    if !input.paths.is_empty() && !input.roots.is_empty() {
+        return Err(ApiError::bad(
+            "Choose explicit environment roots or Windows path shorthand",
+        ));
+    }
+    let roots = if input.roots.is_empty() {
+        input
+            .paths
+            .into_iter()
+            .map(|path| NewRoot {
+                path,
+                environment: "windows".into(),
+            })
+            .collect()
+    } else {
+        input.roots
+    };
+    if !(1..=32).contains(&roots.len()) {
         return Err(ApiError::bad("Choose 1–32 root folders"));
     }
-    let paths = input
-        .paths
-        .iter()
-        .map(|path| workspace::canonical_dir(path))
-        .collect::<io::Result<Vec<_>>>()?;
+    let paths = tokio::task::spawn_blocking(move || {
+        roots
+            .into_iter()
+            .map(normalize_root)
+            .collect::<Result<Vec<_>>>()
+    })
+    .await
+    .map_err(|_| ApiError::internal("Workspace discovery worker stopped"))??;
     let unique: HashSet<_> = paths
         .iter()
-        .map(|p| p.to_string_lossy().to_lowercase())
+        .map(|(path, environment)| {
+            let path = path.to_string_lossy();
+            (
+                environment.as_str(),
+                if environment == "windows" {
+                    path.to_lowercase()
+                } else {
+                    path.into_owned()
+                },
+            )
+        })
         .collect();
     if unique.len() != paths.len() {
         return Err(ApiError::bad("A root can appear only once in a workspace"));
@@ -372,35 +474,63 @@ struct NewSession {
     workspace_id: String,
     root_id: String,
     name: String,
+    model: Option<String>,
     resume: Option<String>,
     #[serde(default)]
     context_root_ids: Vec<String>,
 }
 
-fn validate_resume(path: &str, cwd: &FsPath) -> Result<String> {
-    let path = FsPath::new(path);
-    if !path.is_absolute() || path.extension().and_then(|x| x.to_str()) != Some("jsonl") {
+fn history_location(path: &str, environment: &str) -> io::Result<PathBuf> {
+    if let Some(distro) = environment.strip_prefix("wsl:") {
+        return crate::wsl::WslTarget::new(distro, path, crate::wsl::WslUser::Default)?.unc_path();
+    }
+    if !FsPath::new(path).is_absolute() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Choose an absolute OMP session path",
+        ));
+    }
+    workspace::canonical(FsPath::new(path))
+}
+
+fn validate_resume(path: &str, root: &Root) -> Result<(String, String)> {
+    if FsPath::new(path).extension().and_then(|x| x.to_str()) != Some("jsonl") {
         return Err(ApiError::bad("Choose an absolute OMP session .jsonl file"));
     }
-    let path = workspace::canonical(path)?;
-    let mut header = String::new();
-    BufReader::new(fs::File::open(&path)?)
-        .take(128 * 1024)
-        .read_line(&mut header)?;
-    let header: Value =
-        serde_json::from_str(&header).map_err(|_| ApiError::bad("Invalid OMP session header"))?;
+    let file = history_location(path, &root.environment)?;
+    let mut reader = BufReader::new(fs::File::open(&file)?).take(128 * 1024);
+    let mut read_header = || -> Result<Value> {
+        let mut line = String::new();
+        reader.read_line(&mut line)?;
+        serde_json::from_str(&line).map_err(|_| ApiError::bad("Invalid OMP session header"))
+    };
+    let mut header = read_header()?;
+    if header["type"] == "title" {
+        header = read_header()?;
+    }
     let recorded = header["cwd"]
         .as_str()
         .ok_or_else(|| ApiError::bad("OMP session header has no working directory"))?;
-    if header["type"] != "session"
-        || header["id"].as_str().is_none()
-        || workspace::canonical_dir(FsPath::new(recorded))? != workspace::canonical_dir(cwd)?
-    {
+    let omp_id = header["id"]
+        .as_str()
+        .filter(|id| !id.is_empty() && id.len() <= 128)
+        .ok_or_else(|| ApiError::bad("OMP session header has no valid ID"))?;
+    let correct_root = if root.environment == "windows" {
+        workspace::canonical_dir(FsPath::new(recorded))? == workspace::canonical_dir(&root.path)?
+    } else {
+        FsPath::new(recorded) == root.path
+    };
+    if header["type"] != "session" || !correct_root {
         return Err(ApiError::bad(
             "The OMP session belongs to a different working directory",
         ));
     }
-    Ok(path.to_string_lossy().into())
+    let selected = if root.environment == "windows" {
+        file.to_string_lossy().into_owned()
+    } else {
+        path.into()
+    };
+    Ok((selected, omp_id.into()))
 }
 
 async fn add_session(
@@ -408,6 +538,17 @@ async fn add_session(
     Json(input): Json<NewSession>,
 ) -> Result<Json<store::Session>> {
     let name = label(&input.name)?;
+    if input.model.as_deref().is_some_and(|model| {
+        model.len() > 256
+            || model.chars().any(|c| c.is_control() || c.is_whitespace())
+            || model
+                .split_once('/')
+                .is_none_or(|(provider, id)| provider.is_empty() || id.is_empty())
+    }) {
+        return Err(ApiError::bad(
+            "Choose a model using its provider/model selector",
+        ));
+    }
     let host = app.lock()?;
     if host.stopping {
         return Err(ApiError::conflict("Host is shutting down"));
@@ -424,18 +565,23 @@ async fn add_session(
         ));
     }
     for root_id in &input.context_root_ids {
-        store::root(&host.db, &input.workspace_id, root_id)?;
+        let context = store::root(&host.db, &input.workspace_id, root_id)?;
+        if context.environment != root.environment {
+            return Err(ApiError::bad(
+                "A session can use context roots from its own environment",
+            ));
+        }
     }
     let resume = input
         .resume
         .as_deref()
-        .map(|file| validate_resume(file, &root.path))
+        .map(|file| validate_resume(file, &root).map(|(path, _)| path))
         .transpose()?;
     let contexts = serde_json::to_string(&input.context_root_ids)
         .map_err(|_| ApiError::bad("Invalid roots"))?;
     host.db.execute(
-        "INSERT INTO session (id,workspace_id,root_id,name,status,omp_file,context_ids) VALUES (?1,?2,?3,?4,'detached',?5,?6)",
-        params![id,input.workspace_id,input.root_id,name,resume,contexts],
+        "INSERT INTO session (id,workspace_id,root_id,name,status,omp_file,context_ids,model) VALUES (?1,?2,?3,?4,'detached',?5,?6,?7)",
+        params![id,input.workspace_id,input.root_id,name,resume,contexts,input.model],
     )?;
     Ok(Json(store::session(&host.db, &id)?))
 }

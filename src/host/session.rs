@@ -9,33 +9,53 @@ pub(super) fn ensure_live(app: &App, host: &mut Host, session: &store::Session) 
             "Detach an idle session before opening another engine",
         ));
     }
-    if let Some(error) = &host.engine.error {
-        return Err(ApiError::conflict(error));
+    let root = store::root(&host.db, &session.workspace_id, &session.root_id)?;
+    let wsl = root.wsl()?;
+    let command = || -> Result<std::process::Command> {
+        if let Some(target) = &wsl {
+            return Ok(target.command("omp")?);
+        }
+        if let Some(error) = &host.engine.error {
+            return Err(ApiError::conflict(error));
+        }
+        let path = host
+            .engine
+            .path
+            .as_ref()
+            .ok_or_else(|| ApiError::conflict("OMP executable is unavailable"))?;
+        let mut command = std::process::Command::new(path);
+        command.current_dir(workspace::canonical_dir(&root.path)?);
+        Ok(command)
+    };
+    if let Some(target) = &wsl {
+        let version = target.omp_version("omp")?;
+        if version != crate::install::PINNED_VERSION {
+            return Err(ApiError::conflict(format!(
+                "Selected WSL distro has OMP {version}. Install the pinned version in that distro."
+            )));
+        }
     }
-    let path = host
-        .engine
-        .path
-        .as_ref()
-        .ok_or_else(|| ApiError::conflict("OMP executable is unavailable"))?;
-    let cwd = workspace::canonical_dir(FsPath::new(&session.cwd))?;
     let contexts = session
         .context_ids
         .iter()
         .map(|id| {
             let root = store::root(&host.db, &session.workspace_id, id)?;
-            Ok(workspace::canonical_dir(&root.path)?)
+            if root.environment != session.environment {
+                return Err(ApiError::conflict("The context root environment changed"));
+            }
+            if let Some(target) = root.wsl()? {
+                Ok(PathBuf::from(target.real_directory()?))
+            } else {
+                Ok(workspace::canonical_dir(&root.path)?)
+            }
         })
         .collect::<Result<Vec<_>>>()?;
-    let resume = match &session.omp_file {
-        Some(file) if FsPath::new(file).is_file() => Some(validate_resume(file, &cwd)?),
-        Some(_) if session.status == "interrupted" => {
-            return Err(ApiError::conflict(
-                "The interrupted OMP history file is missing",
-            ));
-        }
-        _ => None,
-    };
-    if let Some(file) = &resume {
+    let resume = session
+        .omp_file
+        .as_deref()
+        .map(|file| validate_resume(file, &root))
+        .transpose()?;
+    if let Some((file, omp_id)) = &resume {
         // OMP can report a busy canonical session itself. This catches duplicate GUI attachment first.
         let other: bool = host.db.query_row(
             "SELECT EXISTS(SELECT 1 FROM session WHERE lower(omp_file) = lower(?1) AND id != ?2)",
@@ -47,18 +67,52 @@ pub(super) fn ensure_live(app: &App, host: &mut Host, session: &store::Session) 
                 "This OMP history is already associated with a GUI session",
             ));
         }
+        let mut probe = command()?;
+        let output = workspace::hidden(&mut probe)
+            .args(["session", "lease", "--json", "--", omp_id])
+            .output()?;
+        let held = serde_json::from_slice::<Value>(&output.stdout)
+            .ok()
+            .filter(|_| output.status.success());
+        let Some(held) = held else {
+            return Err(ApiError::conflict(
+                "OMP could not verify ownership of this session",
+            ));
+        };
+        if ["held", "unknown"].iter().any(|key| {
+            held[key]
+                .as_array()
+                .is_some_and(|ids| ids.iter().any(|id| id == omp_id))
+        }) {
+            return Err(ApiError::conflict(
+                "Another OMP process owns this session or its lease status is unknown",
+            ));
+        }
     }
 
     let generation = Uuid::new_v4();
     let weak = Arc::downgrade(&app.host);
     let id = session.id.clone();
-    let mut engine = Engine::spawn(path, &cwd, resume.as_deref(), &contexts, move |event| {
-        if let Some(host) = weak.upgrade() {
-            if let Ok(mut host) = host.lock() {
-                receive(&mut host, &id, generation, event);
+    let program = command()?;
+    let mut engine = Engine::spawn_target(
+        program,
+        resume.as_ref().map(|(path, _)| path.as_str()),
+        &contexts,
+        session.model.as_deref(),
+        |path| {
+            wsl.as_ref().map_or_else(
+                || Ok(path.to_path_buf()),
+                |target| target.translate_windows_path(path),
+            )
+        },
+        move |event| {
+            if let Some(host) = weak.upgrade() {
+                if let Ok(mut host) = host.lock() {
+                    receive(&mut host, &id, generation, event);
+                }
             }
-        }
-    })?;
+        },
+    )?;
     engine.send(&json!({"type":"get_state","id":"host:initial-state"}))?;
     if resume.is_some() {
         engine.send(&json!({"type":"get_messages","id":"host:history"}))?;
@@ -72,6 +126,8 @@ pub(super) fn ensure_live(app: &App, host: &mut Host, session: &store::Session) 
             prompts: HashSet::new(),
             settled: false,
             started_from: session.status.clone(),
+            ready: false,
+            environment: session.environment.clone(),
         },
     );
     store::status(&host.db, &session.id, "starting")?;
@@ -95,12 +151,23 @@ fn receive(host: &mut Host, id: &str, generation: Uuid, event: EngineEvent) {
         EngineEvent::Exited => {
             let status = if live.settled {
                 "engine-exited"
+            } else if !live.ready && live.started_from != "interrupted" {
+                "startup-error"
             } else {
                 "interrupted"
             };
             host.live.remove(id);
             let _ = store::status(&host.db, id, status);
-            publish(host, id, json!({"type":"host_engine_exit","status":status}));
+            let message = if status == "startup-error" {
+                "OMP exited before ready. Configure an available model or inspect the selected environment in the separate OMP terminal."
+            } else {
+                "The OMP process exited."
+            };
+            publish(
+                host,
+                id,
+                json!({"type":"host_engine_exit","status":status,"message":message}),
+            );
             return;
         }
         EngineEvent::ProtocolError(_) => {
@@ -121,9 +188,15 @@ fn receive(host: &mut Host, id: &str, generation: Uuid, event: EngineEvent) {
     let mut status = None;
     let mut outgoing = None;
     match kind {
+        "ready" => {
+            live.ready = true;
+        }
         "agent_start" => {
             live.settled = false;
             status = Some("working");
+            let _ = live
+                .engine
+                .send(&json!({"type":"get_state","id":"host:running-state"}));
         }
         "agent_end" if frame["isTerminal"] != false && frame["yielded"] != false => {
             if current == "working" {
@@ -170,7 +243,9 @@ fn receive(host: &mut Host, id: &str, generation: Uuid, event: EngineEvent) {
         }
         "response" if frame["command"] == "get_state" && frame["success"] == true => {
             let state = &frame["data"];
-            let path = state["sessionFile"].as_str();
+            let path = state["sessionFile"].as_str().filter(|path| {
+                history_location(path, &live.environment).is_ok_and(|path| path.is_file())
+            });
             let model = state["model"]["provider"]
                 .as_str()
                 .zip(state["model"]["id"].as_str())
@@ -261,6 +336,7 @@ fn rpc(action: &Action) -> Result<Value> {
         | "get_state"
         | "get_messages"
         | "get_commands"
+        | "get_available_commands"
         | "get_available_models"
         | "get_session_stats"
         | "get_thinking_levels" => &[],
@@ -279,7 +355,12 @@ fn rpc(action: &Action) -> Result<Value> {
         return Err(ApiError::bad("Unexpected fields for OMP action"));
     }
     let mut data = action.data.clone();
-    data.insert("type".into(), json!(action.action));
+    let wire = if action.action == "get_commands" {
+        "get_available_commands"
+    } else {
+        &action.action
+    };
+    data.insert("type".into(), json!(wire));
     if action.action == "extension_ui_response" {
         let dialog = data.get("id").and_then(Value::as_str).unwrap_or_default();
         if dialog.is_empty() || dialog.len() > 256 {
@@ -314,6 +395,11 @@ pub(super) async fn action(
         return Err(ApiError::conflict("Host is shutting down"));
     }
     let session = store::session(&host.db, &id)?;
+    if session.archived {
+        return Err(ApiError::conflict(
+            "Restore this archived session before starting its engine",
+        ));
+    }
     let readonly = input.action.starts_with("get_");
     let digest = Sha256::digest(if input.action == "extension_ui_response" {
         frame["id"].as_str().unwrap_or_default().to_string()
@@ -404,6 +490,9 @@ pub(super) async fn detach(State(app): State<App>, Path(id): Path<String>) -> Re
             "Wait for OMP to settle or abort before detaching this engine",
         ));
     }
+    if let Some(live) = host.live.get(&id) {
+        live.engine.close()?;
+    }
     let engine = host.live.remove(&id);
     if session.status != "interrupted" {
         store::status(&host.db, &id, "detached")?;
@@ -412,4 +501,39 @@ pub(super) async fn detach(State(app): State<App>, Path(id): Path<String>) -> Re
     drop(host);
     drop(engine);
     Ok(Json(json!({"detached":true})))
+}
+
+#[derive(Deserialize)]
+pub(super) struct Metadata {
+    name: Option<String>,
+    archived: Option<bool>,
+    pinned: Option<bool>,
+}
+
+pub(super) async fn metadata(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    Json(input): Json<Metadata>,
+) -> Result<Json<store::Session>> {
+    let mut host = app.lock()?;
+    let session = store::session(&host.db, &id)?;
+    if input.archived == Some(true) && host.live.contains_key(&id) {
+        return Err(ApiError::conflict(
+            "Detach the settled engine before archiving",
+        ));
+    }
+    if input.archived == Some(false) {
+        store::root(&host.db, &session.workspace_id, &session.root_id)?;
+    }
+    let name = input.name.as_deref().map(label).transpose()?;
+    host.db.execute(
+        "UPDATE session SET name = COALESCE(?2,name), archived = COALESCE(?3,archived),
+         pinned = COALESCE(?4,pinned), updated = CURRENT_TIMESTAMP WHERE id = ?1",
+        params![id, name, input.archived, input.pinned],
+    )?;
+    let current = store::session(&host.db, &id)?;
+    if input.archived == Some(true) {
+        host.journal.remove(&id);
+    }
+    Ok(Json(current))
 }

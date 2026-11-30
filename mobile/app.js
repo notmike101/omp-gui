@@ -5,8 +5,11 @@ const tabs = [...document.querySelectorAll("[data-view]")];
 const state = {
   device: null, workspaces: [], sessions: [], active: null,
   workspace: "", root: "", view: "session", fileStack: [],
-  projectRead: 0, pairPoll: 0, capabilities: null, engineBusy: false,
+  projectRead: 0, pairPoll: 0, capabilities: null, engineBusy: false, reviewToken: null, environments: [],
 };
+let terminalView;
+let invitation = new URLSearchParams(location.hash.slice(1)).get("pair");
+if (invitation !== null) history.replaceState(null, "", location.pathname + location.search);
 const pairPath = "/v1/remote/pairing";
 const elem = (tag, value = "") => {
   const element = document.createElement(tag);
@@ -42,6 +45,7 @@ async function api(path, method = "GET", body) {
     body: body === undefined ? undefined : JSON.stringify(body),
     signal: AbortSignal.timeout(15000),
   });
+  if (response.status === 204) return;
   const payload = await response.json().catch(() => null);
   if (!response.ok) {
     throw new HttpError(response.status, payload?.error || `Host returned HTTP ${response.status}`);
@@ -82,16 +86,19 @@ function showPair(message = "") {
   state.capabilities = null;
   state.workspaces = [];
   state.sessions = [];
+  state.environments = [];
   state.workspace = state.root = "";
   state.fileStack = [];
+  state.reviewToken = null;
   state.projectRead++;
   state.pairPoll++;
+  terminalView?.reset();
   $("workbench").hidden = $("sign-out").hidden = true;
   for (const id of ["messages", "events", "extensions", "commands", "models", "sessions",
     "workspace", "root", "context-roots", "file-entries", "file-text", "file-path",
     "branch", "git-status", "diff", "staged", "engine-details"]) $(id).replaceChildren();
   for (const id of ["session-form", "workspace-form", "composer", "rename-form", "model-form",
-    "thinking-form"]) $(id).reset();
+    "thinking-form", "review-form"]) $(id).reset();
   $("connection").textContent = "Unpaired";
   $("pair").hidden = $("pair-form").hidden = false;
   $("challenge").hidden = true;
@@ -128,6 +135,7 @@ async function watchPair(pairing, generation) {
 async function openDevice(device) {
   state.pairPoll++;
   state.device = device;
+  window.setTimeout(() => checkDevice(device), 5000);
   $("pair").hidden = true;
   $("pair-code").textContent = $("pair-status").textContent = "";
   $("workbench").hidden = $("sign-out").hidden = false;
@@ -144,7 +152,24 @@ async function openDevice(device) {
   state.capabilities = hello.capabilities;
   $("engine").textContent = hello.engine?.error || (hello.engine?.version ?
     `OMP ${hello.engine.version}` : "OMP host connected");
+  if (has("create_workspaces")) {
+    api("/v1/environments").then((environments) => {
+      if (state.device !== device) return;
+      state.environments = environments.wsl || [];
+      renderEnvironment();
+    }).catch(() => {});
+  }
   await refresh();
+}
+
+async function checkDevice(device) {
+  if (state.device !== device) return;
+  try {
+    await api("/v1/remote/me");
+  } catch (error) {
+    if (state.device === device && error.status === 401) showPair("This device’s access expired or was revoked.");
+  }
+  if (state.device === device) window.setTimeout(() => checkDevice(device), 5000);
 }
 
 function options(select, rows, chosen, empty) {
@@ -172,7 +197,9 @@ async function refresh() {
 function renderNavigation() {
   options($("workspace"), state.workspaces.map((row) => [row.id, row.name]), state.workspace, "No workspaces");
   const roots = workspace()?.roots || [];
-  options($("root"), roots.map((row) => [row.id, row.path]), state.root, "No roots");
+  options($("root"), roots.map((row) =>
+    [row.id, row.environment && row.environment !== "windows" ? `${row.path} · ${row.environment}` : row.path]),
+  state.root, "No roots");
   options($("context-roots"), roots.filter((row) => row.id !== state.root)
     .map((row) => [row.id, row.path]), "", "");
   $("new-workspace").hidden = !(has("create_workspaces") && supports("workspaces"));
@@ -180,6 +207,15 @@ function renderNavigation() {
   $("refresh").hidden = !has("view");
   renderSessionList();
   renderView();
+  renderEnvironment();
+  terminalView?.render();
+}
+
+function renderEnvironment() {
+  const field = $("workspace-environment");
+  $("workspace-environment-field").hidden = !state.environments.length;
+  options(field, [["windows", "Windows"], ...state.environments.map((distro) =>
+    [`wsl:${distro.name}`, `WSL · ${distro.name}`])], field.value, "");
 }
 
 function renderSessionList() {
@@ -201,6 +237,7 @@ function renderView() {
     review: Boolean(root() && has("review") && supports("review")),
     files: Boolean(root() && has("files") && supports("files")),
     engine: has("admin"),
+    terminal: has("terminal"),
   };
   if (!available[state.view]) state.view = "session";
   for (const tab of tabs) {
@@ -215,6 +252,9 @@ function selectRoot(workspaceId, rootId) {
   state.workspace = workspaceId;
   state.root = rootId;
   state.fileStack = [];
+  state.reviewToken = null;
+  $("review-form").hidden = true;
+  $("review-form").reset();
   state.projectRead++;
   state.active = null;
   renderNavigation();
@@ -340,7 +380,7 @@ function messageEvent(active, event) {
 }
 
 function noteDialog(active, event) {
-  if (event.id && ["select", "confirm", "input", "editor", "ask"].includes(event.method)
+  if (event.id && ["select", "confirm", "input", "editor", "ask", "form"].includes(event.method)
       && !active.dialogs.has(event.id)) {
     active.dialogs.set(event.id, event);
   }
@@ -357,8 +397,10 @@ function applyEvent(active, event) {
     } else noteDialog(active, event);
   } else if (event.type === "host_dialog_resolved") {
     active.dialogs.delete(event.id);
-  } else if (event.type === "prompt_result" && event.status === "error") {
-    active.actionStatus = event.error?.message || "Prompt failed";
+    active.actionStatus = "Extension response delivered.";
+  } else if (event.type === "prompt_result") {
+    active.actionStatus = event.status === "error" ? event.error?.message || "Prompt failed." :
+      event.status === "aborted" ? "Prompt stopped." : "Prompt completed.";
   } else if (event.type === "extension_error") {
     active.actionStatus = event.error || "Extension failed";
   } else if (event.type === "model_changed") {
@@ -395,7 +437,7 @@ function handleResponse(active, event) {
     options($("models"), active.models.map((model, index) =>
       [String(index), `${model.name || model.id} · ${model.provider}`]), "");
     $("model-form").hidden = !active.models.length;
-  } else if (event.command === "get_commands") {
+  } else if (["get_commands", "get_available_commands"].includes(event.command)) {
     active.commands = data?.commands || data || [];
     $("commands").replaceChildren(...active.commands.map((command) =>
       button(`/${command.name}${command.description ? ` · ${command.description}` : ""}`, () => {
@@ -477,6 +519,38 @@ function renderDialogs(active) {
   container.hidden = !container.children.length;
 }
 
+function addFormFields(form, html) {
+  // Parse inert markup and rebuild native controls so extension scripts and attributes never run.
+  const source = elem("template");
+  source.innerHTML = typeof html === "string" ? html : "";
+  const inputTypes = ["text", "password", "email", "number", "checkbox", "radio", "hidden", "search", "tel", "url", "date", "time"];
+  for (const original of source.content.querySelectorAll("input[name], textarea[name], select[name]")) {
+    if (original.disabled || (original.tagName === "INPUT" && !inputTypes.includes(original.type))) continue;
+    const input = elem(original.tagName.toLowerCase());
+    input.name = original.name;
+    input.required = original.required;
+    if (input.tagName === "INPUT") {
+      input.type = original.type;
+      input.checked = original.checked;
+    }
+    if (input.tagName === "SELECT") {
+      input.multiple = original.multiple;
+      for (const option of original.options) {
+        const native = new Option(option.text, option.value, option.defaultSelected, option.selected);
+        native.disabled = option.disabled;
+        input.add(native);
+      }
+    } else {
+      input.value = original.value;
+      input.placeholder = original.placeholder;
+    }
+    const label = elem("label", original.getAttribute("aria-label") || original.labels?.[0]?.textContent.trim() || original.name);
+    label.append(input);
+    form.append(input.type === "hidden" ? input : label);
+  }
+  return [...form.elements].some((field) => field.name);
+}
+
 function makeDialog(active, dialog) {
   const form = elem("form");
   form.className = "extension";
@@ -491,7 +565,19 @@ function makeDialog(active, dialog) {
     controls.append(button("Confirm", () => response({confirmed: true})), button("Decline", () => response({confirmed: false})));
   } else {
     let answer;
-    if (dialog.method === "ask") {
+    if (dialog.method === "form") {
+      if (addFormFields(form, dialog.html)) {
+        answer = () => {
+          const fields = new FormData(form);
+          return {data: Object.fromEntries([...new Set(fields.keys())].map((key) => {
+            const values = fields.getAll(key);
+            return [key, values.length === 1 ? values[0] : values];
+          }))};
+        };
+      } else {
+        form.append(elem("p", "This form has no supported browser fields."));
+      }
+    } else if (dialog.method === "ask") {
       const questions = (dialog.questions || []).map((question) => {
         const field = document.createElement("fieldset");
         field.append(elem("legend", question.question || question.title || "Choose an option"));
@@ -519,13 +605,15 @@ function makeDialog(active, dialog) {
       form.append(input);
       answer = () => ({value: input.value});
     }
-    const submit = elem("button", "Reply");
-    submit.type = "submit";
-    form.addEventListener("submit", (event) => {
-      event.preventDefault();
-      if (!submit.disabled) run(() => response(answer()), submit);
-    });
-    controls.append(submit);
+    if (answer) {
+      const submit = elem("button", "Reply");
+      submit.type = "submit";
+      form.addEventListener("submit", (event) => {
+        event.preventDefault();
+        if (!submit.disabled) run(() => response(answer()), submit);
+      });
+      controls.append(submit);
+    }
   }
   controls.append(button("Cancel", () => response({cancelled: true})));
   form.append(controls);
@@ -556,10 +644,7 @@ async function loadProject(view, stack = state.fileStack) {
   if (view === "review") {
     const result = await api(`${rootPath()}/review`);
     if (request !== state.projectRead) return;
-    $("branch").textContent = result.branch || "Detached HEAD";
-    $("git-status").textContent = result.status || "Working tree clean";
-    $("diff").textContent = result.diff || "No unstaged diff";
-    $("staged").textContent = result.staged || "No staged diff";
+    renderReview(result);
   } else if (view === "files") {
     const path = stack.at(-1) || "";
     const result = await api(`${rootPath()}/files?${new URLSearchParams({path})}`);
@@ -576,6 +661,15 @@ async function loadProject(view, stack = state.fileStack) {
       return row;
     }));
   }
+}
+
+function renderReview(result) {
+  $("branch").textContent = result.branch || result.error || "Detached HEAD";
+  $("git-status").textContent = result.status || "Working tree clean";
+  $("diff").textContent = result.diff || "No unstaged diff";
+  $("staged").textContent = result.staged || "No staged diff";
+  state.reviewToken = result.token || null;
+  $("review-form").hidden = !(state.reviewToken && has("review_write"));
 }
 
 async function loadEngine() {
@@ -612,8 +706,18 @@ async function changeEngine(operation) {
   }
 }
 
-onForm("pair-form", async () => watchPair(
-  await api(pairPath, "POST", {name: $("device-name").value.trim()}), ++state.pairPoll));
+onForm("pair-form", async () => {
+  const name = $("device-name").value.trim();
+  const generation = ++state.pairPoll;
+  try {
+    const pairing = await api(pairPath, "POST", {name, ...(invitation ? {challenge: invitation} : {})});
+    invitation = null;
+    await watchPair(pairing, generation);
+  } catch (error) {
+    if (error.status === 410) invitation = null;
+    throw error;
+  }
+});
 $("sign-out").addEventListener("click", () => run(async () => {
   await api("/v1/remote/me", "DELETE");
   showPair();
@@ -624,8 +728,10 @@ $("workspace").addEventListener("change", () => run(() =>
 $("root").addEventListener("change", () => run(() => selectRoot(state.workspace, $("root").value)));
 onForm("workspace-form", async () => {
   const paths = $("workspace-paths").value.split(/\r?\n/).map((path) => path.trim()).filter(Boolean);
+  const environment = $("workspace-environment").value || "windows";
+  const roots = environment === "windows" ? {paths} : {roots: paths.map((path) => ({path, environment}))};
   const result = await api("/v1/workspaces", "POST", {
-    project: $("project").value.trim(), name: $("workspace-name").value.trim(), paths,
+    project: $("project").value.trim(), name: $("workspace-name").value.trim(), ...roots,
   });
   $("workspace-form").reset();
   $("new-workspace").open = false;
@@ -634,9 +740,11 @@ onForm("workspace-form", async () => {
 });
 onForm("session-form", async () => {
   const resume = $("resume").value.trim();
+  const model = $("session-model").value.trim();
   const result = await api("/v1/sessions", "POST", {
     workspace_id: state.workspace, root_id: state.root, name: $("session-name").value.trim(),
-    ...(resume ? {resume} : {}), context_root_ids: [...$("context-roots").selectedOptions].map(({value}) => value),
+    ...(resume ? {resume} : {}), ...(model ? {model} : {}),
+    context_root_ids: [...$("context-roots").selectedOptions].map(({value}) => value),
   });
   $("session-form").reset();
   $("new-session").open = false;
@@ -671,6 +779,24 @@ onForm("thinking-form", () => sendAction("set_thinking_level", {level: $("thinki
 onForm("rename-form", () => sendAction("set_session_name", {name: $("rename").value.trim()}));
 $("event-details").addEventListener("toggle", renderEventLog);
 $("refresh-review").addEventListener("click", () => run(() => loadProject("review"), $("refresh-review")));
+$("review-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (!event.submitter || !state.reviewToken) return;
+  const controls = [...$("review-form").querySelectorAll("button")];
+  if (controls.some((control) => control.disabled)) return;
+  const request = ++state.projectRead;
+  const path = $("review-path").value;
+  const body = {id: crypto.randomUUID(), kind: event.submitter.value, path, token: state.reviewToken};
+  controls.forEach((control) => control.disabled = true);
+  run(async () => {
+    try {
+      const review = await api(`${rootPath()}/review`, "POST", body);
+      if (request === state.projectRead) renderReview(review);
+    } finally {
+      controls.forEach((control) => control.disabled = false);
+    }
+  });
+});
 $("file-up").addEventListener("click", () => run(() => loadProject("files", state.fileStack.slice(0, -1))));
 $("engine-refresh").addEventListener("click", () => run(loadEngine, $("engine-refresh")));
 $("engine-install").addEventListener("click", () => run(() => changeEngine("install")));
@@ -681,6 +807,7 @@ for (const control of tabs) {
     state.projectRead++;
     renderView();
     if (state.view === "engine") await loadEngine();
+    else if (state.view === "terminal") await terminalView?.load();
     else if (state.view !== "session") await loadProject(state.view);
   }));
 }

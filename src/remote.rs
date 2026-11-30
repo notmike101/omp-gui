@@ -42,22 +42,27 @@ enum Scope {
     CreateSessions,
     SessionActions,
     Review,
+    ReviewWrite,
     Files,
     Admin,
+    Terminal,
 }
 
-const SCOPES: [Scope; 7] = [
+const SCOPES: [Scope; 9] = [
     Scope::View,
     Scope::CreateWorkspaces,
     Scope::CreateSessions,
     Scope::SessionActions,
     Scope::Review,
+    Scope::ReviewWrite,
     Scope::Files,
     Scope::Admin,
+    Scope::Terminal,
 ];
 
 #[derive(Default)]
 struct Access {
+    invites: HashMap<String, Instant>,
     pairings: HashMap<String, Pairing>,
     devices: HashMap<String, Device>,
 }
@@ -157,6 +162,7 @@ impl Remote {
     pub fn local_routes(&self) -> Router {
         Router::new()
             .route("/v1/remote", get(local_status))
+            .route("/v1/remote/invites", post(invite))
             .route("/v1/remote/pairings/{id}/approve", post(approve))
             .route("/v1/remote/pairings/{id}/deny", post(deny))
             .route("/v1/remote/devices/{id}", delete(revoke))
@@ -191,6 +197,52 @@ impl Remote {
                     )
                 }),
             )
+            .route(
+                "/terminal.js",
+                get(|| async {
+                    asset(
+                        "text/javascript; charset=utf-8",
+                        include_str!("../mobile/terminal.js"),
+                    )
+                }),
+            )
+            .route(
+                "/vendor/xterm.js",
+                get(|| async {
+                    asset(
+                        "text/javascript; charset=utf-8",
+                        concat!(
+                            "/*\n",
+                            include_str!("../mobile/vendor/xterm.LICENSE"),
+                            "\n*/\n",
+                            include_str!("../mobile/vendor/xterm.js")
+                        ),
+                    )
+                }),
+            )
+            .route(
+                "/vendor/addon-fit.js",
+                get(|| async {
+                    asset(
+                        "text/javascript; charset=utf-8",
+                        concat!(
+                            "/*\n",
+                            include_str!("../mobile/vendor/addon-fit.LICENSE"),
+                            "\n*/\n",
+                            include_str!("../mobile/vendor/addon-fit.js")
+                        ),
+                    )
+                }),
+            )
+            .route(
+                "/vendor/xterm.css",
+                get(|| async {
+                    asset(
+                        "text/css; charset=utf-8",
+                        include_str!("../mobile/vendor/xterm.css"),
+                    )
+                }),
+            )
             .route("/v1/remote/me", get(me).delete(sign_out))
             .route(
                 "/v1/remote/pairing",
@@ -202,6 +254,7 @@ impl Remote {
 
         api.layer(middleware::from_fn_with_state(self.clone(), authorize_api))
             .merge(browser)
+            .fallback(|| async { error(StatusCode::NOT_FOUND, "Remote route not found") })
             .layer(middleware::from_fn_with_state(
                 self.clone(),
                 public_boundary,
@@ -211,6 +264,7 @@ impl Remote {
     fn access(&self) -> MutexGuard<'_, Access> {
         let mut access = self.state.lock().expect("remote access mutex");
         let now = Instant::now();
+        access.invites.retain(|_, expires| *expires > now);
         access.pairings.retain(|_, pairing| pairing.expires > now);
         access.devices.retain(|_, device| device.expires > now);
         access
@@ -238,14 +292,22 @@ impl Remote {
 fn api_scope(method: &Method, path: &str) -> Option<Scope> {
     let parts: Vec<_> = path.trim_start_matches('/').split('/').collect();
     match (method, parts.as_slice()) {
-        (&Method::GET, ["v1", "hello" | "workspaces" | "sessions"])
+        (&Method::GET, ["v1", "hello" | "workspaces" | "sessions" | "environments"])
         | (&Method::GET, ["v1", "sessions", _, "events"]) => Some(Scope::View),
         (&Method::POST, ["v1", "workspaces"]) => Some(Scope::CreateWorkspaces),
         (&Method::POST, ["v1", "sessions"]) => Some(Scope::CreateSessions),
         (&Method::POST, ["v1", "sessions", _, "actions" | "detach"]) => Some(Scope::SessionActions),
         (&Method::GET, ["v1", "engine"])
         | (&Method::POST, ["v1", "engine", "install" | "rollback"]) => Some(Scope::Admin),
+        (&Method::GET | &Method::POST | &Method::DELETE, ["v1", "providers"])
+        | (&Method::GET | &Method::POST | &Method::DELETE, ["v1", "providers", "custom"]) => {
+            Some(Scope::Admin)
+        }
+        (&Method::GET | &Method::POST, ["v1", "terminals"])
+        | (&Method::GET | &Method::DELETE, ["v1", "terminals", _])
+        | (&Method::POST, ["v1", "terminals", _, "input" | "resize"]) => Some(Scope::Terminal),
         (&Method::GET, ["v1", "workspaces", _, "roots", _, "review"]) => Some(Scope::Review),
+        (&Method::POST, ["v1", "workspaces", _, "roots", _, "review"]) => Some(Scope::ReviewWrite),
         (&Method::GET, ["v1", "workspaces", _, "roots", _, "files"]) => Some(Scope::Files),
         _ => None,
     }
@@ -275,9 +337,11 @@ async fn public_boundary(State(remote): State<Remote>, request: Request, next: N
     let origin = headers.get(header::ORIGIN);
     let write = !matches!(*request.method(), Method::GET | Method::HEAD);
     let wrong_origin = origin.map_or(write, |value| value.as_bytes() != remote.origin.as_bytes());
-    let cross_site = headers
-        .get("sec-fetch-site")
-        .is_some_and(|value| value != "same-origin" && value != "none");
+    let landing = !write && request.uri().path() == "/";
+    let cross_site = !landing
+        && headers
+            .get("sec-fetch-site")
+            .is_some_and(|value| value != "same-origin" && value != "none");
     let https = headers
         .get("x-forwarded-proto")
         .is_some_and(|value| value == "https");
@@ -299,7 +363,8 @@ async fn public_boundary(State(remote): State<Remote>, request: Request, next: N
     );
     headers.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
     headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(
-        "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+            // xterm's DOM renderer generates styles based on measured cell dimensions.
+            "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
     ));
     response
 }
@@ -391,6 +456,27 @@ async fn local_status(State(remote): State<Remote>) -> Response {
     ).into_response()
 }
 
+async fn invite(State(remote): State<Remote>) -> ApiResult {
+    let mut access = remote.access();
+    if access.invites.len() >= PAIR_LIMIT {
+        return Err(error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many live invitations. Try again after they expire",
+        ));
+    }
+    let challenge = random_token();
+    let url = format!("{}/#pair={challenge}", remote.origin);
+    access
+        .invites
+        .insert(challenge, Instant::now() + Duration::from_secs(PAIR_TTL));
+    Ok((
+        StatusCode::CREATED,
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({"url": url})),
+    )
+        .into_response())
+}
+
 #[derive(Deserialize)]
 struct Approval {
     code: String,
@@ -456,6 +542,7 @@ async fn revoke(State(remote): State<Remote>, Path(id): Path<String>) -> ApiResu
 #[derive(Deserialize)]
 struct PairRequest {
     name: String,
+    challenge: Option<String>,
 }
 
 async fn start_pairing(
@@ -472,19 +559,29 @@ async fn start_pairing(
         ));
     }
     let mut access = remote.access();
-    if let Some(id) = pairing_id(&access, &headers) {
+    let existing = pairing_id(&access, &headers).map(str::to_owned);
+    if let Some(id) = existing.as_deref() {
         let pairing = &access.pairings[id];
-        if !matches!(pairing.decision, Decision::Denied) {
+        if body.challenge.is_none() && !matches!(pairing.decision, Decision::Denied) {
             return Ok(Json(pairing_view(id, pairing)).into_response());
         }
-        let id = id.to_owned();
-        access.pairings.remove(&id);
     }
-    if access.pairings.len() >= PAIR_LIMIT {
+    if existing.is_none() && access.pairings.len() >= PAIR_LIMIT {
         return Err(error(
             StatusCode::TOO_MANY_REQUESTS,
             "Too many pairing requests. Try again after they expire",
         ));
+    }
+    if let Some(challenge) = body.challenge {
+        if access.invites.remove(&challenge).is_none() {
+            return Err(error(
+                StatusCode::GONE,
+                "Pairing invitation expired or was already used",
+            ));
+        }
+    }
+    if let Some(id) = existing {
+        access.pairings.remove(&id);
     }
     let id = Uuid::new_v4().to_string();
     let pairing = Pairing {
@@ -578,17 +675,54 @@ mod tests {
 
     #[test]
     fn engine_management_and_detach_use_distinct_scopes() {
+        assert_eq!(
+            api_scope(&Method::GET, "/v1/environments"),
+            Some(Scope::View)
+        );
         assert_eq!(api_scope(&Method::GET, "/v1/engine"), Some(Scope::Admin));
-        assert_eq!(api_scope(&Method::POST, "/v1/engine/install"), Some(Scope::Admin));
-        assert_eq!(api_scope(&Method::POST, "/v1/engine/rollback"), Some(Scope::Admin));
-        assert_eq!(api_scope(&Method::POST, "/v1/sessions/test/detach"), Some(Scope::SessionActions));
+        assert_eq!(
+            api_scope(&Method::POST, "/v1/engine/install"),
+            Some(Scope::Admin)
+        );
+        assert_eq!(
+            api_scope(&Method::POST, "/v1/engine/rollback"),
+            Some(Scope::Admin)
+        );
+        assert_eq!(
+            api_scope(&Method::POST, "/v1/sessions/test/detach"),
+            Some(Scope::SessionActions)
+        );
         assert_eq!(api_scope(&Method::POST, "/v1/engine/path"), None);
         assert_eq!(api_scope(&Method::POST, "/v1/shutdown"), None);
+        assert_eq!(api_scope(&Method::GET, "/v1/providers"), Some(Scope::Admin));
+        assert_eq!(
+            api_scope(&Method::DELETE, "/v1/providers/custom"),
+            Some(Scope::Admin)
+        );
+        assert_eq!(
+            api_scope(&Method::POST, "/v1/terminals/test/resize"),
+            Some(Scope::Terminal)
+        );
+        assert_eq!(
+            api_scope(&Method::GET, "/v1/terminals/test"),
+            Some(Scope::Terminal)
+        );
+        assert_eq!(
+            api_scope(&Method::POST, "/v1/workspaces/w/roots/r/review"),
+            Some(Scope::ReviewWrite)
+        );
+        assert_eq!(
+            api_scope(&Method::GET, "/v1/workspaces/w/roots/r/review"),
+            Some(Scope::Review)
+        );
     }
 
     #[test]
     fn validates_the_exact_https_origin() {
-        assert_eq!(Remote::new(ORIGIN, 31844).unwrap().bind_addr().to_string(), "127.0.0.1:31844");
+        assert_eq!(
+            Remote::new(ORIGIN, 31844).unwrap().bind_addr().to_string(),
+            "127.0.0.1:31844"
+        );
         for origin in [
             "http://omp.example.ts.net",
             "https://omp.example.ts.net/",
@@ -731,5 +865,72 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         let (status, _, _) = call(&public, "GET", "/v1/hello", ORIGIN, session, Value::Null).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn desktop_invite_is_fragment_only_single_use_and_requires_approval() {
+        let remote = Remote::new(ORIGIN, 31844).unwrap();
+        let local = remote.local_routes();
+        let public = remote.public_routes(Router::new());
+        let invite_path = "/v1/remote/invites";
+        let start = "/v1/remote/pairing";
+        let (status, _, _) = call(&public, "POST", invite_path, ORIGIN, "", Value::Null).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _, invitation) =
+            call(&local, "POST", invite_path, ORIGIN, "", Value::Null).await;
+        assert_eq!(status, StatusCode::CREATED);
+        let url = invitation["url"].as_str().unwrap();
+        let challenge = url.strip_prefix(&format!("{ORIGIN}/#pair=")).unwrap();
+        assert_eq!(challenge.len(), 64);
+        let payload = json!({"name": "Synthetic QR phone", "challenge": challenge});
+        let (first, second) = tokio::join!(
+            call(&public, "POST", start, ORIGIN, "", payload.clone()),
+            call(&public, "POST", start, ORIGIN, "", payload),
+        );
+        let (successful, rejected) = if first.0 == StatusCode::CREATED {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        assert_eq!(successful.0, StatusCode::CREATED);
+        assert_eq!(rejected.0, StatusCode::GONE);
+        let cookie = successful.1[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap();
+        let (status, _, _) = call(
+            &public,
+            "POST",
+            "/v1/remote/pairing/claim",
+            ORIGIN,
+            cookie,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+
+        let (_, _, invitation) = call(&local, "POST", invite_path, ORIGIN, "", Value::Null).await;
+        let challenge = invitation["url"]
+            .as_str()
+            .unwrap()
+            .split_once("#pair=")
+            .unwrap()
+            .1;
+        remote
+            .access()
+            .invites
+            .insert(challenge.into(), Instant::now() - Duration::from_secs(1));
+        let (status, _, _) = call(
+            &public,
+            "POST",
+            start,
+            ORIGIN,
+            "",
+            json!({"name":"Expired QR","challenge":challenge}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::GONE);
     }
 }

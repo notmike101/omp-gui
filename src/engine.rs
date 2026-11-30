@@ -37,13 +37,17 @@ impl Engine {
         contexts: &[PathBuf],
         callback: impl Fn(EngineEvent) + Send + 'static,
     ) -> io::Result<Self> {
-        if resume == Some("") {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "empty OMP session reference",
-            ));
-        }
+        Self::spawn_model(path, cwd, resume, contexts, None, callback)
+    }
 
+    pub fn spawn_model(
+        path: &Path,
+        cwd: &Path,
+        resume: Option<&str>,
+        contexts: &[PathBuf],
+        model: Option<&str>,
+        callback: impl Fn(EngineEvent) + Send + 'static,
+    ) -> io::Result<Self> {
         let path = path.canonicalize()?;
         #[cfg(windows)]
         if path
@@ -57,8 +61,47 @@ impl Engine {
         }
 
         let mut command = Command::new(path);
+        command.current_dir(cwd);
+        Self::spawn_target(
+            command,
+            resume,
+            contexts,
+            model,
+            |path| Ok(path.to_path_buf()),
+            callback,
+        )
+    }
+
+    pub(crate) fn close(&self) -> io::Result<()> {
+        let _ = self.stop.send(());
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while self.running.load(Ordering::Acquire) {
+            if std::time::Instant::now() >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "OMP did not release its session in time",
+                ));
+            }
+            thread::sleep(PROCESS_POLL);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn spawn_target(
+        mut command: Command,
+        resume: Option<&str>,
+        contexts: &[PathBuf],
+        model: Option<&str>,
+        config_path: impl FnOnce(&Path) -> io::Result<PathBuf>,
+        callback: impl Fn(EngineEvent) + Send + 'static,
+    ) -> io::Result<Self> {
+        if resume == Some("") {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "empty OMP session reference",
+            ));
+        }
         command
-            .current_dir(cwd)
             .args(["--mode", "rpc-ui"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -66,9 +109,12 @@ impl Engine {
         if let Some(resume) = resume {
             command.arg(format!("--session={resume}"));
         }
+        if let Some(model) = model {
+            command.arg(format!("--model={model}"));
+        }
         let fresh_config = if resume.is_none() {
             let config = FreshConfig::new()?;
-            command.arg("--config").arg(&config.0);
+            command.arg("--config").arg(config_path(&config.0)?);
             Some(config)
         } else {
             None
