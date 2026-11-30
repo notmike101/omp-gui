@@ -33,19 +33,18 @@ For the existing release build, pass `target/x86_64-pc-windows-msvc/release` in 
 
 ### November 30, 2026 result
 
-**Blocked before Chrome navigation.** Android Emulator 36.6.11.0 booted the disposable `OmpGuiAcceptance` AVD with the Android 37 Google Play x86_64 image. A dedicated desktop and host started with the synthetic workspace and model. The HTTPS proxy listened on the physical Ethernet address on an ephemeral port. The host's remote listener remained on IPv4 loopback. An offline certificate check verified the leaf's signature, the CA basic constraint, and the IPv4 subject alternative name.
+Android Emulator 36.6.11.0 ran the disposable `OmpGuiAcceptance` AVD with the Android 17 Google Play x86_64 image, API 37. Chrome 145.0.7632.218 connected to the workstation's private Ethernet IPv4 address without a VPN. The portable Windows desktop and host were built at `4447f7b703a52bd07ce4f2b18da308e434567e67` and ran real OMP 19.3.0, with the fixture's synthetic model.
 
-The execution tool rejected the combined Android CA transfer, Settings launch, and initial HTTPS probe with `rejected: blocked by policy`. There was no successful certificate installation or Chrome navigation. Chrome trust, pairing, network-loss recovery, and revocation over LAN remain unverified. The test processes and listeners were stopped. The Windows certificate stores and firewall were left untouched. The prior loopback results above still apply.
+| Scenario | Observed on Android Chrome |
+| --- | --- |
+| Android trust and pairing | The public DER certificate matched its SHA-256 after transfer. The operator installed it in the emulator's user store and opened Chrome manually. Ordinary Chrome validation returned HTTP 200, reported the fixture CA as the certificate issuer, and exposed a secure context. Touch controls submitted a one-time invitation, and local approval of the code displayed in Chrome established the eight requested scopes. The browser lease survived reload. |
+| Desktop close and network loss | Chrome started a real OMP turn. The native window closed normally with an OMP form pending. Emulated offline mode made an authenticated Chrome fetch fail while the host retained the form. Chrome reconnected without needing a reload during the outage, submitted the answer, and showed the result. |
+| Competing answers | A reply from the Android browser raced an authenticated local client. One returned HTTP 200 and the other HTTP 409. The turn settled once. |
+| Revocation and desktop reopen | Revocation returned Chrome to pairing and removed the transcript. The pending turn remained on the host and settled after a local answer. Reopening the native desktop on the same data and selecting the session showed all three completed responses. |
 
-A separate Windows client reached the actual LAN listener with full chain and IP name verification using only the disposable CA for that request. The proxy returned the mobile page with `Cache-Control: no-store` and rejected an unpaired API request with 401. Android Chrome validation still needs the manual certificate step.
+The fixture used an ephemeral private-LAN HTTPS listener and a separate IPv4 loopback backend. The temporary CA, its Downloads copy, the Chrome debugging port forward, the leaf private key and the listening processes were removed at the end. The Windows trust store and firewall required no changes.
 
-The manual handoff fixture started the visible AVD, opened the dedicated desktop and verified the disposable certificate’s signature and IP name. The fixture listeners have stopped. A new run still needs Android user CA installation and the Chrome security-panel check.
-
-### Read-only check for an existing Android-trusted LAN certificate
-
-No usable alternate certificate and LAN origin were found. The Windows personal and web-hosting certificate stores and HTTP TLS bindings provided no candidate for the LAN address or a hostname mapped to it. The earlier emulator certificates cover only the emulator's host-loopback alias or localhost. The current fixture certificate covers the physical LAN IP and chains to its disposable private CA. Android trust in that issuer has not been established. No candidate service or trust store was modified.
-
-The Windows HTTPS client also passed the full remote API exercise through the private LAN listener with chain and IP validation enabled. It paired through one approved invitation, closed the native desktop during an OMP turn, dropped and reconnected a TLS client, raced two answers, revoked the device, and completed accepted work locally. Trusted Android Chrome navigation and its browser acceptance scenarios remain unverified.
+A separate Windows HTTPS client passed the full remote API exercise through the same fixture with chain and IP validation enabled. The proxy returned the mobile page with `Cache-Control: no-store` and rejected unpaired API requests with 401.
 
 A failed revocation run returned a fixture-generated 502. Instrumenting the proxy reproduced Windows error 10053 while reading the host response headers. The fixture now buffers its bounded upstream request headers and body together. Twelve runs passed with that change under concurrent load. The revocation checks require HTTP 403 and report the scope and actual status on failure.
 
@@ -55,11 +54,7 @@ The disposable Android Studio AVD reached the same workstation LAN address with 
 adb -s <disposable-emulator-id> shell toybox nc -4 -n -z -w 3 <fixture-LAN-IPv4> <fixture-port>
 ```
 
-A successful TCP probe confirms the AVD can reach the LAN listener. Chrome TLS trust, pairing, and in-browser recovery must still pass on Android.
-
-### Android 17 certificate setup
-
-An Android Studio AVD running Android 17 installed the private LAN fixture CA through **Settings → Security & privacy → More security & privacy → Encryption & credentials → Install a certificate → CA certificate**. Only the public DER certificate was copied. The SHA-256 hash matched on Windows and Android, and Android listed the installed CA under **Trusted credentials → User**. Execution policy denied an ADB command to open Chrome at the LAN HTTPS URL, so Chrome navigation and pairing remain unverified. The test CA was uninstalled, its Downloads copy removed, and the fixture listener stopped.
+A successful TCP probe confirms that the AVD can reach the LAN listener. The browser checks above cover TLS trust and app behavior separately.
 
 ### Reproduce on an interactive Windows desktop
 

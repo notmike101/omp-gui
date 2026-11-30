@@ -18,7 +18,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 import uuid
 
 sys.dont_write_bytecode = True
-from checkouts_e2e import connect
+from checkouts_e2e import connect, editor_fixture
 from host_e2e import wait_for
 
 VERSION = "19.3.0"
@@ -29,6 +29,8 @@ MODEL_SOURCE = Path(__file__).resolve().parent / "fixtures/omp/probe.py"
 
 MODEL_SERVER = """
 import http.server
+import io
+import json
 from pathlib import Path
 import runpy
 import sys
@@ -39,9 +41,18 @@ requests = Path(sys.argv[2])
 
 class RecordedModel(handler):
     def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        request = json.loads(body)
+        messages = request["messages"]
+        last_user = next((index for index in range(len(messages) - 1, -1, -1)
+                          if messages[index]["role"] == "user"), -1)
+        kind = "auxiliary"
+        if last_user >= 0 and "Use the ask tool to display the WSL fixture form" in json.dumps(messages[last_user]):
+            kind = "tool-result" if any(m["role"] == "tool" for m in messages[last_user + 1:]) else "tool-request"
+        self.rfile = io.BytesIO(body)
         super().do_POST()
         with requests.open("a", encoding="utf-8") as log:
-            log.write("completion\\n")
+            log.write(kind + "\\n")
 
 with http.server.ThreadingHTTPServer(("127.0.0.1", 0), RecordedModel) as server:
     def stop_on_input():
@@ -72,7 +83,7 @@ fi
 exec /usr/bin/env -i PATH="$PATH" HOME="$fixture/home" \\
     XDG_CONFIG_HOME="$fixture/home" XDG_CACHE_HOME="$fixture/home" \\
     XDG_DATA_HOME="$fixture/home" XDG_STATE_HOME="$fixture/home" \\
-    PI_CODING_AGENT_DIR="$fixture/agent" NO_COLOR=1 \\
+    PI_CODING_AGENT_DIR="$fixture/agent" NO_COLOR=1 PI_NO_TITLE=1 PI_NO_SPOTLIGHT=1 \\
     {shlex.quote(executable)} "$@"
 """
 
@@ -229,6 +240,17 @@ def exercise(executable, scratch, env, data, linux, distro, fixture, selected, r
                    for row in review["files"])
         patch = request(root_route + "/review/file?path=marker.txt")["diff"]
         assert "-baseline fixture" in patch and "+changed fixture" in patch
+        preview = request(root_route + "/files?path=marker.txt")
+        assert preview["text"] == "changed fixture\n"
+        assert request(root_route + "/editor", {"path": "marker.txt", "line": 7})["opened"]
+        editor_result = Path(env["OMP_GUI_EDITOR_RESULT"])
+        wait_for(editor_result.is_file, "WSL editor probe output")
+        switch, destination = editor_result.read_text(encoding="utf-8").splitlines()
+        file, separator, line = destination.rpartition(":")
+        expected = Path(f"//wsl.localhost/{distro}{repo}/marker.txt")
+        assert switch == "--goto" and separator and line == "7"
+        assert Path(file).is_absolute() and Path(file).samefile(expected)
+        print("PASS WSL UNC preview and editor launch with one qualified file-and-line argument", flush=True)
 
         session = request("/v1/sessions", {**scope, "name": "WSL prompt and resume", "model": MODEL})
         base = "/v1/sessions/" + session["id"]
@@ -252,8 +274,11 @@ def exercise(executable, scratch, env, data, linux, distro, fixture, selected, r
         history = wait_for(settled_history, "settled canonical history")
         assert PurePosixPath(history).is_relative_to(PurePosixPath(fixture) / "agent")
         assert history.endswith(".jsonl") and linux("readlink", "-f", "--", history).strip() == history
-        header = json.loads(linux("head", "-n", "1", "--", history))
-        assert header["type"] == "session" and header["cwd"] == repo and header["id"]
+        records = [json.loads(line) for line in linux("head", "-n", "2", "--", history).splitlines()]
+        # OMP can reserve a title record before the canonical session header.
+        header = records[1] if records[0]["type"] == "title" else records[0]
+        assert header["type"] == "session" and header["cwd"] == repo and header["id"], (
+            f"OMP recorded working directory {header.get('cwd')!r}, expected {repo!r}")
         assert request(base + "/detach", {})["detached"]
         assert not request(base + "/events")["attached"]
         def completed_requests():
@@ -261,7 +286,7 @@ def exercise(executable, scratch, env, data, linux, distro, fixture, selected, r
             return rows if len(rows) >= 2 else None
 
         count = wait_for(completed_requests, "two recorded guest model requests")
-        assert count == ["completion", "completion"], count
+        assert [kind for kind in count if kind != "auxiliary"] == ["tool-request", "tool-result"], count
         print("PASS exact WSL OMP selection, Linux Git review, real prompt and settlement", flush=True)
 
     with host_process(executable, scratch, env, data) as request:
@@ -400,6 +425,8 @@ def main():
             env.update({key: str(home) for key in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA")})
             env.update(TEMP=temp, TMP=temp, OMP_GUI_DATA_DIR=str(data),
                        OMP_GUI_OMP=str(native or scratch / "unavailable Windows OMP.exe"))
+            env.update(OMP_GUI_EDITOR=str(editor_fixture(scratch)),
+                       OMP_GUI_EDITOR_RESULT=str(scratch / "editor-args.txt"))
             executable = shutil.copy2(host, scratch / "omp-host.exe")
             exercise(executable, scratch, env, data, linux, args.distro, fixture, selected, repo,
                      args.terminal)
