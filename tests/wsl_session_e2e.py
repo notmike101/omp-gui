@@ -1,0 +1,404 @@
+"""Run the real OMP session acceptance in an explicitly named disposable WSL distro."""
+
+import argparse
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path, PurePosixPath
+import queue
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+from urllib.parse import urlencode
+from urllib.request import ProxyHandler, Request, build_opener
+import uuid
+
+sys.dont_write_bytecode = True
+from checkouts_e2e import connect
+from host_e2e import wait_for
+
+VERSION = "19.3.0"
+MODEL = "fixture/fixture-model"
+ANSWER = "Synthetic answer received."
+PROMPT = "Use the ask tool to display the WSL fixture form, then answer."
+MODEL_SOURCE = Path(__file__).resolve().parent / "fixtures/omp/probe.py"
+
+MODEL_SERVER = """
+import http.server
+from pathlib import Path
+import runpy
+import sys
+import threading
+
+handler = runpy.run_path(sys.argv[1])["SyntheticModel"]
+requests = Path(sys.argv[2])
+
+class RecordedModel(handler):
+    def do_POST(self):
+        super().do_POST()
+        with requests.open("a", encoding="utf-8") as log:
+            log.write("completion\\n")
+
+with http.server.ThreadingHTTPServer(("127.0.0.1", 0), RecordedModel) as server:
+    def stop_on_input():
+        sys.stdin.readline()
+        server.shutdown()
+
+    deadline = threading.Timer(240, server.shutdown)
+    deadline.daemon = True
+    deadline.start()
+    threading.Thread(target=stop_on_input, daemon=True).start()
+    print(server.server_port, flush=True)
+    server.serve_forever()
+    deadline.cancel()
+"""
+
+
+def guest_args(distro, *command):
+    return ["wsl.exe", "--distribution", distro, "--cd", "/", "--exec", *command]
+
+
+def launcher(fixture, executable):
+    return f"""#!/bin/sh
+set -eu
+fixture={shlex.quote(fixture)}
+if [ "${{1:-}}" = --mode ] && [ "${{2:-}}" = rpc-ui ]; then
+    printf '%s\\n' engine-start "$@" >> "$fixture/launches"
+fi
+exec /usr/bin/env -i PATH="$PATH" HOME="$fixture/home" \\
+    XDG_CONFIG_HOME="$fixture/home" XDG_CACHE_HOME="$fixture/home" \\
+    XDG_DATA_HOME="$fixture/home" XDG_STATE_HOME="$fixture/home" \\
+    PI_CODING_AGENT_DIR="$fixture/agent" NO_COLOR=1 \\
+    {shlex.quote(executable)} "$@"
+"""
+
+
+def models(port):
+    return f"""providers:
+  fixture:
+    baseUrl: http://127.0.0.1:{port}/v1
+    api: openai-completions
+    apiKey: fixture-only
+    models:
+      - id: fixture-model
+        name: Fixture Model
+        contextWindow: 32768
+        maxTokens: 1024
+"""
+
+
+@contextmanager
+def model_server(command):
+    process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                               text=True, encoding="utf-8")
+    ready = queue.Queue()
+    reader = threading.Thread(target=lambda: ready.put(process.stdout.readline()), daemon=True)
+    reader.start()
+    try:
+        try:
+            line = ready.get(timeout=15).strip()
+        except queue.Empty as error:
+            raise RuntimeError("Synthetic model startup timed out") from error
+        assert line.isascii() and line.isdecimal() and 0 < int(line) <= 65535, (
+            "Synthetic model did not report a loopback port", line,
+        )
+        yield int(line)
+    finally:
+        if process.poll() is None:
+            try:
+                process.stdin.close()
+                process.wait(timeout=8)
+            except (OSError, subprocess.TimeoutExpired):
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=8)
+        reader.join(timeout=2)
+        if not reader.is_alive():
+            process.stdout.close()
+
+
+@contextmanager
+def host_process(executable, scratch, env, data):
+    # A prior host leaves host.json behind. Wait for the restarted host's new endpoint.
+    (data / "host.json").unlink(missing_ok=True)
+    process = subprocess.Popen([executable], cwd=scratch, env=env)
+    try:
+        request = connect(process, data)
+        yield request
+        preview = request("/v1/shutdown", {})
+        assert request("/v1/shutdown", {
+            "confirmed": True,
+            "sessions": [row["id"] for row in preview["affected"]],
+            "terminals": [row["id"] for row in preview["terminals"]],
+        })["stopping"]
+        assert process.wait(timeout=15) == 0
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=15)
+
+
+def action(request, base, kind, data=None):
+    identifier = str(uuid.uuid4())
+    assert request(base + "/actions", {
+        "id": identifier, "action": kind, "data": data or {},
+    })["accepted"]
+    return identifier
+
+
+def event(request, base, predicate):
+    return next((row["event"] for row in request(base + "/events")["events"]
+                 if predicate(row["event"])), None)
+
+
+def session_row(request, identifier):
+    return next(row for row in request("/v1/sessions") if row["id"] == identifier)
+
+
+def terminal_smoke(request, scope, repo):
+    record = request("/v1/terminals", {"id": str(uuid.uuid4()), **scope,
+                     "shell": "wsl", "cols": 180, "rows": 30})
+    assert record["cwd"] == repo
+    route = "/v1/terminals/" + record["id"]
+    cursor, output = 0, bytearray()
+    answered = False
+
+    def poll():
+        nonlocal cursor, answered
+        page = request(f"{route}?after={cursor}")
+        assert not page["gap"], page
+        cursor = page["cursor"]
+        output.extend(page["bytes"])
+        if not answered and b"\x1b[6n" in output:
+            request(route + "/input", {"text": "\x1b[1;1R"})
+            answered = True
+        return page
+
+    poll()
+    request(route + "/input", {
+        "text": 'printf "%s%s:%s\\n" OMP_WSL_ TERMINAL_OK "$(pwd -P)"; exit 0\r',
+    })
+
+    def finished():
+        page = poll()
+        return page if page["closed"] and page["exit_code"] is not None else None
+
+    assert wait_for(finished, "WSL terminal exit")["exit_code"] == 0
+    assert ("OMP_WSL_TERMINAL_OK:" + repo).encode() in output, bytes(output[-1000:])
+    assert request(route, method="DELETE")["closed"]
+    print("PASS WSL terminal input, canonical cwd, exit and removal", flush=True)
+
+
+def exercise(executable, scratch, env, data, linux, distro, fixture, selected, repo, terminal):
+    with host_process(executable, scratch, env, data) as request:
+        windows = request("/v1/engine")["engine"]
+        assert windows["environment"] == "windows"
+        assert Path(windows["path"]) == Path(env["OMP_GUI_OMP"])
+        if Path(env["OMP_GUI_OMP"]).is_file():
+            assert windows["version"] == VERSION and windows["error"] is None
+        else:
+            assert windows["error"], windows
+        workspace = request("/v1/workspaces", {
+            "project": "Fixture", "name": "WSL session",
+            "roots": [{"path": fixture + "/source alias", "environment": "wsl:" + distro}],
+        })
+        root, = workspace["roots"]
+        assert root["path"] == repo and root["environment"] == "wsl:" + distro
+        scope = {"workspace_id": workspace["id"], "root_id": root["id"]}
+        engine_route = "/v1/engine?" + urlencode(scope)
+        chosen = request("/v1/engine/path", {**scope, "path": selected, "confirmed": True})["engine"]
+        assert chosen["path"] == selected and chosen["environment"] == "wsl:" + distro
+        assert chosen["version"] == VERSION and chosen["error"] is None
+        assert request(engine_route)["engine"] == chosen
+        assert request("/v1/engine")["engine"] == windows
+
+        root_route = f"/v1/workspaces/{workspace['id']}/roots/{root['id']}"
+        review = request(root_route + "/review")
+        assert review["branch"] == "fixture" and not review["staged"]
+        assert any(row["path"] == "marker.txt" and row["worktree"] == "M"
+                   for row in review["files"])
+        patch = request(root_route + "/review/file?path=marker.txt")["diff"]
+        assert "-baseline fixture" in patch and "+changed fixture" in patch
+
+        session = request("/v1/sessions", {**scope, "name": "WSL prompt and resume", "model": MODEL})
+        base = "/v1/sessions/" + session["id"]
+        prompt = action(request, base, "prompt", {"message": PROMPT})
+        dialog = wait_for(lambda: next(iter(request(base + "/events")["pending"]), None),
+                          "real OMP fixture form")
+        assert dialog["method"] == "form"
+        action(request, base, "extension_ui_response",
+               {"id": dialog["id"], "data": {"answer": "WSL fixture"}})
+        result = wait_for(lambda: event(request, base, lambda item:
+                          item["type"] == "prompt_result" and item.get("id") == prompt),
+                          "correlated OMP prompt result")
+        assert result["status"] == "completed", result
+        wait_for(lambda: event(request, base, lambda item: item["type"] == "session_settled"),
+                 "OMP session settlement")
+
+        def settled_history():
+            row = session_row(request, session["id"])
+            return row["omp_file"] if row["status"] == "idle" else None
+
+        history = wait_for(settled_history, "settled canonical history")
+        assert PurePosixPath(history).is_relative_to(PurePosixPath(fixture) / "agent")
+        assert history.endswith(".jsonl") and linux("readlink", "-f", "--", history).strip() == history
+        header = json.loads(linux("head", "-n", "1", "--", history))
+        assert header["type"] == "session" and header["cwd"] == repo and header["id"]
+        assert request(base + "/detach", {})["detached"]
+        assert not request(base + "/events")["attached"]
+        def completed_requests():
+            rows = linux("cat", "--", fixture + "/model requests").splitlines()
+            return rows if len(rows) >= 2 else None
+
+        count = wait_for(completed_requests, "two recorded guest model requests")
+        assert count == ["completion", "completion"], count
+        print("PASS exact WSL OMP selection, Linux Git review, real prompt and settlement", flush=True)
+
+    with host_process(executable, scratch, env, data) as request:
+        assert request("/v1/engine")["engine"] == windows
+        assert request(engine_route)["engine"] == chosen
+        assert session_row(request, session["id"])["omp_file"] == history
+        identifier = action(request, base, "get_state")
+        state = wait_for(lambda: event(request, base, lambda item:
+                         item["type"] == "response" and item.get("id") == identifier),
+                         "resumed OMP state")
+        assert state["success"] and state["data"]["sessionId"] == header["id"]
+        assert state["data"]["sessionFile"] == history
+        restored = wait_for(lambda: event(request, base, lambda item:
+                            item["type"] == "response" and item.get("id") == "host:history"),
+                            "resumed OMP transcript")
+        messages = json.dumps(restored["data"]["messages"])
+        assert restored["success"] and PROMPT in messages and ANSWER in messages
+        assert session_row(request, session["id"])["omp_file"] == history
+        assert linux("cat", "--", fixture + "/model requests").splitlines() == count
+        launches = linux("cat", "--", fixture + "/launches").splitlines()
+        assert launches.count("engine-start") == 2 and f"--session={history}" in launches, launches
+        assert request(base + "/detach", {})["detached"]
+        print("PASS host restart resumed the same canonical OMP ID, file and transcript without replay",
+              flush=True)
+        if terminal:
+            terminal_smoke(request, scope, repo)
+
+
+def local_check():
+    distro = "Disposable distro with spaces"
+    guest = "/tmp/fixture profile/omp's binary"
+    assert guest_args(distro, guest, "--session=/tmp/history & one.jsonl") == [
+        "wsl.exe", "--distribution", distro, "--cd", "/", "--exec",
+        guest, "--session=/tmp/history & one.jsonl",
+    ]
+    assert shlex.split(launcher("/tmp/fixture & data", guest).splitlines()[2][len("fixture="):]) == [
+        "/tmp/fixture & data",
+    ]
+    assert shlex.split(launcher("/tmp/fixture & data", guest).splitlines()[-1]) == [guest, "$@"]
+    with tempfile.TemporaryDirectory(prefix="omp-wsl-fixture-check-") as scratch:
+        log = Path(scratch) / "requests"
+        opener = build_opener(ProxyHandler({}))
+        with model_server([sys.executable, "-u", "-c", MODEL_SERVER, str(MODEL_SOURCE), str(log)]) as port:
+            assert f"http://127.0.0.1:{port}/v1" in models(port)
+            payload = {"model": "fixture-model", "messages": [{"role": "user", "content": PROMPT}],
+                       "tools": [{"function": {"name": "ask"}}]}
+            for expected in ("call_fixture_0", ANSWER):
+                query = Request(f"http://127.0.0.1:{port}/v1/chat/completions",
+                                data=json.dumps(payload).encode(),
+                                headers={"Content-Type": "application/json"})
+                with opener.open(query, timeout=5) as response:
+                    assert expected in response.read().decode()
+                payload["messages"].append({"role": "tool", "content": "fixture"})
+            assert wait_for(lambda: log.exists() and len(log.read_text().splitlines()) == 2,
+                            "two synthetic completions", timeout=5)
+    print("PASS local fixture argument preprocessing and synthetic model tool/answer responses")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("host", type=Path, nargs="?")
+    parser.add_argument("distro", nargs="?", help="Explicitly named disposable WSL distro")
+    parser.add_argument("--linux-omp", default="/usr/local/bin/omp", help="Pinned Linux OMP path in the distro")
+    parser.add_argument("--windows-omp", type=Path, help="Optional independent native OMP executable")
+    parser.add_argument("--terminal", action="store_true")
+    parser.add_argument("--check", action="store_true", help="Validate fixture preparation locally without WSL")
+    args = parser.parse_args()
+    if not __debug__:
+        parser.error("Run with Python assertions enabled")
+    if args.check:
+        local_check()
+        return
+    if os.name != "nt" or not args.host or not args.distro:
+        parser.error("Provide a Windows host executable and a named disposable WSL distro")
+    if args.distro.strip() != args.distro or args.distro.startswith("-") or any(
+            ord(char) < 32 for char in args.distro):
+        parser.error("Provide the exact registered distro name")
+    if not args.linux_omp.startswith("/") or args.linux_omp.startswith("//") or (
+            any(ord(char) < 32 for char in args.linux_omp)):
+        parser.error("--linux-omp must be an absolute Linux path")
+    host = args.host.resolve(strict=True)
+    native = args.windows_omp.resolve(strict=True) if args.windows_omp else None
+
+    def linux(*command, payload=None, timeout=20):
+        # Text-mode stdin on Windows can turn the Linux launcher shebang into CRLF.
+        result = subprocess.run(guest_args(args.distro, *command), timeout=timeout, check=True,
+                                input=None if payload is None else payload.encode("utf-8"),
+                                capture_output=True)
+        return result.stdout.decode("utf-8")
+
+    try:
+        linux("/bin/true", timeout=8)
+    except subprocess.TimeoutExpired:
+        raise SystemExit(f"BLOCKED: WSL launch in {args.distro!r} timed out after 8 seconds")
+
+    fixture = linux("mktemp", "-d", "/tmp/omp-session-XXXXXXXX").strip()
+    assert re.fullmatch(r"/tmp/omp-session-[A-Za-z0-9]{8}", fixture), fixture
+    assert linux("readlink", "-f", "--", fixture).strip() == fixture
+    try:
+        repo, selected = fixture + "/repo & space", fixture + "/selected OMP"
+        linux("mkdir", "--", repo, fixture + "/home", fixture + "/agent")
+        linux("ln", "-s", "--", repo, fixture + "/source alias")
+
+        def put(path, text):
+            linux("/bin/sh", "-c", 'umask 077; cat > "$1"', "fixture", path, payload=text)
+
+        put(selected, launcher(fixture, args.linux_omp))
+        linux("chmod", "700", selected)
+        assert linux(selected, "--version").strip() == "omp/" + VERSION
+        put(fixture + "/model.py", MODEL_SOURCE.read_text(encoding="utf-8"))
+
+        def git(*command):
+            return linux("/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "HOME=" + fixture + "/home",
+                         "GIT_CONFIG_NOSYSTEM=1", "GIT_AUTHOR_NAME=Fixture",
+                         "GIT_AUTHOR_EMAIL=fixture@example.invalid", "GIT_COMMITTER_NAME=Fixture",
+                         "GIT_COMMITTER_EMAIL=fixture@example.invalid",
+                         "git", "-C", repo, "-c", "commit.gpgSign=false", *command)
+
+        git("init", "--initial-branch=fixture", "--template=")
+        put(repo + "/marker.txt", "baseline fixture\n")
+        git("add", "--", "marker.txt")
+        git("commit", "-m", "Synthetic WSL checkout")
+        put(repo + "/marker.txt", "changed fixture\n")
+
+        model_command = guest_args(args.distro, "python3", "-u", "-c", MODEL_SERVER,
+                                   fixture + "/model.py", fixture + "/model requests")
+        with model_server(model_command) as port, tempfile.TemporaryDirectory(prefix="omp-wsl-session-") as temp:
+            put(fixture + "/agent/models.yml", models(port))
+            scratch = Path(temp).resolve()
+            home, data = scratch / "home", scratch / "app data"
+            home.mkdir()
+            baseline = {"SYSTEMROOT", "WINDIR", "PATH", "COMSPEC", "PATHEXT", "SYSTEMDRIVE"}
+            env = {key: value for key, value in os.environ.items() if key.upper() in baseline}
+            env.update({key: str(home) for key in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA")})
+            env.update(TEMP=temp, TMP=temp, OMP_GUI_DATA_DIR=str(data),
+                       OMP_GUI_OMP=str(native or scratch / "unavailable Windows OMP.exe"))
+            executable = shutil.copy2(host, scratch / "omp-host.exe")
+            exercise(executable, scratch, env, data, linux, args.distro, fixture, selected, repo,
+                     args.terminal)
+    finally:
+        assert linux("readlink", "-f", "--", fixture).strip() == fixture
+        linux("rm", "-rf", "--", fixture)
+
+
+if __name__ == "__main__":
+    main()

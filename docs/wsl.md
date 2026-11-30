@@ -44,6 +44,23 @@ Tested a copy of `target/release/omp-host.exe` with SHA-256 `BB548F0338447ECB742
 
 The disposable distro was unregistered after the test. Both Rancher distributions stayed stopped.
 
+### Reproduce a real prompt and resume in WSL
+
+Run the fixture with a built Windows host, a **named disposable WSL distro**, and an absolute path to real Linux OMP 19.3.0 in that distro. The distro’s default user needs Git, Python 3, and the Linux OMP runtime dependencies. The fixture does not install software.
+
+```powershell
+py -3 tests/wsl_session_e2e.py --check
+py -3 tests/wsl_session_e2e.py <host.exe> <disposable-distro> --linux-omp /usr/local/bin/omp --terminal
+```
+
+`--check` validates argument preparation and exercises the existing synthetic model’s form and answer responses on local loopback without invoking WSL. The live run starts the same model on `127.0.0.1` inside the named distro. It uses a temporary Linux OMP profile and Git checkout and temporary Windows host data. By default it deliberately configures an unavailable Windows OMP path to prove the Linux selection is independent. Add `--windows-omp <omp.exe>` to verify a separate pinned native executable as well. The Linux launcher delegates to the supplied executable and records the RPC launch arguments.
+
+The host verifies the exact Linux engine version, canonicalizes a workspace alias, and fetches the native per-file Git patch. It submits a real OMP prompt, answers the fixture form, and waits for the correlated completion, settlement event, and saved history. After a graceful host restart it compares the OMP session ID, canonical Linux JSONL path, transcript, and resume argument. The model request count must stay unchanged during reattachment. With `--terminal`, the fixture also sends input through ConPTY and checks the canonical Linux working directory, the exit status, and terminal removal.
+
+The fixture stops on a failed or timed-out WSL preflight. A successful local `--check` covers only preparation and the synthetic model.
+
 ## Current host health
 
 During the follow-up, `wsl.exe --list --quiet` and a direct `wsl.exe --distribution <disposable-fixture> --exec /bin/true` both exceeded the bounded probes. The Windows service was running. Native OMP and Git acceptance remained available. The current WSL installation, worktree and engine-selection changes need the live guest checks on a responsive WSL host. [Worktree fixture](worktrees.md) · [Engine update fixture](updates.md)
+
+The prompt/resume fixture passed `--check`. Its live run targeted only `OmpGuiReviewFixture-04138909` and exited at the eight-second WSL preflight timeout, before guest setup or OMP launch.

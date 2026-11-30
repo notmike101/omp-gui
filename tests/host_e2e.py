@@ -160,7 +160,8 @@ export default function (pi) {
 }
 ''', encoding="utf-8")
         primary, extra = root / "workspace Ω" / "repo", root / "extra" / "repo"
-        for folder in [primary, extra]:
+        loose = root / "plain folder"
+        for folder in [primary, extra, loose]:
             folder.mkdir(parents=True)
         (extra / "marker.txt").write_text("Synthetic context root", encoding="utf-8")
         (agent / "models.yml").write_text(f"""providers:
@@ -178,15 +179,27 @@ export default function (pi) {
         env = {key: value for key, value in os.environ.items() if key.upper() in baseline}
         env.update({key: str(home) for key in ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"]})
         env.update(OMP_GUI_OMP=str(omp), PI_CODING_AGENT_DIR=str(agent), OMP_GUI_DATA_DIR=str(root / "gui"))
+        for repository in (primary, extra):
+            subprocess.run(["git", "init", "-q", "--template="], cwd=repository, env=env,
+                           check=True, capture_output=True, timeout=15)
         worker = threading.Thread(target=model.serve_forever, daemon=True)
         worker.start()
         host = None
         try:
             host = Host(executable, env, root)
             workspace = host.request("/v1/workspaces", {
-                "project": "Synthetic", "name": "Unicode", "paths": [str(primary), str(extra)],
+                "project": "Synthetic", "name": "Unicode", "paths": [str(primary), str(extra), str(loose)],
             })
-            left, right = workspace["roots"]
+            left, right, folder = workspace["roots"]
+            second_workspace = host.request("/v1/workspaces", {
+                "project": "Synthetic", "name": "Independent", "paths": [str(extra)],
+            })
+            independent_root, = second_workspace["roots"]
+            assert second_workspace["id"] != workspace["id"]
+            assert second_workspace["project_id"] == workspace["project_id"]
+            assert independent_root["id"] != right["id"]
+            assert os.path.samefile(independent_root["path"], right["path"])
+            assert os.path.samefile(folder["path"], loose) and not (loose / ".git").exists()
             round_trip_cli(host, omp, env, extra, workspace, right)
             session = host.request("/v1/sessions", {
                 "workspace_id": workspace["id"], "root_id": left["id"], "name": "Verified native OMP",
@@ -242,7 +255,7 @@ export default function (pi) {
             assert removed["success"] and removed["data"]["removed"]
             assert send("remove_queued_message", removal, remove_id)["duplicate"]
             independent = host.request("/v1/sessions", {
-                "workspace_id": workspace["id"], "root_id": right["id"], "name": "Independent root",
+                "workspace_id": second_workspace["id"], "root_id": independent_root["id"], "name": "Independent root",
             })
             independent_route = "/v1/sessions/" + independent["id"]
             assert os.path.samefile(independent["cwd"], extra)

@@ -57,3 +57,26 @@ py -3 -B tests/mcp_e2e.py "$bins/omp-host.exe" $env:OMP_GUI_PROVIDER_TEST_OMP --
 py -3 -B tests/subagents_e2e.py "$bins/omp-host.exe" $env:OMP_GUI_PROVIDER_TEST_OMP --fixture-parent $env:OMP_GUI_MANAGEMENT_FIXTURES
 py -3 -B tests/remote_e2e.py $bins $env:OMP_GUI_PROVIDER_TEST_OMP
 ```
+
+## Release acceptance follow-up
+
+Windows 11 Pro x64 build 26300, Rust 1.96.0, OMP 19.3.0 and NSIS 3.12. All workspaces, providers, credentials and messages used by these fixtures were synthetic. Local packaging verified the actual extracted files and ran the installed executables before uninstall. The clean hosted Windows job runs the installer lifecycle under its disposable account and uploads both packages.
+
+| Scenario | Observed result |
+| --- | --- |
+| Windows first run | The host started with no OMP in its isolated profile. It fetched the official pin, verified its SHA-256 and size, configured a custom local provider, ran an actual OMP form tool and prompt, and reopened the same canonical history after restart. The fixture switched to a disposable external copy, reactivated the managed pin, and rolled back to the external copy. |
+| Canonical session continuity | Direct CLI created a saved transcript, the host discovered and imported it, and an actual OMP turn continued that history. After detaching, direct CLI wrote a further turn to the same file. The Windows TUI handoff also used the original file, enforced exclusive attachment, and exercised a real custom extension widget. |
+| Workspace isolation | The host fixture used two workspaces in one durable project, two Git roots named `repo`, and a plain folder. Concurrent turns used independent roots and pending requests. The separate checkout fixture checked per-repo diffs, isolated worktree cleanup and the exact editor argument boundary. |
+| MCP runtime fallback | The real OMP fixture called the stdio tool through RPC. Its same-history terminal listed configured servers, reconnected the fixture, reported a missing server, and reloaded. Disabling and removing the server stopped it from launching after restart. |
+| Installed and portable launch | Both executables launched in the installed and portable layouts. The lifecycle test verified upgrade, locked-uninstall protection, and data preservation. In one run, installed desktop auto-start reached an authenticated host in 2,862 ms and portable desktop auto-start in 2,846 ms, with synthetic profiles and uncleared filesystem caches. |
+| Native accessibility and layout | Synthetic visual QA inspected 1383 × 891 normal and 723 × 891 compact layouts. Both app high-contrast themes showed a visible search focus outline. Windows accessibility identified the focused search field. Live CJK composition, OS contrast switching, and per-monitor DPI remain open. |
+| Android and LAN | Android Chrome on the Studio AVD exercised portrait and landscape and opened Android’s native Camera activity against a fixture. Packaged Windows HTTPS passed full chain and LAN IP-name validation from Windows. The execution review rejected CA setup in the emulator. The trusted Android LAN pairing, network-loss and revocation scenarios remain open. [Remote evidence](remote-acceptance.md) |
+| WSL | The worktree and session harnesses target an explicitly named disposable distro. Local tests verified argument boundaries, synthetic model responses, and timeout reporting. The current distro preflight timed out before launching Linux OMP. [WSL evidence](wsl.md) |
+
+```powershell
+$engine = (Get-Command omp.exe).Source
+$bins = 'target/x86_64-pc-windows-msvc/release'
+py -3 -B tests/managed_onboarding_e2e.py "$bins/omp-host.exe" --rollback
+py -3 -B tests/host_e2e.py "$bins/omp-host.exe" $engine --terminal
+py -3 -B tests/wsl_session_e2e.py --check
+```
