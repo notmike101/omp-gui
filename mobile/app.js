@@ -37,6 +37,11 @@ const maxImages = 4;
 const maxActionBytes = 1024 * 1024 - 512;
 const workspace = () => state.workspaces.find(({id}) => id === state.workspace);
 const root = () => workspace()?.roots.find(({id}) => id === state.root);
+const usesDirectory = (session, environment, path) => {
+  if (session.archived || (session.environment || "windows") !== environment) return false;
+  const cwd = session.cwd || "";
+  return environment === "windows" ? cwd.toLowerCase() === path.toLowerCase() : cwd === path;
+};
 const workspacePath = (id) => `/v1/workspaces/${encode(id)}`;
 const sessionPath = (id) => `/v1/sessions/${encode(id)}`;
 const rootPath = () => `/v1/workspaces/${encode(state.workspace)}/roots/${encode(state.root)}`;
@@ -297,6 +302,8 @@ function renderNavigation() {
   context.replaceChildren(...compatible.map(({id, path}) => new Option(path, id, false, selectedContext.has(id))));
   context.disabled = !compatible.length;
   $("new-session-target").textContent = source ? `${source.environment || "windows"} · ${source.path}` : "";
+  $("new-session-sharing").hidden = !source || !state.sessions.some((session) =>
+    usesDirectory(session, source.environment || "windows", source.path));
   $("new-workspace").hidden = !(has("create_workspaces") && supports("workspaces"));
   $("edit-workspace").hidden = !(workspace() && has("create_workspaces") && supports("workspaces"));
   $("session-search-field").hidden = !(has("view") && supports("sessions"));
@@ -929,7 +936,9 @@ function renderSession(changed = true) {
   $("session-title").textContent = active?.name || "Choose a session";
   $("session-status").textContent = active?.archived ? "Archived" : active?.status || "";
   const model = active?.model?.name || active?.model?.id || (typeof active?.model === "string" ? active.model : "");
-  $("session-meta").textContent = [model, active?.cwd].filter(Boolean).join(" · ");
+  $("session-meta").textContent = [model, active?.environment, active?.cwd].filter(Boolean).join(" · ");
+  $("session-sharing").hidden = !active?.cwd || !state.sessions.some((session) => session.id !== active.id &&
+    usesDirectory(session, active.environment || "windows", active.cwd));
   const {tokens, contextWindow} = active?.contextUsage || {};
   setStatus("session-context", Number.isFinite(tokens) && Number.isFinite(contextWindow) ?
     `Context: ${tokens.toLocaleString()} / ${contextWindow.toLocaleString()} tokens` : "");

@@ -426,6 +426,9 @@ impl Desktop {
         let held = self.terminals.holds(&session.id);
         let detached = transcript.is_some_and(|item| item.detached);
         let has_messages = transcript.is_some_and(|item| !item.messages.is_empty());
+        let sharing_checkout = self.sessions.iter().any(|other| {
+            other.id != session.id && other.uses_directory(&session.environment, &session.cwd)
+        });
         let session_route = format!("/v1/sessions/{}", api::segment(&session.id));
         Panel::top("session-header")
             .exact_size(70.0)
@@ -443,7 +446,7 @@ impl Desktop {
                             );
                             ui.add(
                                 Label::new(
-                                    RichText::new(&session.cwd)
+                                    RichText::new(format!("{} · {}", session.environment, session.cwd))
                                         .small()
                                         .color(super::render::tint(ui, MUTED)),
                                 )
@@ -609,6 +612,9 @@ impl Desktop {
         Panel::bottom("composer")
             .frame(render::frame(ui, BASE, 14))
             .show(ui, |ui| {
+                if sharing_checkout {
+                    ui.label(RichText::new("Other sessions use this working directory").small());
+                }
                 self.composer(
                     ui,
                     &session.id,
@@ -1275,6 +1281,9 @@ impl Desktop {
                         let selected = self.selected_root();
                         if let Some(root) = selected {
                             ui.label(format!("{} · {}", root.environment, root.path));
+                            if self.sessions.iter().any(|session| session.uses_directory(&root.environment, &root.path)) {
+                                ui.label("Other sessions use this working directory. Use Host → Worktrees to isolate a Git checkout.");
+                            }
                             ui.label("Starting OMP can load executable extensions, hooks, and project configuration. Use a root you trust.");
                         }
                         input(ui, "Session name", name);

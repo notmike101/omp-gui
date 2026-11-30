@@ -361,3 +361,20 @@ fn terminal_resume_requires_saved_detached_session_and_no_existing_terminal() {
     session.omp_file = None;
     assert!(!can_resume(&session, Some(false), false));
 }
+#[test]
+fn shared_directories_match_the_execution_environment_and_skip_archived_sessions() {
+    let mut session: super::api::Session = serde_json::from_value(serde_json::json!({
+        "id":"fixture", "workspace_id":"different-workspace", "root_id":"different-root",
+        "name":"Fixture", "status":"idle", "cwd":"D:/Fixture", "environment":"windows",
+        "archived":false, "pinned":false
+    }))
+    .unwrap();
+    assert!(session.uses_directory("windows", "d:/fixture"));
+    assert!(!session.uses_directory("wsl:Ubuntu", "D:/Fixture"));
+    session.cwd = "/tmp/Fixture".into();
+    session.environment = "wsl:Ubuntu".into();
+    assert!(session.uses_directory("wsl:Ubuntu", "/tmp/Fixture"));
+    assert!(!session.uses_directory("wsl:Ubuntu", "/tmp/fixture"));
+    session.archived = true;
+    assert!(!session.uses_directory("wsl:Ubuntu", "/tmp/Fixture"));
+}

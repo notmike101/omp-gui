@@ -138,9 +138,19 @@ pub(super) struct Session {
     pub status: String,
     pub model: Option<Value>,
     pub cwd: String,
+    pub environment: String,
     pub archived: bool,
     pub pinned: bool,
     pub omp_file: Option<String>,
+}
+
+impl Session {
+    pub fn uses_directory(&self, environment: &str, path: &str) -> bool {
+        !self.archived
+            && self.environment == environment
+            && (self.cwd == path
+                || (environment == "windows" && self.cwd.to_lowercase() == path.to_lowercase()))
+    }
 }
 
 #[derive(Deserialize)]
