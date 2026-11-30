@@ -11,7 +11,8 @@ const state = {
   review: null, fileReview: null, reviewBusy: false, searchRead: 0,
   worktreeRequests: new Map(), drafts: new Map(), forks: new Map(),
   refreshRead: 0, workspaceEdit: null, historyRead: 0, managementRead: 0, resourceRead: 0,
-  openedResource: null, availableSettings: {}, managementBusy: false, releaseRead: 0, previewFile: "",
+  openedResource: null, availableSettings: {}, managementRows: null, managementPage: 0,
+  managementBusy: false, releaseRead: 0, previewFile: "",
 };
 let terminalView;
 let invitation = new URLSearchParams(location.hash.slice(1)).get("pair");
@@ -2628,9 +2629,13 @@ function resetManagement() {
   state.managementRead++;
   state.resourceRead++;
   state.openedResource = null;
-  for (const id of ["management-root", "management-inventory", "management-resources"]) $(id).replaceChildren();
+  $("management-root").replaceChildren();
+  $("management-search").value = "";
   for (const id of ["management-config", "management-resource", "management-plugin"]) $(id).reset();
   state.availableSettings = {};
+  state.managementRows = null;
+  state.managementPage = 0;
+  renderManagementInventory();
   renderConfigCatalog();
   setStatus("management-status");
 }
@@ -2645,26 +2650,110 @@ async function loadManagement() {
   try {
     const data = await api(path, "GET", undefined, 180000);
     if (request !== state.managementRead) return;
-    const {resources = [], warnings = [], ...inventory} = data;
-    state.availableSettings = Object.fromEntries(Object.entries(inventory.settings?.effective || {})
+    state.availableSettings = Object.fromEntries(Object.entries(data.settings?.effective || {})
       .filter(([, setting]) => setting && !setting.redacted));
     renderConfigCatalog();
-    $("management-inventory").textContent = JSON.stringify(inventory, null, 2);
-    $("management-resources").replaceChildren(...resources.map((row) => {
-      const label = `${row.name} · ${row.kind} · ${row.scope}`;
-      if (!row.editable) return elem("p", label);
-      return button(label, async () => {
-        $("resource-scope").value = row.scope;
-        $("resource-kind").value = row.kind;
-        $("resource-name").value = row.name;
-        await openManagementResource();
-      });
-    }));
-    setStatus("management-status", warnings.join("\n"));
+    state.managementRows = managementInventory(data);
+    renderManagementInventory();
+    setStatus("management-status", (data.warnings || []).join("\n"));
   } catch (error) {
     if (request === state.managementRead && error.status !== 401) setStatus("management-status", error.message);
     else if (error.status === 401) throw error;
   }
+}
+
+function managementInventory({settings = {}, skills = {}, resources = [], mcp = [], plugins = {}}) {
+  const rows = {settings: [], roles: [], resources: [], mcp: [], plugins: []};
+  const scopeLabel = scope => ({project: "Project", user: "User"})[scope] || scope;
+  const add = (category, name, detail, fields) => {
+    if (name) rows[category].push({name, detail: detail.filter(Boolean).join(" · "), fields});
+  };
+  for (const [name, setting] of Object.entries(state.availableSettings)) {
+    if (name === "modelRoles") continue;
+    const scopes = ["project", "user"].filter(scope => Object.hasOwn(settings[scope] || {}, name));
+    add("settings", name, [setting.type, setting.description, scopes.length && `Configured in ${scopes.map(scopeLabel).join(", ")}`],
+      {form: "config", scope: scopes[0] || "project", kind: "setting", key: name});
+  }
+  const roles = scope => settings[scope]?.modelRoles?.value || {};
+  const scopes = ["effective", "project", "user"];
+  for (const name of new Set(scopes.flatMap(scope => Object.keys(roles(scope))))) {
+    add("roles", name, scopes.filter(scope => Object.hasOwn(roles(scope), name)).map(scope =>
+      `${scope === "effective" ? "Effective" : scopeLabel(scope)}: ${roles(scope)[name]}`),
+    {form: "config", scope: Object.hasOwn(roles("user"), name) && !Object.hasOwn(roles("project"), name)
+      ? "user" : "project", kind: "role", key: name});
+  }
+  const skillsByPath = new Map((skills.skills || []).map(skill => [skill.filePath, skill]));
+  for (const row of resources) {
+    const skill = row.kind === "skill" && skillsByPath.get(row.path);
+    if (skill) skillsByPath.delete(row.path);
+    add("resources", row.name, [row.kind.replaceAll("_", " "), scopeLabel(row.scope), skill && "Effective",
+      !row.editable && "Read-only", row.path],
+      row.editable && {form: "resource", scope: row.scope, kind: row.kind, name: row.name});
+  }
+  for (const skill of skillsByPath.values()) {
+    add("resources", skill.name, ["Effective skill", skill.source, skill.filePath, skill.description]);
+  }
+  for (const source of mcp) {
+    for (const server of source.servers || []) {
+      add("mcp", server.name, [scopeLabel(source.scope), server.transport, server.enabled ? "Enabled" : "Disabled",
+        !source.editable && "Read-only", source.path],
+        source.editable && {form: "config", scope: source.scope, kind: "mcp", key: server.name});
+    }
+    for (const [field, kind, label] of [["disabled_servers", "mcp_disabled", "Denylist"], ["enabled_servers", "mcp_enabled", "Allowlist"]]) {
+      for (const name of source[field] || []) add("mcp", name, [scopeLabel(source.scope), label, source.path],
+        source.editable && source.scope === "user" && {form: "config", scope: "user", kind, key: name});
+    }
+  }
+  for (const plugin of plugins.npm || []) {
+    add("plugins", plugin.name, ["User", "npm", plugin.version, plugin.enabled ? "Enabled" : "Disabled"],
+      {form: "plugin", scope: "user", action: plugin.enabled ? "disable" : "enable", target: plugin.name});
+  }
+  for (const plugin of plugins.marketplace || []) {
+    const entry = plugin.entries?.[0];
+    const enabled = entry?.enabled !== false;
+    add("plugins", plugin.id, [scopeLabel(plugin.scope), "Marketplace", entry?.version, enabled ? "Enabled" : "Disabled",
+      plugin.shadowedBy && `Overridden by ${scopeLabel(plugin.shadowedBy)}`],
+    {form: "plugin", scope: plugin.scope, action: enabled ? "disable" : "enable", target: plugin.id});
+  }
+  return rows;
+}
+
+function renderManagementInventory() {
+  const pageSize = 40;
+  const category = $("management-category").value;
+  const terms = $("management-search").value.toLowerCase().trim().split(/\s+/).filter(Boolean);
+  const matches = (state.managementRows?.[category] || []).filter(({name, detail}) => {
+    const text = `${name} ${detail}`.toLowerCase();
+    return terms.every(term => text.includes(term));
+  });
+  state.managementPage = Math.max(0, Math.min(state.managementPage, Math.ceil(matches.length / pageSize) - 1));
+  const start = state.managementPage * pageSize;
+  const rows = matches.slice(start, start + pageSize).map(({name, detail, fields}) => {
+    const item = elem("li");
+    const metadata = elem("p", detail);
+    metadata.className = "muted";
+    item.append(elem("strong", name), metadata);
+    if (fields) item.append(button(`${fields.form === "resource" ? "Open" : "Manage"} ${name}`, () => editInventoryRow(fields)));
+    return item;
+  });
+  $("management-inventory").replaceChildren(...rows);
+  setStatus("management-results", state.managementRows
+    ? (matches.length ? `${start + 1}–${start + rows.length} of ${matches.length}` : "No matching entries.") : "");
+  $("management-pages").hidden = matches.length <= pageSize;
+  $("management-previous").disabled = start === 0;
+  $("management-next").disabled = start + rows.length >= matches.length;
+}
+
+async function editInventoryRow({form, ...fields}) {
+  if (state.managementBusy) return;
+  const editor = $(`management-${form}`);
+  editor.reset();
+  for (const [field, value] of Object.entries(fields)) $(`${form}-${field}`).value = value;
+  editor.closest("details").open = true;
+  editor.scrollIntoView({block: "nearest"});
+  $(`${form}-scope`).focus({preventScroll: true});
+  if (form === "config") renderConfigCatalog();
+  if (form === "resource") await openManagementResource();
 }
 
 function renderConfigCatalog() {
@@ -3155,6 +3244,12 @@ managementForm("management-plugin", async () => {
     control.selectedOptions[0].textContent, target);
 });
 $("management-refresh").addEventListener("click", () => run(loadManagement, $("management-refresh")));
+for (const [id, event] of [["management-category", "change"], ["management-search", "input"]]) {
+  $(id).addEventListener(event, () => { state.managementPage = 0; renderManagementInventory(); });
+}
+for (const [id, offset] of [["management-previous", -1], ["management-next", 1]]) {
+  $(id).addEventListener("click", () => { state.managementPage += offset; renderManagementInventory(); });
+}
 $("engine-release").addEventListener("click", () => run(checkEngineRelease, $("engine-release")));
 $("engine-refresh").addEventListener("click", () => run(loadEngine, $("engine-refresh")));
 onForm("engine-path-form", () => changeEngine("path"));

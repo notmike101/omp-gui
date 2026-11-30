@@ -31,6 +31,8 @@ Use desktop Bearer authentication or the integrating client's explicit Admin sco
 
 Settings use OMP's dotted keys and JSON schema. OMP marks configured credential settings with `redacted: true` and omits `value`. Each skill has `name`, `description`, `filePath`, `baseDir`, `source`, and `hide`. Each npm plugin has `name`, `version`, and `enabled`. Each marketplace plugin has `id`, `scope`, `entries`, and optional `shadowedBy`. Top-level warnings identify independent inspection failures.
 
+In the mobile **OMP management** view, choose an inventory category and search by name, scope, or the displayed metadata. **Open** reads an editable resource. **Manage** opens the scoped configuration or plugin form with the target selected. Discovered read-only resources have no edit action. Inventory search uses metadata and excludes setting values.
+
 Use `GET ?scope=project&kind=template&name=review.md` for editable resource text. URL-encode each parameter. The response is `{"content":"…","revision":"<sha256>"}`. MCP inventory shows server names, configured transports, and enablement flags. Server connection details stay on disk.
 
 For each management write, the bundled clients show the workspace, execution environment, and root path in the confirmation, then send the reviewed path and environment as the `root_path` and `root_environment` query parameters. If the registered root changed, the host returns HTTP 409 before selecting an engine or invoking the management operation. Protocol v1 clients can omit both parameters for compatibility.

@@ -86,7 +86,10 @@ async function wslManagement(page, tap, local, distro, guestRoot) {
     if (expectedRevision) assert.match(payload.revision, /^[a-f0-9]{64}$/);
     await status.getByText("Change saved.", {exact: true}).waitFor();
   };
-  const entry = page.locator("#management-resources").getByRole("button", {name: `${name} · template · project`});
+  await page.getByLabel("Inventory category").selectOption("resources");
+  await page.getByLabel("Search inventory").fill(name);
+  await page.getByLabel("Search inventory").blur();
+  const entry = page.locator("#management-inventory").getByRole("button", {name: `Open ${name}`, exact: true});
   const open = async expected => {
     await input.fill("");
     await tap(entry);

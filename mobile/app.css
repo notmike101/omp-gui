@@ -156,7 +156,10 @@ main { max-width: 80rem; margin: 0 auto; padding: 1rem; }
 #attachments span, .history-entries li { overflow-wrap: anywhere; }
 .history-entries { max-height: 18rem; overflow: auto; padding-inline-start: 1.5rem; }
 #management-status { white-space: pre-wrap; }
-#management-resources { margin-bottom: .75rem; }
+.inventory-controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: .6rem; }
+#management-inventory { list-style: none; margin: .6rem 0 0; padding: 0; }
+#management-inventory li { padding: .6rem 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+#management-inventory li > p { margin: .2rem 0 .45rem; }
 #engine-release-result a { color: var(--accent); }
 #editor-line { width: 7rem; }
 .queued-message { display: grid; gap: .4rem; }

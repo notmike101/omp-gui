@@ -74,7 +74,7 @@ The harness controls the fixture tab through Android Chrome's debugging interfac
 
 ### Android WSL management
 
-On the same AVD, Android Chrome used the rebuilt portable release over private-LAN HTTPS with normal certificate validation. From **OMP management → Resources**, it selected a named Alpine WSL2 root, created and reopened a project template, saved a revision, and deleted the template with the current revision. Each confirmation showed the workspace, distro, and Linux path. The harness checked each write inside the guest and verified removal from both disk and the mobile inventory.
+On the same AVD, Android Chrome used the rebuilt portable release over private-LAN HTTPS with normal certificate validation. From **OMP management → Resources**, it selected a named Alpine WSL2 root, created a project template, searched for it in the environment inventory, reopened it, saved a revision, and deleted it with the current revision. Each confirmation showed the workspace, distro, and Linux path. The harness checked each write inside the guest and verified removal from both disk and the mobile inventory.
 
 To run this check instead of the Windows provider and terminal smoke, pass a disposable distro with OMP 19.3.0 on PATH and a fresh guest directory to the same harness:
 

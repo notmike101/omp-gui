@@ -23,6 +23,7 @@ const historyRequests = [];
 let branchMessages = messages;
 let revoked = false;
 let viewing = false;
+let managing = false;
 let detached = false;
 
 function emit(event) {
@@ -46,9 +47,24 @@ const server = http.createServer(async (request, response) => {
     response.writeHead(200, {"Content-Type": mime});
     return response.end(content);
   }
-  if (route === "/v1/remote/me") return reply({name: "Fixture", scopes: viewing ? ["view"] : ["view", "session_actions", "files"]});
-  if (route === "/v1/hello") return reply({version: 1, capabilities: ["workspaces", "sessions", "view-history", "saved-history", "files"]});
+  if (route === "/v1/remote/me") return reply({name: "Fixture", scopes: viewing ? ["view"] :
+    ["view", "session_actions", "files", ...(managing ? ["admin"] : [])]});
+  if (route === "/v1/hello") return reply({version: 1, capabilities: ["workspaces", "sessions", "view-history", "saved-history", "files", "management"]});
   if (route === "/v1/workspaces") return reply([{id: "w", project: "Synthetic", name: "Root", roots: [root, linuxRoot]}]);
+  if (route === "/v1/workspaces/w/roots/linux/management") {
+    assert(!viewing);
+    return reply({
+      settings: {effective: {"safe.option": {description: "Searchable description", type: "string", value: "value-marker"},
+        "auth.secret": {description: "Credential", redacted: true, value: "secret-marker"},
+        ...Object.fromEntries(Array.from({length: 42}, (_, i) => [`fixture.option-${i}`, {type: "string"}]))},
+        project: {"safe.option": {value: "configured-marker"}}},
+      skills: {skills: [{name: "external-skill", source: "discovered", filePath: "/remote/skill/SKILL.md"}]},
+      resources: [{kind: "template", scope: "project", name: "review.md", path: "/project/.omp/prompts/review.md", editable: true}],
+      mcp: [{scope: "user", path: "/home/fixture/mcp.json", editable: false,
+        servers: [{name: "external-mcp", transport: "stdio", enabled: false}]}],
+      plugins: {marketplace: [{id: "demo@fixture", scope: "project", entries: [{version: "1.2.3"}]}]},
+    });
+  }
   if (route === "/v1/workspaces/w/roots/r/files" || route === "/v1/workspaces/w/roots/linux/files") {
     assert(!viewing, "View alone must not browse files");
     const requested = url.searchParams.get("path");
@@ -127,6 +143,36 @@ async function main() {
     await page.getByRole("button", {name: previewPath}).waitFor();
     assert(await copyPath.isHidden());
     console.log("PASS Files-only preview copies exact Windows and named WSL paths");
+    managing = true;
+    await page.reload();
+    await page.locator("#root").selectOption(linuxRoot.id);
+    await page.getByRole("button", {name: "OMP management", exact: true}).tap();
+    const inventory = page.locator("#management-inventory");
+    const category = page.getByLabel("Inventory category");
+    const search = page.getByLabel("Search inventory");
+    await category.selectOption("settings");
+    await page.getByText("1–40 of 43", {exact: true}).waitFor();
+    assert.equal(await inventory.getByRole("listitem").count(), 40);
+    await page.getByRole("button", {name: "Next results"}).tap();
+    await inventory.getByText("fixture.option-41", {exact: true}).waitFor();
+    assert.equal(await inventory.getByRole("listitem").count(), 3);
+    await search.fill("searchable project");
+    await inventory.getByText("safe.option", {exact: true}).waitFor();
+    assert.doesNotMatch(await inventory.innerText(), /marker|auth.secret/);
+    await category.selectOption("resources");
+    await search.fill("external-skill discovered");
+    await inventory.getByText("external-skill", {exact: true}).waitFor();
+    assert.match(await inventory.innerText(), /\/remote\/skill\/SKILL.md/);
+    await category.selectOption("mcp");
+    await search.fill("external-mcp disabled");
+    await inventory.getByText("external-mcp", {exact: true}).waitFor();
+    assert.equal(await inventory.getByRole("button").count(), 0);
+    await category.selectOption("plugins");
+    await search.fill("demo enabled 1.2.3");
+    await inventory.getByRole("button", {name: "Manage demo@fixture"}).tap();
+    assert.equal(await page.locator("#plugin-action").inputValue(), "disable");
+    assert.equal(await page.locator("#plugin-scope").inputValue(), "project");
+    console.log("PASS mobile OMP management inventory searched scopes, discoveries, and default-enabled plugins");
     await page.locator("#root").selectOption(root.id);
     await page.getByRole("button", {name: /Synthetic transcript/}).tap();
     const transcript = page.locator("#messages");

@@ -373,9 +373,26 @@
           </div>
           <p id="management-root" class="muted"></p>
           <p id="management-status" role="status" hidden></p>
-          <details>
+          <details open>
             <summary>Environment inventory</summary>
-            <pre id="management-inventory" tabindex="0" aria-label="OMP inventory"></pre>
+            <div class="inventory-controls">
+              <label>Inventory category
+                <select id="management-category">
+                  <option value="resources">Resources and skills</option>
+                  <option value="settings">Settings</option>
+                  <option value="roles">Model roles</option>
+                  <option value="mcp">MCP servers</option>
+                  <option value="plugins">Plugins and packages</option>
+                </select>
+              </label>
+              <label>Search inventory <input id="management-search" type="search" autocomplete="off"></label>
+            </div>
+            <ul id="management-inventory" aria-label="OMP inventory"></ul>
+            <p id="management-results" role="status" class="muted" hidden></p>
+            <div id="management-pages" class="actions" hidden>
+              <button id="management-previous" type="button">Previous results</button>
+              <button id="management-next" type="button">Next results</button>
+            </div>
           </details>
           <details>
             <summary>Settings, model roles, and MCP</summary>
@@ -404,7 +421,6 @@
           </details>
           <details>
             <summary>Resources</summary>
-            <div id="management-resources" class="session-list"></div>
             <form id="management-resource">
               <label for="resource-scope">Resource scope</label>
               <select id="resource-scope"><option value="project">Project</option><option value="user">User</option></select>
