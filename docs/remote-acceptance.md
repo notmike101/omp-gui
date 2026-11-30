@@ -39,6 +39,14 @@ The execution tool rejected the combined Android CA transfer, Settings launch, a
 
 A separate Windows client reached the actual LAN listener with full chain and IP name verification using only the disposable CA for that request. The proxy returned the mobile page with `Cache-Control: no-store` and rejected an unpaired API request with 401. Android Chrome validation still needs the manual certificate step.
 
+The manual handoff run started the visible AVD and a fresh fixture. The emulator reported a completed boot, the dedicated desktop opened, the proxy and host listeners bound to the LAN IPv4 address and IPv4 loopback respectively, and the fresh certificate passed the offline CA signature and IP name checks. The run is awaiting Android user CA installation and the Chrome security-panel check.
+
+### Read-only check for an existing Android-trusted LAN certificate
+
+No usable alternate certificate and LAN origin were found. The Windows personal and web-hosting certificate stores and HTTP TLS bindings provided no candidate for the LAN address or a hostname mapped to it. The earlier emulator certificates cover only the emulator's host-loopback alias or localhost. The current fixture certificate covers the physical LAN IP and chains to its disposable private CA. Android trust in that issuer has not been established. No candidate service or trust store was modified.
+
+The strict Windows HTTPS check remains a pass. Trusted Android Chrome navigation and the browser acceptance scenarios remain unverified.
+
 ### Reproduce on an interactive Windows desktop
 
 1. Identify the private IPv4 address of the physical LAN adapter with `Get-NetIPConfiguration`. Start a disposable Android Studio AVD with Chrome from Device Manager. The URL in this test uses the physical LAN address. Android's `10.0.2.2` address is a special alias for the host loopback interface. [Android Emulator network addresses](https://developer.android.com/studio/run/emulator-networking-address)
@@ -52,8 +60,9 @@ A separate Windows client reached the actual LAN listener with full chain and IP
    ```
 
    Add `--verify-tls` to run the Windows TLS and unpaired-access checks and exit. Run it without that switch for the Android handoff.
+   Use `--tls-from <earlier-disposable-fixture>` to test a new binary revision at the same LAN address with the existing test CA. The new fixture has its own host data and pairing lease.
 
-3. Transfer only `OMP-LAN-acceptance-CA.crt` from the printed fixture directory to the AVD. On Android, open **Settings → Security & privacy → More security settings → Encryption & credentials → Install a certificate → CA certificate**, select the file, and confirm. Keep the private leaf key and desktop authorization files on the workstation. Use normal Chrome navigation and certificate validation. [Android certificate settings](https://support.google.com/pixelphone/answer/2844832)
+3. Drag only `OMP-LAN-acceptance-CA.crt` from the printed fixture directory onto the visible AVD window. It appears in Android Downloads. On Android, open **Settings → Security & privacy → More security settings → Encryption & credentials → Install a certificate → CA certificate**, select the file, and confirm. Keep the private leaf key and desktop authorization files on the workstation. Use normal Chrome navigation and certificate validation. [Emulator file transfer](https://developer.android.com/studio/run/emulator-install-add-files?hl=en), [Android certificate settings](https://support.google.com/pixelphone/answer/2844832)
 4. Open the printed HTTPS origin in Android Chrome. Check that the site security panel reports a secure connection. Record the Android, Chrome, GUI, and OMP versions. Use the desktop's pairing invitation and compare the code displayed in Chrome. Approve only `view`, `create_sessions`, and `session_actions`. Confirm that the workbench opens, a reload retains the lease, a withheld scope is refused, and the invitation cannot be reused. Keep codes, invitation fragments, cookies, and credentials out of the record.
 5. Create a fixture session in Chrome. Send `Show the fixture form using the ask tool, then answer.` Wait for the form, close the native desktop window normally, and confirm that its process exits. In Chrome, complete the form and observe the fixture's final response. With a second form pending, race a Chrome answer with an authorized local answer. Record one HTTP 200, one HTTP 409, and one completed turn.
 6. With another form pending, take the AVD offline using its network controls. Verify an actual Chrome API request fails while the host retains the form. Restore connectivity and verify that the same lease and session recover. Complete the form and verify one settled turn. Record whether recovery required a reload.

@@ -2,7 +2,7 @@ use base64::Engine as _;
 use serde_json::Value;
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -107,7 +107,7 @@ impl Engine {
             .args(["--mode", "rpc-ui"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit());
+            .stderr(Stdio::piped());
         if let Some(resume) = resume {
             command.arg(format!("--session={resume}"));
         }
@@ -149,7 +149,12 @@ impl Engine {
         let (commands, queued) = mpsc::sync_channel::<Vec<u8>>(QUEUE_CAPACITY);
         let mut stdin = process.child.stdin.take().expect("piped OMP stdin");
         let stdout = process.child.stdout.take().expect("piped OMP stdout");
+        let stderr = process.child.stderr.take().expect("piped OMP stderr");
         let running = Arc::new(AtomicBool::new(true));
+
+        thread::Builder::new()
+            .name("omp-stderr".into())
+            .spawn(move || drain_diagnostics(stderr, io::stderr()))?;
 
         let process_running = running.clone();
         thread::Builder::new()
@@ -193,7 +198,6 @@ impl Engine {
                             _ => break,
                         };
                         if let Err(err) = stdin.write_all(&frame) {
-                            writer_running.store(false, Ordering::Release);
                             let _ = writer_stop.send(());
                             return Err(err);
                         }
@@ -497,6 +501,30 @@ impl ChunkDecoder {
 
 fn protocol_error(callback: &impl Fn(EngineEvent), message: impl Into<String>) {
     callback(EngineEvent::ProtocolError(message.into()));
+}
+
+fn drain_diagnostics(mut input: impl Read, mut diagnostic: impl Write) {
+    let copied = io::copy(&mut input, &mut io::sink());
+    if copied.is_ok_and(|count| count != 0) {
+        let _ = writeln!(
+            diagnostic,
+            "OMP wrote to stderr. Details are private to its execution environment."
+        );
+    }
+}
+
+#[test]
+fn child_stderr_is_drained_without_reporting_its_contents() {
+    let payload = b"Bearer fixture-secret\n".repeat(8192);
+    let mut diagnostic = Vec::new();
+    drain_diagnostics(payload.as_slice(), &mut diagnostic);
+    assert_eq!(
+        diagnostic,
+        b"OMP wrote to stderr. Details are private to its execution environment.\n"
+    );
+    diagnostic.clear();
+    drain_diagnostics(io::empty(), &mut diagnostic);
+    assert!(diagnostic.is_empty());
 }
 
 #[cfg(test)]

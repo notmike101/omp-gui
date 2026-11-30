@@ -46,6 +46,7 @@ fn main() -> io::Result<()> {
     assert!(env::current_dir()?.ends_with("the cwd"));
 
     eprintln!(r#"{{"type":"diagnostic","text":"synthetic stderr"}}"#);
+    eprintln!("{}", "fixture stderr data\n".repeat(6000));
     writeln!(stdout, r#"{{"type":"ready","protocolVersion":1}}"#)?;
     for line in input.lines() {
         let line = line?;

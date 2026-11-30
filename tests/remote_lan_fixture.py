@@ -26,6 +26,7 @@ parser.add_argument("omp", type=Path, help="pinned OMP executable")
 parser.add_argument("lan_ipv4", type=ipaddress.IPv4Address, help="assigned physical LAN address")
 parser.add_argument("scratch", type=Path, help="new directory for this test")
 parser.add_argument("--verify-tls", action="store_true", help="verify LAN HTTPS from Windows and exit")
+parser.add_argument("--tls-from", type=Path, help="reuse certificates from an earlier disposable LAN fixture")
 args = parser.parse_args()
 private_lans = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
 if not any(args.lan_ipv4 in ipaddress.IPv4Network(block) for block in private_lans):
@@ -63,12 +64,19 @@ def certificate(label, ca=None, ca_key=None):
         builder = builder.add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
     return builder.sign(ca_key or key, hashes.SHA256()), key
 
-ca, ca_key = certificate('OMP disposable LAN acceptance CA')
-leaf, leaf_key = certificate(ip, ca, ca_key)
-(root/'OMP-LAN-acceptance-CA.crt').write_bytes(ca.public_bytes(serialization.Encoding.DER))
-(root/'ca.pem').write_bytes(ca.public_bytes(serialization.Encoding.PEM))
-(root/'leaf.pem').write_bytes(leaf.public_bytes(serialization.Encoding.PEM))
-(root/'leaf.key').write_bytes(leaf_key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+certificates = args.tls_from.resolve(strict=True) if args.tls_from else root
+if args.tls_from:
+    leaf = x509.load_pem_x509_certificate((certificates / 'leaf.pem').read_bytes())
+    addresses = leaf.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+    if args.lan_ipv4 not in addresses.get_values_for_type(x509.IPAddress):
+        parser.error("the earlier fixture certificate does not cover the selected LAN address")
+else:
+    ca, ca_key = certificate('OMP disposable LAN acceptance CA')
+    leaf, leaf_key = certificate(ip, ca, ca_key)
+    (certificates/'OMP-LAN-acceptance-CA.crt').write_bytes(ca.public_bytes(serialization.Encoding.DER))
+    (certificates/'ca.pem').write_bytes(ca.public_bytes(serialization.Encoding.PEM))
+    (certificates/'leaf.pem').write_bytes(leaf.public_bytes(serialization.Encoding.PEM))
+    (certificates/'leaf.key').write_bytes(leaf_key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
 class Proxy(http.server.BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
     def log_message(self, *args): pass
@@ -109,7 +117,7 @@ with http.server.ThreadingHTTPServer((ip, 0),Proxy) as proxy, http.server.Thread
         free.bind(('127.0.0.1',0))
         remote_port = free.getsockname()[1]
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.load_cert_chain(root/'leaf.pem',root/'leaf.key')
+    context.load_cert_chain(certificates/'leaf.pem', certificates/'leaf.key')
     proxy.socket = context.wrap_socket(proxy.socket,server_side=True)
     (agent/'models.yml').write_text(f"""providers:
   fixture:
@@ -135,9 +143,9 @@ with http.server.ThreadingHTTPServer((ip, 0),Proxy) as proxy, http.server.Thread
         desktop = subprocess.Popen([desktop_exe], cwd=workspace, env=env)
         (root/'ready.json').write_text(json.dumps({'origin':origin,'pid':desktop.pid,'host':host.process.pid,'remote_port':remote_port}))
         print(f'LAN proxy ready at {origin}', flush=True)
-        print("Android user CA:", root / "OMP-LAN-acceptance-CA.crt", flush=True)
+        print("Android user CA:", certificates / "OMP-LAN-acceptance-CA.crt", flush=True)
         if args.verify_tls:
-            tls = ssl.create_default_context(cafile=str(root / 'ca.pem'))
+            tls = ssl.create_default_context(cafile=str(certificates / 'ca.pem'))
             client = build_opener(ProxyHandler({}), HTTPSHandler(context=tls))
             with client.open(origin + '/', timeout=8) as response:
                 assert response.status == 200 and response.headers['Cache-Control'] == 'no-store'

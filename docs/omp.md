@@ -6,7 +6,7 @@ OMP needs to select a model before startup completes. With an empty profile it e
 
 ## Framing and process lifetime
 
-OMP starts at RPC protocol version 1. Each stdin command and stdout frame is one UTF-8 JSON object terminated by LF. The adapter accepts CRLF and bounds each line to 1 MiB including LF. After a compatible `ready` advertisement the host asks for protocol 2. The adapter recognizes chunked outbound frames only after OMP acknowledges version 2 and reassembles up to the negotiated limit capped at 8 MiB. It checks chunk ordering, decoded size and UTF-8 and reports malformed or truncated frames separately from OMP command errors. OMP stderr goes to the host process's stderr.
+OMP starts at RPC protocol version 1. Each stdin command and stdout frame is one UTF-8 JSON object terminated by LF. The adapter accepts CRLF and bounds each line to 1 MiB including LF. After a compatible `ready` advertisement the host asks for protocol 2. The adapter recognizes chunked outbound frames only after OMP acknowledges version 2 and reassembles up to the negotiated limit capped at 8 MiB. It checks chunk ordering, decoded size and UTF-8 and reports malformed or truncated frames separately from OMP command errors. A separate reader drains OMP stderr. The host logs one generic notice when there is output, keeping potentially sensitive process text out of diagnostics and client events.
 
 `Engine::send` serializes one frame and uses `try_send` on an eight-frame FIFO. One additional frame can be in flight on stdin. A full queue returns `WouldBlock`. Success acknowledges enqueueing. A dedicated writer handles pipe backpressure. A write failure requests process termination and surfaces through `ProtocolError` before `Exited`.
 
