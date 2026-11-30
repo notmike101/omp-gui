@@ -686,6 +686,7 @@ impl Desktop {
                 }
                 if let Some(record) = self.sessions.iter_mut().find(|item| item.id == session) {
                     record.status = page.status;
+                    record.interruption_reason = page.interruption_reason;
                 }
                 for event in &history_events {
                     self.history_event(&session, event);

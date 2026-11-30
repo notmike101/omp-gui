@@ -621,6 +621,7 @@ impl Desktop {
                     ui,
                     &session.id,
                     &session.status,
+                    session.status_label(),
                     session.model.as_ref(),
                     attached,
                 );
@@ -634,6 +635,7 @@ impl Desktop {
         ui: &mut Ui,
         session: &str,
         status: &str,
+        status_label: &str,
         model: Option<&Value>,
         attached: bool,
     ) {
@@ -859,7 +861,7 @@ impl Desktop {
                 if attached {
                     abort = ui.add_enabled(busy(status), Button::new("Stop")).clicked();
                 }
-                ui.label(RichText::new(status).small().color(if busy(status) {
+                ui.label(RichText::new(status_label).small().color(if busy(status) {
                     GREEN
                 } else {
                     MUTED

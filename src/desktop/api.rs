@@ -136,6 +136,7 @@ pub(super) struct Session {
     pub root_id: String,
     pub name: String,
     pub status: String,
+    pub interruption_reason: Option<InterruptionReason>,
     pub model: Option<Value>,
     pub cwd: String,
     #[serde(default = "windows_environment")]
@@ -149,7 +150,31 @@ fn windows_environment() -> String {
     "windows".into()
 }
 
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum InterruptionReason {
+    HostShutdown,
+    HostExit,
+    OsRestart,
+    EngineExit,
+    #[serde(other)]
+    Unknown,
+}
+
 impl Session {
+    pub fn status_label(&self) -> &str {
+        if self.status != "interrupted" {
+            return &self.status;
+        }
+        match self.interruption_reason {
+            Some(InterruptionReason::HostShutdown) => "Interrupted by host shutdown",
+            Some(InterruptionReason::HostExit) => "Interrupted by unexpected host exit",
+            Some(InterruptionReason::OsRestart) => "Interrupted by Windows restart",
+            Some(InterruptionReason::EngineExit) => "Interrupted by OMP exit",
+            _ => &self.status,
+        }
+    }
+
     pub fn uses_directory(&self, environment: &str, path: &str) -> bool {
         !self.archived
             && self.environment == environment
@@ -178,6 +203,7 @@ pub(super) struct EventPage {
     pub cursor: u64,
     pub gap: bool,
     pub status: String,
+    pub interruption_reason: Option<InterruptionReason>,
     pub epoch: String,
     pub pending: Vec<Value>,
     pub attached: bool,

@@ -660,6 +660,7 @@ async function poll(active) {
     if (fork?.epoch && page.epoch !== fork.epoch) state.forks.delete(active.id);
     active.epoch = page.epoch || null;
     active.status = page.status;
+    active.interruption_reason = page.interruption_reason;
     active.attached = page.attached;
     if (!page.attached && wasAttached) {
       active.contextUsage = null;
@@ -935,7 +936,14 @@ const blockText = (row) => [...row.blocks].sort(([a], [b]) => a - b).map(([, val
 function renderSession(changed = true) {
   const active = state.active;
   $("session-title").textContent = active?.name || "Choose a session";
-  $("session-status").textContent = active?.archived ? "Archived" : active?.status || "";
+  const interruption = {
+    host_shutdown: "Interrupted by host shutdown",
+    host_exit: "Interrupted by unexpected host exit",
+    os_restart: "Interrupted by Windows restart",
+    engine_exit: "Interrupted by OMP exit",
+  };
+  $("session-status").textContent = active?.archived ? "Archived" :
+    active?.status === "interrupted" ? interruption[active.interruption_reason] || "Interrupted" : active?.status || "";
   const model = active?.model?.name || active?.model?.id || (typeof active?.model === "string" ? active.model : "");
   $("session-meta").textContent = [model, active?.environment, active?.cwd].filter(Boolean).join(" · ");
   $("session-sharing").hidden = !active?.cwd || !state.sessions.some((session) => session.id !== active.id &&

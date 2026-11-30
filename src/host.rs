@@ -309,6 +309,53 @@ fn uncached(mut response: Response) -> Response {
     response
 }
 
+#[cfg(windows)]
+fn boot_marker() -> Option<u64> {
+    use std::{
+        process::{Command, Stdio},
+        thread,
+        time::{Duration, Instant},
+    };
+
+    let system = PathBuf::from(env::var_os("SystemRoot")?);
+    if !system.is_absolute() {
+        return None;
+    }
+    let mut command = Command::new(system.join("System32/WindowsPowerShell/v1.0/powershell.exe"));
+    let mut child = workspace::hidden(&mut command)
+        .args(["-NoProfile", "-NonInteractive", "-Command",
+            "[Console]::Write((Get-CimInstance -ClassName Win32_OperatingSystem -Property LastBootUpTime -ErrorAction Stop).LastBootUpTime.ToUniversalTime().Ticks)"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn().ok()?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(25)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let mut value = String::new();
+    child
+        .stdout
+        .take()?
+        .take(64)
+        .read_to_string(&mut value)
+        .ok()?;
+    value.trim().parse::<u64>().ok().filter(|value| *value > 0)
+}
+
+#[cfg(not(windows))]
+fn boot_marker() -> Option<u64> {
+    None
+}
+
 pub async fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let root = env::var_os("OMP_GUI_DATA_DIR")
         .or_else(|| {
@@ -324,7 +371,7 @@ pub async fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .write(true)
         .open(root.join("host.lock"))?;
     lock.try_lock_exclusive()?;
-    let db = store::open(&root.join("workbench.db"))?;
+    let db = store::open_with_boot(&root.join("workbench.db"), boot_marker())?;
     let engine = EngineInfo::discover(&root, &db).map_err(|error| io::Error::other(error.1))?;
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
     let authority = listener.local_addr()?.to_string();

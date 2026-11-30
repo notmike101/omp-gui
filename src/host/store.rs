@@ -5,13 +5,18 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
+#[cfg(test)]
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {
-    let conn = Connection::open(path)?;
+    open_with_boot(path, None)
+}
+
+pub fn open_with_boot(path: &Path, boot: Option<u64>) -> rusqlite::Result<Connection> {
+    let mut conn = Connection::open(path)?;
     conn.execute_batch(
         "PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 3000;",
     )?;
     let version: u32 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    if version > 3 {
+    if version > 4 {
         return Err(rusqlite::Error::InvalidQuery);
     }
     if version == 0 {
@@ -89,10 +94,52 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
              PRAGMA foreign_keys = ON;",
         )?;
     }
-    conn.execute(
-        "UPDATE session SET status = 'interrupted' WHERE status IN ('starting','working','waiting','stopping')",
-        [],
+    if version < 4 {
+        if version == 3 {
+            let backup = path.with_extension("pre-v4.db");
+            if !backup.is_file() {
+                conn.backup(rusqlite::MAIN_DB, backup, None)?;
+            }
+        }
+        conn.execute_batch(
+            "BEGIN IMMEDIATE;
+             ALTER TABLE session ADD COLUMN interruption_reason TEXT;
+             PRAGMA user_version = 4;
+             COMMIT;",
+        )?;
+    }
+    let tx = conn.transaction()?;
+    let previous: Option<String> = tx
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'host_boot'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let previous = previous.and_then(|value| value.parse::<u64>().ok());
+    let reason = previous.zip(boot).map(|(old, current)| {
+        if old == current {
+            "host_exit"
+        } else {
+            "os_restart"
+        }
+    });
+    tx.execute(
+        "UPDATE session SET status = 'interrupted',
+         interruption_reason = COALESCE(interruption_reason, ?1), updated = CURRENT_TIMESTAMP
+         WHERE status IN ('starting','working','waiting','stopping')",
+        [reason],
     )?;
+    if let Some(boot) = boot {
+        tx.execute(
+            "INSERT INTO settings VALUES ('host_boot',?1)
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [boot.to_string()],
+        )?;
+    } else {
+        tx.execute("DELETE FROM settings WHERE key = 'host_boot'", [])?;
+    }
+    tx.commit()?;
     Ok(conn)
 }
 
@@ -210,6 +257,7 @@ pub struct Session {
     pub updated: String,
     pub omp_file: Option<String>,
     pub omp_environment: String,
+    pub interruption_reason: Option<String>,
     #[serde(skip)]
     pub context_ids: Vec<String>,
 }
@@ -217,7 +265,7 @@ pub struct Session {
 const SESSION_QUERY: &str =
     "SELECT s.id, s.workspace_id, s.root_id, s.name, s.status, s.model, r.path, s.created,
             s.updated, s.omp_file, s.context_ids, r.environment, s.archived, s.pinned,
-            s.omp_environment FROM session s JOIN root r ON r.id = s.root_id";
+            s.omp_environment, s.interruption_reason FROM session s JOIN root r ON r.id = s.root_id";
 
 fn read_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
     let contexts: String = row.get(10)?;
@@ -239,6 +287,7 @@ fn read_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
         updated: row.get(8)?,
         omp_file: row.get(9)?,
         omp_environment: row.get(14)?,
+        interruption_reason: row.get(15)?,
         context_ids,
     })
 }
@@ -261,8 +310,31 @@ pub fn session(db: &Connection, id: &str) -> rusqlite::Result<Session> {
 
 pub fn status(db: &Connection, id: &str, status: &str) -> rusqlite::Result<()> {
     db.execute(
-        "UPDATE session SET status = ?2, updated = CURRENT_TIMESTAMP WHERE id = ?1 AND status != ?2",
+        "UPDATE session SET status = ?2, updated = CURRENT_TIMESTAMP,
+         interruption_reason = CASE WHEN ?2 IN ('starting','interrupted') THEN interruption_reason END
+         WHERE id = ?1 AND status != ?2",
         params![id, status],
+    )?;
+    Ok(())
+}
+
+pub(super) fn record_engine_exit(db: &Connection, id: &str, status: &str) -> rusqlite::Result<()> {
+    db.execute(
+        "UPDATE session SET status = ?2, interruption_reason = 'engine_exit',
+         updated = CURRENT_TIMESTAMP WHERE id = ?1",
+        params![id, status],
+    )?;
+    Ok(())
+}
+
+pub(super) fn record_shutdown(db: &Connection) -> rusqlite::Result<()> {
+    db.execute(
+        "UPDATE session SET
+         interruption_reason = CASE WHEN status != 'idle' THEN 'host_shutdown' END,
+         status = CASE WHEN status = 'idle' THEN 'detached' ELSE 'interrupted' END,
+         updated = CURRENT_TIMESTAMP
+         WHERE status IN ('starting','working','waiting','stopping','idle')",
+        [],
     )?;
     Ok(())
 }
@@ -289,6 +361,7 @@ mod tests {
              INSERT INTO session VALUES('s','w','a','Test','working','/sessions/session.jsonl',NULL,'[]',
                 CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,0,1);
              INSERT INTO mutation VALUES('m','s',X'11');
+             CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
              PRAGMA user_version = 2;",
         ).unwrap();
         drop(db);
@@ -356,5 +429,51 @@ mod tests {
                 .unwrap(),
             1
         );
+    }
+
+    #[test]
+    fn recovery_distinguishes_boot_change_and_confirmed_shutdown() {
+        let path = tempfile::tempdir().unwrap();
+        let file = path.path().join("data.db");
+        let mut db = open_with_boot(&file, Some(11)).unwrap();
+        let ws = add_workspace(
+            &mut db,
+            "P".into(),
+            "W".into(),
+            vec![(path.path().into(), "windows".into())],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO session (id, workspace_id, root_id, name, status, context_ids)
+             VALUES ('s', ?1, ?2, 'test', 'working', '[]')",
+            params![ws.id, ws.roots[0].id],
+        )
+        .unwrap();
+        drop(db);
+        let db = open_with_boot(&file, Some(11)).unwrap();
+        assert_eq!(
+            session(&db, "s").unwrap().interruption_reason.as_deref(),
+            Some("host_exit")
+        );
+        status(&db, "s", "working").unwrap();
+        drop(db);
+        let db = open_with_boot(&file, Some(12)).unwrap();
+        assert_eq!(
+            session(&db, "s").unwrap().interruption_reason.as_deref(),
+            Some("os_restart")
+        );
+        status(&db, "s", "starting").unwrap();
+        status(&db, "s", "interrupted").unwrap();
+        assert_eq!(
+            session(&db, "s").unwrap().interruption_reason.as_deref(),
+            Some("os_restart")
+        );
+        status(&db, "s", "working").unwrap();
+        record_shutdown(&db).unwrap();
+        drop(db);
+        let db = open_with_boot(&file, Some(13)).unwrap();
+        let record = session(&db, "s").unwrap();
+        assert_eq!(record.status, "interrupted");
+        assert_eq!(record.interruption_reason.as_deref(), Some("host_shutdown"));
     }
 }

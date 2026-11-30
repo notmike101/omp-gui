@@ -389,6 +389,7 @@ export default function (pi) {
             host = Host(executable, env, root)
             restored = primary_session()
             assert restored["status"] == "interrupted"
+            assert restored["interruption_reason"] == "host_exit", restored
             assert host.request(draft) == saved
             assert host.request(base + "/events?epoch=" + old_epoch)["gap"]
             assert send("prompt", prompt, second_id)["duplicate"]
@@ -396,6 +397,16 @@ export default function (pi) {
             assert send("get_state")["accepted"]
             history = wait_for(lambda: find_event(lambda event: event.get("id") == "host:history"), "resumed OMP history")
             assert history["success"] and "Synthetic answer received." in json.dumps(history)
+            shutdown_id = str(uuid.uuid4())
+            assert send("prompt", prompt, shutdown_id)["accepted"]
+            wait_for(lambda: host.request(base + "/events")["pending"], "form before confirmed shutdown")
+            host.close()
+            host = Host(executable, env, root)
+            recovered = host.request(base + "/events")
+            assert recovered["status"] == "interrupted"
+            assert recovered["interruption_reason"] == "host_shutdown"
+            assert not recovered["pending"] and not recovered["attached"]
+            assert send("prompt", prompt, shutdown_id)["duplicate"]
             if args.terminal:
                 terminal = host.request("/v1/terminals", {"id": str(uuid.uuid4()),
                     "workspace_id": workspace["id"], "root_id": left["id"], "shell": "omp", "rows": 30, "cols": 110})

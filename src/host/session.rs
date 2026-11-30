@@ -166,7 +166,7 @@ fn receive(host: &mut Host, id: &str, generation: Uuid, event: EngineEvent) {
                 "interrupted"
             };
             host.live.remove(id);
-            let _ = store::status(&host.db, id, status);
+            let _ = store::record_engine_exit(&host.db, id, status);
             let message = if status == "startup-error" {
                 "OMP exited before ready. Configure an available model or inspect the selected environment in the separate OMP terminal."
             } else {
@@ -430,7 +430,8 @@ pub(super) async fn events(
         .unwrap_or_default();
     Ok(Json(json!({
         "events":events, "cursor":cursor, "gap":gap || reset, "status":session.status, "epoch":app.epoch,
-        "pending":pending, "attached":host.live.contains_key(&id)
+        "pending":pending, "attached":host.live.contains_key(&id),
+        "interruption_reason":session.interruption_reason
     })))
 }
 

@@ -13,7 +13,7 @@ Reference implementation is the Rust host. Desktop reads `%LOCALAPPDATA%\OMP GUI
 | GET / POST `/v1/sessions` | List, or create using `workspace_id`, `root_id`, `name`, optional absolute OMP `resume` path, `model` selector and `context_root_ids` |
 | GET `/v1/workspaces/{id}/roots/{id}/sessions?q=` | Discover matching CLI histories under the active profile's standard sessions directory. Returns `sessions:[{id,path,name,updated,imported_id}]` and `truncated`. Import using `resume:path` on session creation |
 | PATCH `/v1/sessions/{id}` | Optional GUI-owned `name`, `pinned` and `archived`. Detach the engine before archiving |
-| GET `/v1/sessions/{id}/events?after=0` | Ordered envelopes `{seq,event}`, `cursor`, `epoch`, `gap`, `status`, current `pending` dialogs and `attached` |
+| GET `/v1/sessions/{id}/events?after=0` | Ordered envelopes `{seq,event}`, `cursor`, `epoch`, `gap`, `status`, `interruption_reason`, current `pending` dialogs and `attached` |
 | POST `/v1/sessions/{id}/actions` | `{id,action,data}`. Use a fresh UUID per logical action. `accepted` means the host queued the command |
 | POST `/v1/sessions/{id}/detach` | Detach a settled engine so its canonical history can be opened in another process |
 | POST `/v1/sessions/{id}/export` | Export a saved, settled session through OMP. Returns `{filename,html}` as download data |
@@ -50,6 +50,8 @@ HTTP errors from host handlers carry `{error}`. Client input rejection by the HT
 ## Sequencing and retries
 
 Event ordering is per GUI session and host epoch. Send the last applied cursor and epoch on reconnect. On a gap, rebuild the derived transcript from a paged history snapshot and use the authoritative pending-dialog list on each event page. Unknown OMP event types can pass through. History remains in OMP's session store.
+
+Session records and event pages include nullable `interruption_reason`. A known reason is `host_shutdown`, `host_exit`, `os_restart`, or `engine_exit`. Older hosts can omit the field. Windows reboot classification compares the operating system's reported boot time across host starts. When the boot time cannot be obtained, an interrupted session can have no reason. A recovery reason never schedules or retries a turn.
 
 Correlate ordinary OMP responses using the UUID on the wire. For extension dialogs the on-wire ID belongs to OMP, and the outer UUID still identifies the host request. The host journals mutation claims before enqueueing to OMP. A repeated claim in the same session is acknowledged without producing a second side effect. After a crash a claim can have uncertain delivery. Inspect the canonical history before issuing a new logical request. One desktop or browser request can claim a pending dialog. Further answers receive a conflict.
 

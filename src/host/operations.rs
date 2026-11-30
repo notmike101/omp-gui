@@ -22,12 +22,8 @@ pub(super) async fn shutdown_host(
             json!({"stopping":false,"affected":affected,"terminals":affected_terminals}),
         ));
     }
+    store::record_shutdown(&host.db)?;
     host.stopping = true;
-    host.db.execute(
-        "UPDATE session SET status = CASE WHEN status IN ('starting','working','waiting','stopping')
-         THEN 'interrupted' ELSE 'detached' END WHERE status IN ('starting','working','waiting','stopping','idle')",
-        [],
-    )?;
     let live = std::mem::take(&mut host.live);
     drop(host);
     drop(live);
