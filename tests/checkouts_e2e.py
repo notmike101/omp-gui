@@ -119,7 +119,8 @@ def folder_smoke(request, route, normal):
     query = "?" + urlencode({"path": "nested folder/marker.txt"})
     assert request(route + "/files" + query)["text"] == "plain folder fixture\n"
     request(route + "/files?path=missing", status=404)
-    request(route + "/review", status=422)
+    review = request(route + "/review", status=422)
+    assert review["error"] == "Git review needs an accessible checkout. Use Files to browse this folder.", review
     normal.rename(normal.with_name("moved folder"))
     request(route + "/files", status=422)
     print("PASS ordinary folder browsing, missing subfolder and missing registered folder", flush=True)

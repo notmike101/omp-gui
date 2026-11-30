@@ -597,7 +597,15 @@ fn git(root: &Root, args: &[&str], limit: u64) -> io::Result<String> {
 }
 
 fn checkout(root: &Root, base: &Path) -> io::Result<()> {
-    let top = git(root, &["rev-parse", "--show-toplevel"], 32768)?;
+    let top = git(root, &["rev-parse", "--show-toplevel"], 32768).map_err(|error| {
+        if error.kind() == io::ErrorKind::Other {
+            io::Error::other(
+                "Git review needs an accessible checkout. Use Files to browse this folder.",
+            )
+        } else {
+            error
+        }
+    })?;
     let top = top.trim_end_matches(['\r', '\n']);
     let same = if root.environment == "windows" {
         canonical_dir(Path::new(top))? == base
