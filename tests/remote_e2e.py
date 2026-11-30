@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 import threading
 import uuid
+from urllib.parse import urlencode
 
 from host_e2e import Host, SyntheticModel, wait_for
 
@@ -65,7 +66,36 @@ def close_desktop(process, env, root):
     assert process.wait(timeout=15) == 0
 
 
-def exercise(host, desktop, env, root, port, *, origin=ORIGIN, tls_connection=None):
+def provider_lifecycle(phone, env, workspace, model_port):
+    scope = {"workspace_id": workspace["id"], "root_id": workspace["roots"][0]["id"]}
+    catalog = "/v1/providers?" + urlencode(scope)
+    route = "/v1/providers/custom"
+    status, _, baseline = phone(catalog)
+    assert status == 200
+    selector = "omp-gui-custom/fixture-model"
+    assert all(row["selector"] != selector for row in baseline["models"])
+    spec = {**scope, "confirmed": True, "base_url": f"http://127.0.0.1:{model_port}/v1",
+            "model_id": "fixture-model", "context_window": 32768, "max_tokens": 1024}
+    keys = ["synthetic-lan-credential-initial", "synthetic-lan-credential-rotated"]
+    config = Path(env["PI_CODING_AGENT_DIR"]) / "models.yml"
+    for key in keys:
+        status, _, result = phone(route, "POST", {**spec, "api_key": key})
+        assert status == 200, status
+        assert any(row["selector"] == selector for row in result["models"])
+        assert all(secret not in json.dumps(result) for secret in keys)
+        assert key in config.read_text(encoding="utf-8")
+    assert keys[0] not in config.read_text(encoding="utf-8")
+    status, _, check = phone("/v1/providers/check", "POST", {**scope, "confirmed": True, "model": selector})
+    assert status == 200 and check == {"ok": True, "model": selector}, (status, check)
+    assert phone(route, "DELETE", {**scope, "confirmed": False})[0] == 400
+    status, _, removed = phone(route, "DELETE", {**scope, "confirmed": True})
+    assert status == 200 and removed == baseline
+    assert phone(catalog)[2] == baseline
+    assert all(secret not in config.read_text(encoding="utf-8") for secret in keys)
+    print("PASS: paired Admin created, rotated, checked and removed a real OMP provider without returning credentials", flush=True)
+
+
+def exercise(host, desktop, env, root, port, model_port, *, origin=ORIGIN, tls_connection=None):
     local_port = int(host.endpoint["url"].rsplit(":", 1)[1])
     local_headers = {"Authorization": "Bearer " + host.endpoint["token"]}
 
@@ -130,6 +160,7 @@ def exercise(host, desktop, env, root, port, *, origin=ORIGIN, tls_connection=No
     workspace = host.request("/v1/workspaces", {
         "project": "Synthetic", "name": "Remote acceptance", "paths": [str(root)],
     })
+    provider_lifecycle(phone, env, workspace, model_port)
     terminal_options = {"workspace_id": workspace["id"], "root_id": workspace["roots"][0]["id"],
                         "rows": 24, "cols": 100}
 
@@ -221,6 +252,7 @@ def exercise(host, desktop, env, root, port, *, origin=ORIGIN, tls_connection=No
             status, _, _ = phone(endpoint, method, body)
             assert status == 403, (scope, method, endpoint, status)
         if scope == "admin":
+            assert phone("/v1/providers/custom", "POST", {})[0] == 403
             assert login_terminal.rsplit("/", 1)[1] not in {row["id"] for row in read_phone("/v1/terminals")}
             for method, suffix, body in [("GET", "", None), ("DELETE", "", None),
                                           ("POST", "/input", {"text": "0\r"}),
@@ -346,7 +378,7 @@ def main():
             host = Host(host_exe, env, workspace)
             desktop = subprocess.Popen([desktop_exe], env=env, cwd=workspace)
             try:
-                exercise(host, desktop, env, workspace, port)
+                exercise(host, desktop, env, workspace, port, model.server_port)
             finally:
                 if desktop.poll() is None:
                     desktop.kill()

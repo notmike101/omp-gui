@@ -190,7 +190,8 @@ with http.server.ThreadingHTTPServer((ip, 0),Proxy) as proxy, http.server.Thread
                 def connect_tls():
                     return http.client.HTTPSConnection(ip, proxy.server_port, timeout=10, context=tls)
 
-                exercise(host, desktop, env, workspace, remote_port, origin=origin, tls_connection=connect_tls)
+                exercise(host, desktop, env, workspace, remote_port, model.server_port,
+                         origin=origin, tls_connection=connect_tls)
                 print("PASS: pairing, detach, reconnect, one winning answer and revocation over verified LAN HTTPS", flush=True)
         else:
             threading.Event().wait()
