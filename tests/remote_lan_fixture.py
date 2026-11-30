@@ -26,6 +26,7 @@ parser.add_argument("omp", type=Path, help="pinned OMP executable")
 parser.add_argument("lan_ipv4", type=ipaddress.IPv4Address, help="assigned physical LAN address")
 parser.add_argument("scratch", type=Path, help="new directory for this test")
 parser.add_argument("--verify-tls", action="store_true", help="verify LAN HTTPS from Windows and exit")
+parser.add_argument("--exercise", action="store_true", help="run the remote acceptance over verified LAN HTTPS")
 parser.add_argument("--tls-from", type=Path, help="reuse certificates from an earlier disposable LAN fixture")
 args = parser.parse_args()
 private_lans = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
@@ -37,6 +38,7 @@ host_exe = (args.bin_dir / "omp-host.exe").resolve(strict=True)
 desktop_exe = (args.bin_dir / "omp-gui.exe").resolve(strict=True)
 
 from host_e2e import Host, SyntheticModel
+from remote_e2e import exercise
 
 root = args.scratch.resolve()
 root.mkdir()
@@ -80,6 +82,12 @@ else:
 class Proxy(http.server.BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
     def log_message(self, *args): pass
+    def handle(self):
+        try:
+            super().handle()
+        except (BrokenPipeError, ConnectionResetError):
+            # The reconnect scenario deliberately closes a client before it reads the reply.
+            pass
     def do_GET(self): self.forward()
     def do_POST(self): self.forward()
     def do_PATCH(self): self.forward()
@@ -144,7 +152,7 @@ with http.server.ThreadingHTTPServer((ip, 0),Proxy) as proxy, http.server.Thread
         (root/'ready.json').write_text(json.dumps({'origin':origin,'pid':desktop.pid,'host':host.process.pid,'remote_port':remote_port}))
         print(f'LAN proxy ready at {origin}', flush=True)
         print("Android user CA:", certificates / "OMP-LAN-acceptance-CA.crt", flush=True)
-        if args.verify_tls:
+        if args.verify_tls or args.exercise:
             tls = ssl.create_default_context(cafile=str(certificates / 'ca.pem'))
             client = build_opener(ProxyHandler({}), HTTPSHandler(context=tls))
             with client.open(origin + '/', timeout=8) as response:
@@ -156,6 +164,12 @@ with http.server.ThreadingHTTPServer((ip, 0),Proxy) as proxy, http.server.Thread
             except HTTPError as error:
                 assert error.code == 401
             print('PASS: LAN TLS chain, IP subject alternative name, assets and unpaired denial', flush=True)
+            if args.exercise:
+                def connect_tls():
+                    return http.client.HTTPSConnection(ip, proxy.server_port, timeout=10, context=tls)
+
+                exercise(host, desktop, env, workspace, remote_port, origin=origin, tls_connection=connect_tls)
+                print("PASS: pairing, detach, reconnect, one winning answer and revocation over verified LAN HTTPS", flush=True)
         else:
             threading.Event().wait()
     except KeyboardInterrupt:

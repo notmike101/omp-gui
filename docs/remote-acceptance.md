@@ -45,7 +45,7 @@ The manual handoff run started the visible AVD and a fresh fixture. The emulator
 
 No usable alternate certificate and LAN origin were found. The Windows personal and web-hosting certificate stores and HTTP TLS bindings provided no candidate for the LAN address or a hostname mapped to it. The earlier emulator certificates cover only the emulator's host-loopback alias or localhost. The current fixture certificate covers the physical LAN IP and chains to its disposable private CA. Android trust in that issuer has not been established. No candidate service or trust store was modified.
 
-The strict Windows HTTPS check remains a pass. Trusted Android Chrome navigation and the browser acceptance scenarios remain unverified.
+The Windows HTTPS client also passed the full remote API exercise through the private LAN listener with chain and IP validation enabled. It paired through one approved invitation, closed the native desktop during an OMP turn, dropped and reconnected a TLS client, raced two answers, revoked the device, and completed accepted work locally. Trusted Android Chrome navigation and its browser acceptance scenarios remain unverified.
 
 ### Reproduce on an interactive Windows desktop
 
@@ -59,7 +59,7 @@ The strict Windows HTTPS check remains a pass. Trusted Android Chrome navigation
    py -3 -B tests/remote_lan_fixture.py target/debug $omp $lan $scratch
    ```
 
-   Add `--verify-tls` to run the Windows TLS and unpaired-access checks and exit. Run it without that switch for the Android handoff.
+   Add `--verify-tls` to run the Windows TLS and unpaired-access checks and exit. Add `--exercise` to run the full remote API scenario over the same verified LAN TLS endpoint. Run without either switch for the Android handoff.
    Use `--tls-from <earlier-disposable-fixture>` to test a new binary revision at the same LAN address with the existing test CA. The new fixture has its own host data and pairing lease.
 
 3. Drag only `OMP-LAN-acceptance-CA.crt` from the printed fixture directory onto the visible AVD window. It appears in Android Downloads. On Android, open **Settings → Security & privacy → More security settings → Encryption & credentials → Install a certificate → CA certificate**, select the file, and confirm. Keep the private leaf key and desktop authorization files on the workstation. Use normal Chrome navigation and certificate validation. [Emulator file transfer](https://developer.android.com/studio/run/emulator-install-add-files?hl=en), [Android certificate settings](https://support.google.com/pixelphone/answer/2844832)

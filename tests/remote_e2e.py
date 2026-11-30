@@ -24,7 +24,12 @@ PROMPT = {"message": "Show the fixture form using the ask tool, then answer."}
 
 
 def request(port, route, *, method="GET", headers=None, body=None):
-    with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=10)) as connection:
+    return exchange(http.client.HTTPConnection("127.0.0.1", port, timeout=10),
+                    route, method=method, headers=headers, body=body)
+
+
+def exchange(connection, route, *, method="GET", headers=None, body=None):
+    with closing(connection):
         connection.request(method, route, body=json.dumps(body) if body is not None else None,
                            headers=headers or {})
         response = connection.getresponse()
@@ -60,7 +65,7 @@ def close_desktop(process, env, root):
     assert process.wait(timeout=15) == 0
 
 
-def exercise(host, desktop, env, root, port):
+def exercise(host, desktop, env, root, port, *, origin=ORIGIN, tls_connection=None):
     local_port = int(host.endpoint["url"].rsplit(":", 1)[1])
     local_headers = {"Authorization": "Bearer " + host.endpoint["token"]}
 
@@ -71,19 +76,25 @@ def exercise(host, desktop, env, root, port):
     # Model the headers sent by Serve directly to its IPv4 loopback backend.
     # shortcut: no proxy or TLS here, run the Android checklist for browser coverage.
     forwarded = {
-        "Host": ORIGIN.removeprefix("https://"), "X-Forwarded-Proto": "https",
-        "Origin": ORIGIN, "Content-Type": "application/json",
+        "Origin": origin, "Content-Type": "application/json",
     }
+    if tls_connection is None:
+        forwarded.update({"Host": origin.removeprefix("https://"), "X-Forwarded-Proto": "https"})
+
+    def remote_connection():
+        if tls_connection is not None:
+            return tls_connection()
+        return http.client.HTTPConnection("127.0.0.1", port, timeout=10)
 
     def remote(route, method="GET", body=None, lease=""):
-        return request(port, route, method=method, body=body,
-                       headers={**forwarded, "Cookie": lease})
+        return exchange(remote_connection(), route, method=method, body=body, headers={**forwarded, "Cookie": lease})
 
-    assert request(port, "/v1/hello")[0] == 403
-    assert request(port, "/", headers={**forwarded, "Connection": "Upgrade", "Upgrade": "websocket"})[0] == 403
+    if tls_connection is None:
+        assert request(port, "/v1/hello")[0] == 403
+        assert request(port, "/", headers={**forwarded, "Connection": "Upgrade", "Upgrade": "websocket"})[0] == 403
     assert remote("/v1/hello")[0] == 401
     status, _, invite = local("/v1/remote/invites", "POST")
-    assert status == 201 and invite["url"].startswith(ORIGIN + "/#pair=")
+    assert status == 201 and invite["url"].startswith(origin + "/#pair=")
     payload = {"name": "Synthetic phone", "challenge": invite["url"].split("#pair=", 1)[1]}
     status, headers, pairing = remote(PAIR, "POST", payload)
     assert status == 201 and pairing["status"] == "pending"
@@ -126,7 +137,7 @@ def exercise(host, desktop, env, root, port):
     first = action("prompt", PROMPT)
 
     # Confirm acceptance locally, then drop the client's connection without reading its reply.
-    with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=10)) as disconnected:
+    with closing(remote_connection()) as disconnected:
         disconnected.request("POST", actions, json.dumps(first), {**forwarded, "Cookie": lease})
         dialog = wait_for(lambda: next(iter(host.request(events)["pending"]), None), "real OMP form")
     assert dialog["method"] == "form"
