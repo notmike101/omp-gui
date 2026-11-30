@@ -1,7 +1,7 @@
 """Provision a disposable OMP host and a LAN TLS proxy for manual Android acceptance."""
 
 import argparse
-from contextlib import closing
+from contextlib import ExitStack, closing
 import datetime as dt
 import http.client
 import http.server
@@ -29,12 +29,16 @@ parser.add_argument("--verify-tls", action="store_true", help="verify LAN HTTPS 
 parser.add_argument("--exercise", action="store_true", help="run the remote acceptance over verified LAN HTTPS")
 parser.add_argument("--tls-from", type=Path, help="reuse certificates from an earlier disposable LAN fixture")
 parser.add_argument("--port", type=int, default=0, help="reuse a fixture port, or let Windows choose one")
+parser.add_argument("--wsl-bun", nargs=2, metavar=("DISTRO", "BUN_EXE"),
+                    help="prepare a disposable x64 glibc WSL distro for the Android Bun update test")
 args = parser.parse_args()
 if not 0 <= args.port <= 65535:
     parser.error("port must be between 0 and 65535")
 private_lans = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
 if not any(args.lan_ipv4 in ipaddress.IPv4Network(block) for block in private_lans):
     parser.error("choose the workstation's private LAN IPv4 address")
+if args.wsl_bun and (args.verify_tls or args.exercise):
+    parser.error("--wsl-bun starts an interactive Android fixture")
 ip = str(args.lan_ipv4)
 engine = args.omp.resolve(strict=True)
 host_exe = (args.bin_dir / "omp-host.exe").resolve(strict=True)
@@ -146,7 +150,7 @@ class Proxy(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-with http.server.ThreadingHTTPServer((ip, args.port),Proxy) as proxy, http.server.ThreadingHTTPServer(('127.0.0.1',0),SyntheticModel) as model:
+with ExitStack() as fixtures, http.server.ThreadingHTTPServer((ip, args.port),Proxy) as proxy, http.server.ThreadingHTTPServer(('127.0.0.1',0),SyntheticModel) as model:
     authority = f'{ip}:{proxy.server_port}'
     origin = 'https://'+authority
     with socket.socket() as free:
@@ -170,17 +174,30 @@ with http.server.ThreadingHTTPServer((ip, args.port),Proxy) as proxy, http.serve
     env = {key:value for key,value in os.environ.items() if key.upper() in baseline}
     env.update({name:str(home) for name in ('HOME','USERPROFILE','APPDATA','LOCALAPPDATA','TEMP','TMP')})
     env.update(OMP_GUI_OMP=str(engine),PI_CODING_AGENT_DIR=str(agent),OMP_GUI_DATA_DIR=str(root/'gui'),OMP_REMOTE_ORIGIN=origin,OMP_REMOTE_PORT=str(remote_port))
+    wsl_bun = None
+    if args.wsl_bun:
+        from wsl_bun_e2e import bun_fixture
+        distro, binary = args.wsl_bun
+        guest_home, guest_env, *_ = fixtures.enter_context(bun_fixture(Path(binary).resolve(strict=True), distro))
+        keys = ("BUN_INSTALL_GLOBAL_DIR", "BUN_INSTALL_BIN", "BUN_INSTALL_CACHE_DIR", "XDG_CONFIG_HOME", "NPM_CONFIG_USERCONFIG")
+        env.update({key: guest_env[key] for key in keys}, WSLENV=":".join(f"{key}/u" for key in keys))
+        wsl_bun = {"distro": distro, "home": guest_home}
     threading.Thread(target=model.serve_forever,daemon=True).start()
     host = Host(host_exe, env, workspace)
     threading.Thread(target=proxy.serve_forever, daemon=True).start()
     desktop = None
     try:
         host.request('/v1/workspaces',{'project':'Synthetic LAN','name':'Android acceptance','paths':[str(workspace)]})
+        if wsl_bun:
+            registered = host.request('/v1/workspaces', {'project': 'Synthetic LAN', 'name': 'Android WSL Bun update',
+                'roots': [{'path': wsl_bun['home'] + '/workspace', 'environment': 'wsl:' + wsl_bun['distro']}]})
+            wsl_bun.update(workspace_id=registered['id'], root_id=registered['roots'][0]['id'])
         desktop = subprocess.Popen([desktop_exe], cwd=workspace, env=env)
         (root/'ready.json').write_text(json.dumps({
             'origin': origin, 'pid': desktop.pid, 'host': host.process.pid,
             'remote_port': remote_port, 'model_port': model.server_port,
             'tls_issuer': leaf.issuer.get_attributes_for_oid(NameOID.COMMON_NAME)[0].value,
+            'wsl_bun': wsl_bun,
         }))
         print(f'LAN proxy ready at {origin}', flush=True)
         print("Android user CA:", certificates / "OMP-LAN-acceptance-CA.crt", flush=True)
@@ -203,6 +220,12 @@ with http.server.ThreadingHTTPServer((ip, args.port),Proxy) as proxy, http.serve
                 exercise(host, desktop, env, workspace, remote_port, model.server_port,
                          origin=origin, tls_connection=connect_tls)
                 print("PASS: pairing, detach, reconnect, one winning answer and revocation over verified LAN HTTPS", flush=True)
+        elif wsl_bun:
+            stopped = threading.Event()
+            for _ in range(600):
+                if (root/'stop').exists():
+                    break
+                stopped.wait(1)
         else:
             threading.Event().wait()
     except KeyboardInterrupt:

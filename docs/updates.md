@@ -76,3 +76,5 @@ The Bun fixture uses a disposable glibc x64 WSL distro with no OMP or Bun on PAT
 ```powershell
 py -3 -B tests/wsl_bun_e2e.py <omp-host.exe> <linux-bun> <disposable-distro>
 ```
+
+The Android fixture exercises the same update through the paired browser over trusted LAN HTTPS. [Android WSL update acceptance](remote-acceptance.md#android-wsl-bun-update)

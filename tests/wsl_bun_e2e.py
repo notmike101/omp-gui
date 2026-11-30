@@ -19,7 +19,8 @@ BIN = "/usr/local/bin"
 PACKAGES = ("pi-coding-agent", "pi-natives", "pi-natives-linux-x64")
 
 
-def exercise(host_exe, bun_exe, distro):
+@contextmanager
+def bun_fixture(bun_exe, distro):
     base = ["wsl.exe", "--distribution", distro]
 
     def guest(*args, data=None, timeout=30, env=None):
@@ -58,25 +59,6 @@ def exercise(host_exe, bun_exe, distro):
               *(f"@oh-my-pi/{name}@{version}" for name in PACKAGES), env=env, timeout=180)
         verify(version)
 
-    @contextmanager
-    def launch(scratch, name, variables):
-        host = Host(host_exe, {**variables, "OMP_GUI_DATA_DIR": str(scratch / name)}, scratch)
-        try:
-            yield host
-        finally:
-            try:
-                host.close()
-            finally:
-                host.kill()
-
-    def releases(host, name="WSL Bun"):
-        workspace = host.request("/v1/workspaces", {"project": "Fixture", "name": name, "roots": [
-            {"path": home + "/workspace", "environment": f"wsl:{distro}"},
-        ]})
-        scope = {"workspace_id": workspace["id"], "root_id": workspace["roots"][0]["id"]}
-        path = "/v1/engine/releases?" + urlencode(scope)
-        return scope, path, host.request(path)
-
     try:
         guest("mkdir", "--", *(home + "/" + name for name in ("global", "cache", "config", "agent", "workspace", "other")))
         put = 'umask 077; cat > "$1" && chmod 700 "$1"'
@@ -92,8 +74,40 @@ exec "$dir/bun.real" "$@"
         guest("/bin/sh", "-c", 'printf "%s\\n" "$2" > "$1"', "fixture", marker, "Keep this synthetic OMP profile")
         assert guest("bun", "--version", env=env).strip() == "1.4.4"
         install(PREVIOUS)
+        yield home, env, guest, install, verify
+    finally:
+        for name, target in (("omp", package_dir + "/"), ("bun", home + "/bun")):
+            guest("/bin/sh", "-c", 'if [ -L "$1" ]; then case "$(readlink -f -- "$1")" in "$2"*) rm -- "$1";; esac; fi',
+                  "fixture", f"{BIN}/{name}", target)
+        assert guest("readlink", "-f", "--", home).strip() == home
+        guest("rm", "-rf", "--", home)
+
+
+def exercise(host_exe, bun_exe, distro):
+    base = ["wsl.exe", "--distribution", distro]
+
+    @contextmanager
+    def launch(scratch, name, variables):
+        host = Host(host_exe, {**variables, "OMP_GUI_DATA_DIR": str(scratch / name)}, scratch)
+        try:
+            yield host
+        finally:
+            try:
+                host.close()
+            finally:
+                host.kill()
+
+    with bun_fixture(bun_exe, distro) as (home, env, guest, install, verify):
+        def releases(host, name="WSL Bun"):
+            workspace = host.request("/v1/workspaces", {"project": "Fixture", "name": name, "roots": [
+                {"path": home + "/workspace", "environment": f"wsl:{distro}"},
+            ]})
+            scope = {"workspace_id": workspace["id"], "root_id": workspace["roots"][0]["id"]}
+            path = "/v1/engine/releases?" + urlencode(scope)
+            return scope, path, host.request(path)
+
         entry = guest("readlink", "-f", "--", BIN + "/omp").strip()
-        assert entry.startswith(package_dir + "/"), entry
+        assert entry.startswith(home + "/global/node_modules/@oh-my-pi/pi-coding-agent/"), entry
         with tempfile.TemporaryDirectory(prefix="omp-wsl-bun-host-") as temp:
             scratch = Path(temp)
             with launch(scratch, "mismatched", {**env, "BUN_INSTALL_GLOBAL_DIR": home + "/other"}) as host:
@@ -153,12 +167,6 @@ exec "$dir/bun.real" "$@"
                 recovered = host.request(route)
                 assert recovered["installed"] == PIN and recovered["probe_error"] is None, recovered
                 print("PASS WSL update failure survived host restart and cleared after a verified original-manager repair.", flush=True)
-    finally:
-        for name, target in (("omp", package_dir + "/"), ("bun", home + "/bun")):
-            guest("/bin/sh", "-c", 'if [ -L "$1" ]; then case "$(readlink -f -- "$1")" in "$2"*) rm -- "$1";; esac; fi',
-                  "fixture", f"{BIN}/{name}", target)
-        assert guest("readlink", "-f", "--", home).strip() == home
-        guest("rm", "-rf", "--", home)
 
 
 if __name__ == "__main__":

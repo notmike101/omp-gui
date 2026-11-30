@@ -111,6 +111,44 @@ async function wslManagement(page, tap, local, distro, guestRoot) {
   console.log("PASS Android Chrome created, opened, revised and deleted a project template in WSL");
 }
 
+async function wslBunUpdate(page, tap, fixture) {
+  const {distro, home, workspace_id, root_id} = fixture;
+  const environment = `wsl:${distro}`;
+  const navigation = page.locator("#navigation-toggle");
+  if (await navigation.getAttribute("aria-expanded") === "false") await tap(navigation);
+  await page.locator("#workspace").selectOption(workspace_id);
+  await tap(page.getByRole("button", {name: "Engine", exact: true}));
+  assert(await page.locator("#engine-path-form").isHidden());
+  await page.locator("#engine-target").getByText(`${environment} · ${home}/workspace`, {exact: true}).waitFor();
+  await tap(page.getByRole("button", {name: "Check OMP version and releases"}));
+  const update = page.getByRole("button", {name: "Update through Bun…", exact: true});
+  await update.waitFor({timeout: 45000});
+  const [response, confirmation] = await Promise.all([
+    page.waitForResponse(row => new URL(row.url()).pathname === "/v1/engine/bun-update" &&
+      row.request().method() === "POST", {timeout: 180000}),
+    page.waitForEvent("dialog"),
+    tap(update),
+  ]);
+  const description = confirmation.message();
+  for (const value of [environment, `${home}/workspace`, "/usr/local/bin/omp", "19.2.0", "19.3.0",
+    "@oh-my-pi/pi-natives-linux-x64@19.3.0"]) assert(description.includes(value), description);
+  const posted = response.request().postDataJSON();
+  assert.equal(posted.workspace_id, workspace_id);
+  assert.equal(posted.root_id, root_id);
+  assert.equal(posted.confirmed, true);
+  assert.equal(response.status(), 200, await response.text());
+  assert.equal((await response.json()).engine.version, "19.3.0");
+  await page.locator("#engine-details").getByText(/^19\.3\.0 · external WSL installation/).waitFor();
+  const guest = (...args) => execFileSync("wsl.exe", ["--distribution", distro, "--exec", ...args],
+    {encoding: "utf8", timeout: 10000});
+  for (const name of ["pi-coding-agent", "pi-natives", "pi-natives-linux-x64"]) {
+    const manifest = `${home}/global/node_modules/@oh-my-pi/${name}/package.json`;
+    assert.equal(JSON.parse(guest("cat", "--", manifest)).version, "19.3.0");
+  }
+  assert.equal(guest("cat", "--", `${home}/agent/fixture.txt`), "Keep this synthetic OMP profile\n");
+  console.log("PASS Android Chrome confirmed a real WSL Bun upgrade over trusted LAN HTTPS with Admin and View permissions");
+}
+
 async function main() {
   const [scratch, port, distro, guestRoot] = process.argv.slice(2);
   assert(scratch && /^\d+$/.test(port || ""), "Pass the running LAN fixture directory and forwarded Chrome debug port.");
@@ -120,7 +158,7 @@ async function main() {
   const host = JSON.parse(await readFile(join(scratch, "gui", "host.json"), "utf8"));
   assert(Number.isInteger(fixture.model_port), "Start the LAN fixture with the current harness.");
   const name = "Synthetic Android Admin";
-  const scopes = ["view", "admin", "terminal", "session_actions"];
+  const scopes = fixture.wsl_bun ? ["view", "admin"] : ["view", "admin", "terminal", "session_actions"];
   const local = (route, method = "GET", body) => fetch(host.url + route, {
     method, headers: {Authorization: "Bearer " + host.token, "Content-Type": "application/json"},
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -166,6 +204,10 @@ async function main() {
     assert(device, "The host did not issue the Android lease.");
     assert.deepEqual([...device.scopes].sort(), [...scopes].sort());
 
+    if (fixture.wsl_bun) {
+      await wslBunUpdate(page, tap, fixture.wsl_bun);
+      return;
+    }
     if (distro) {
       await wslManagement(page, tap, local, distro, guestRoot);
       return;

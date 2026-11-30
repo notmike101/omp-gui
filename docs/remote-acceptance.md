@@ -84,6 +84,21 @@ $guestRoot = (wsl --distribution $distro --exec mktemp -d /tmp/omp-android-XXXXX
 node tests/android_lan_admin_e2e.cjs $scratch $debugPort $distro $guestRoot
 ```
 
+### Android WSL Bun update
+
+Android Chrome on the same AVD paired over trusted private-LAN HTTPS with View and Admin permissions. The packaged workbench at `afdcc42af97eb9e0dcb9fbe3a168705000851c62` offered an in-place upgrade for the disposable Debian 13 x64 WSL2 fixture. The confirmation displayed the named distro, Linux workspace, launcher, versions, and pinned native package. Android submitted the reviewed root and displayed OMP 19.3.0 after the host completed the upgrade. The guest manifests confirmed all three Bun packages at 19.3.0 and the synthetic OMP profile marker remained unchanged.
+
+To reproduce, start the LAN fixture with `--wsl-bun` and the verified Linux x64 glibc Bun 1.4.4 executable. Use a disposable distro with root as the default user and no Bun or OMP on PATH. Run the usual Android harness with just the fixture directory and Chrome debug port. After it reports its result, create the fixture's `stop` file to stop both listeners and remove the guest installation. The fixture also stops after ten minutes. [Verified Bun source](https://github.com/oven-sh/bun/releases/tag/bun-v1.4.4)
+
+```powershell
+# Fixture terminal
+py -3 -B tests/remote_lan_fixture.py $bins $omp $lan $scratch --wsl-bun $distro $linuxBun
+
+# After Android Chrome trusts the CA and opens the printed origin
+node tests/android_lan_admin_e2e.cjs $scratch $debugPort
+[IO.File]::WriteAllText((Join-Path $scratch 'stop'), '')
+```
+
 ### Reproduce on an interactive Windows desktop
 
 1. Identify the private IPv4 address of the physical LAN adapter with `Get-NetIPConfiguration`. Start a disposable Android Studio AVD with Chrome from Device Manager. The URL in this test uses the physical LAN address. Android's `10.0.2.2` address is a special alias for the host loopback interface. [Android Emulator network addresses](https://developer.android.com/studio/run/emulator-networking-address)
