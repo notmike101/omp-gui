@@ -19,6 +19,52 @@ MARKER = "fixture echo payload"
 PROMPT = "Ask the disposable echo tool to echo the fixture payload."
 
 
+def terminal_lifecycle(host, session, trace):
+    terminal = host.request("/v1/terminals/resume", {
+        "id": str(uuid.uuid4()), "session_id": session["id"], "cols": 112, "rows": 40,
+    })
+    route = "/v1/terminals/" + terminal["id"]
+    cursor, screen, answered = 0, bytearray(), False
+
+    def read():
+        nonlocal cursor, answered
+        page = host.request(f"{route}?after={cursor}")
+        cursor = page["cursor"]
+        screen.extend(page["bytes"])
+        if not answered and b"\x1b[6n" in screen:
+            host.request(route + "/input", {"text": "\x1b[1;1R"})
+            answered = True
+        return page
+
+    def command(text, expected):
+        offset = len(screen)
+        host.request(route + "/input", {"text": text + "\r"})
+        try:
+            wait_for(lambda: read() and expected in screen[offset:], text, timeout=20)
+        except AssertionError as error:
+            raise AssertionError((text, bytes(screen[offset:][-1000:]))) from error
+
+    try:
+        history = b"Fixture echo verified."
+        wait_for(lambda: read() and history in screen, "MCP saved history in OMP TUI")
+        connected = f"Connected to MCP server: {SERVER}".encode()
+        wait_for(lambda: read() and connected in screen, "TUI connects to the configured server")
+        starts = methods(trace).count("started")
+        command(f"/mcp reconnect {SERVER}", b"Reconnected to")
+        assert methods(trace).count("started") > starts
+        command("/mcp reconnect fixture-missing", b"Failed to reconnect")
+        command("/mcp reload", b"MCP reload complete")
+        command("/mcp list", SERVER.encode())
+        host.request(route + "/input", {"text": "\x1b"})
+        host.request(route + "/input", {"text": "/quit\r"})
+        wait_for(lambda: (page := read())["closed"] and page["exit_code"] == 0, "MCP TUI exits")
+    except Exception:
+        host.close()
+        raise
+    assert host.request(route, method="DELETE")["closed"]
+    print("Saved OMP terminal listed servers, reconnected the fixture, reported a missing server, and reloaded", flush=True)
+
+
 class EchoModel(http.server.BaseHTTPRequestHandler):
     """Ask OMP to call the advertised echo tool, then require its result."""
     def log_message(self, *_args):
@@ -165,6 +211,7 @@ def run(host_exe, omp, root, model):
         wait_for(lambda: host.request(base + "/events")["status"] == "idle", "session settles")
         print("One real tools/call completed and the synthetic model verified the echo", flush=True)
         assert host.request(base + "/detach", {})["detached"]
+        terminal_lifecycle(host, session, trace)
 
         config({"enabled": False})
         (_, disabled), = matching_sources()
@@ -201,7 +248,7 @@ def main():
     parser.add_argument("omp", type=Path)
     parser.add_argument("--fixture-parent", type=Path, default=Path("C:/Users/Public"))
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix="omp-mcp-e2e-", dir=args.fixture_parent) as scratch, \
+    with tempfile.TemporaryDirectory(prefix="omp-mcp-e2e-", dir=args.fixture_parent, ignore_cleanup_errors=True) as scratch, \
             http.server.ThreadingHTTPServer(("127.0.0.1", 0), EchoModel) as model:
         worker = threading.Thread(target=model.serve_forever, daemon=True)
         worker.start()

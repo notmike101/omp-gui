@@ -10,6 +10,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 if ($DesktopAutoStart -and !$EnginePath) { throw '-DesktopAutoStart requires -EnginePath.' }
+if ($EnginePath) { $EnginePath = (Resolve-Path -LiteralPath $EnginePath).Path }
 $PackageDir = (Resolve-Path -LiteralPath $PackageDir).Path
 $BinDir = (Resolve-Path -LiteralPath $BinDir).Path
 $manifest = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../Cargo.toml') -Raw
@@ -180,6 +181,8 @@ try {
             }
             if ((Get-Content -LiteralPath $dataFile) -ne 'synthetic app data') { throw 'Installation changed user data.' }
             if ($PreviousInstaller) { Write-Host 'Upgrade replaced the registered version and preserved synthetic app data.' }
+            if ($EnginePath) { Test-Host 'Installed host' (Join-Path $installDir 'omp-host.exe') '' }
+            if ($DesktopAutoStart) { Test-Host 'Installed desktop auto-start' (Join-Path $installDir 'omp-gui.exe') '' -ExpectChild }
             $keepFile = Join-Path $installDir 'keep.txt'
             Set-Content -LiteralPath $keepFile -Value 'synthetic user file'
             $lockedHost = [IO.File]::Open((Join-Path $installDir 'omp-host.exe'), 'Open', 'Read', 'Read')
@@ -212,7 +215,6 @@ try {
     }
 
     if ($EnginePath) {
-        $EnginePath = (Resolve-Path -LiteralPath $EnginePath).Path
         $desktopExe = Join-Path $portable 'omp-gui.exe'
         Test-Host 'Standalone host' (Join-Path $portable 'omp-host.exe') ''
         if ($DesktopAutoStart) { Test-Host 'Desktop auto-start' $desktopExe '' -ExpectChild }

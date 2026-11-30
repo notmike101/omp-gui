@@ -78,6 +78,55 @@ class Host:
             self.process.wait(timeout=15)
 
 
+def round_trip_cli(host, omp, env, directory, workspace, root):
+    cli_marker = "Synthetic CLI-created exchange"
+    gui_marker = "Synthetic GUI continuation using the ask tool"
+    last_marker = "Synthetic CLI continuation after GUI detach"
+
+    def print_turn(message, *args):
+        result = subprocess.run([omp, "--print", "--model=fixture/fixture-model", *args, message],
+                                cwd=directory, env=env, capture_output=True, encoding="utf-8", timeout=35)
+        assert result.returncode == 0 and "Synthetic answer received." in result.stdout, result.returncode
+
+    print_turn(cli_marker)
+    listing = f"/v1/workspaces/{workspace['id']}/roots/{root['id']}/sessions"
+    existing, = host.request(listing)["sessions"]
+    assert existing["imported_id"] is None
+    path = Path(existing["path"])
+    imported = host.request("/v1/sessions", {
+        "workspace_id": workspace["id"], "root_id": root["id"], "name": "CLI continuation",
+        "resume": str(path),
+    })
+    route = f"/v1/sessions/{imported['id']}"
+
+    def action(kind, data):
+        identifier = str(uuid.uuid4())
+        assert host.request(route + "/actions", {"id": identifier, "action": kind, "data": data})["accepted"]
+        return identifier
+
+    identifier = action("prompt", {"message": gui_marker})
+    dialog = wait_for(lambda: next(iter(host.request(route + "/events")["pending"]), None),
+                      "imported session's real OMP dialog")
+    action("extension_ui_response", {"id": dialog["id"], "data": {"answer": "CLI round trip"}})
+
+    def completed():
+        page = host.request(route + "/events")
+        return page["status"] == "idle" and any(
+            event.get("type") == "prompt_result" and event.get("id") == identifier
+            and event.get("status") == "completed" for event in (item["event"] for item in page["events"])
+        )
+
+    wait_for(completed, "imported OMP session settles")
+    assert host.request(route + "/detach", {})["detached"]
+    print_turn(last_marker, f"--session={path}")
+    contents = path.read_text(encoding="utf-8")
+    for marker in (cli_marker, gui_marker, last_marker):
+        assert marker in contents, marker
+    saved, = host.request(listing)["sessions"]
+    assert Path(saved["path"]).samefile(path) and saved["imported_id"] == imported["id"]
+    print("PASS: existing CLI history discovered, continued through the GUI host, and written again by the CLI", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("host", type=Path)
@@ -138,6 +187,7 @@ export default function (pi) {
                 "project": "Synthetic", "name": "Unicode", "paths": [str(primary), str(extra)],
             })
             left, right = workspace["roots"]
+            round_trip_cli(host, omp, env, extra, workspace, right)
             session = host.request("/v1/sessions", {
                 "workspace_id": workspace["id"], "root_id": left["id"], "name": "Verified native OMP",
                 "context_root_ids": [right["id"]],
