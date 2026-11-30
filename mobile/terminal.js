@@ -77,8 +77,9 @@
     target.hidden = !shell;
     target.textContent = shell?.target || "";
     $("terminal-actions").hidden = !shell || shell.removed;
-    $("terminal-close").textContent = shell?.closed ? "Remove terminal" : "Close terminal";
-    for (const key of document.querySelectorAll("[data-key]")) key.hidden = Boolean(shell?.closed);
+    $("terminal-close").textContent = shell?.closed ? "Remove terminal" : "Stop terminal";
+    $("terminal-close").hidden = !(shell?.closed || supports("terminal-terminate") && !shell?.stopping);
+    for (const key of document.querySelectorAll("[data-key]")) key.hidden = Boolean(shell?.closed || shell?.stopping);
   }
 
   async function load() {
@@ -87,7 +88,8 @@
     const result = await api(base);
     if (state.device !== device || !visible()) return;
     rows = result.filter(allowed);
-    options(select, [["", "Select a terminal"], ...rows.map((row) => [row.id, terminalIdentity(row)])], shell?.id, "");
+    options(select, [["", "Select a terminal"], ...rows.map((row) =>
+      [row.id, `${terminalIdentity(row)} · ${row.id.slice(0, 4)}`])], shell?.id, "");
     render();
     if (!shell) status.textContent = root() ? "Open a terminal in this root or select an existing terminal." : "Select an existing terminal.";
     if (shell && !shell.closed) {
@@ -128,7 +130,7 @@
       theme: {background: "#11181e", foreground: "#eaf0f5"},
     });
     const fit = new globalThis.FitAddon.FitAddon();
-    const current = {id, kind: row.shell, target: terminalIdentity(row), term, fit, cursor: 0,
+    const current = {id, kind: row.shell, target: `${terminalIdentity(row)} · ${id.slice(0, 4)}`, term, fit, cursor: 0,
       queue: [], tail: Promise.resolve(), closed: false};
     shell = current;
     term.loadAddon(fit);
@@ -155,7 +157,7 @@
       }
       if (page.bytes.length) current.term.write(Uint8Array.from(page.bytes));
       current.cursor = page.cursor;
-      if (page.closed) {
+      if (page.closed && page.exit_code != null) {
         current.closed = true;
         current.term.options.disableStdin = true;
         status.textContent = page.exit_code == null ? "Terminal closed." : `Terminal exited (${page.exit_code}).`;
@@ -164,6 +166,7 @@
     } catch (error) {
       if (shell !== current || current.closed) return;
       if (error.status === 401) showPair("This device’s access expired or was revoked.");
+      else if (error.status === 403 && current.kind === "omp-login") redactProviderLogin();
       else {
         status.textContent = error.message;
         if (error.status === 404 || error.status === 410) {
@@ -179,7 +182,7 @@
   }
 
   function input(current, payload) {
-    if (shell !== current || current.closed || !visible()) return;
+    if (shell !== current || current.closed || current.stopping || !visible()) return;
     if (payload.text?.length > 4096) {
       const bytes = new TextEncoder().encode(payload.text);
       for (let index = 0; index < bytes.length; index += 16384) {
@@ -196,7 +199,7 @@
       const batch = current.queue.splice(0);
       current.tail = current.tail.then(async () => {
         for (const item of batch) {
-          if (shell !== current || current.closed) return;
+          if (shell !== current || current.closed || current.stopping) return;
           await api(`${terminalPath(current.id)}/input`, "POST", item);
         }
       }).catch((error) => {
@@ -214,7 +217,7 @@
     current.fit.fit();
     resizeTimer = window.setTimeout(() => {
       current.resizeTail = (current.resizeTail || Promise.resolve()).then(async () => {
-        if (shell !== current || current.closed || !visible() || !surface.clientWidth) return;
+        if (shell !== current || current.closed || current.stopping || !visible() || !surface.clientWidth) return;
         const {cols, rows} = current.term;
         if (current.size === `${cols}x${rows}`) return;
         await api(`${terminalPath(current.id)}/resize`, "POST", {cols, rows});
@@ -238,14 +241,33 @@
   select.addEventListener("change", () => run(() => connect(select.value)));
   $("terminal-refresh").addEventListener("click", () => run(load, $("terminal-refresh")));
   $("terminal-close").addEventListener("click", () => run(async () => {
-    if (!shell || (!shell.closed && !window.confirm(`Close this terminal and end its interactive process?\n\n${shell.target}`))) return;
     const current = shell;
+    if (!current || current.removed || current.stopping && !current.closed) return;
+    if (!current.closed) {
+      if (!supports("terminal-terminate") || !window.confirm(`Stop this terminal process?\n\n${current.target}\n\nOutput stays available until you remove the terminal.`)) return;
+      current.stopping = true;
+      current.term.options.disableStdin = true;
+      status.textContent = "Stopping…";
+      render();
+      try {
+        await api(`${terminalPath(current.id)}/terminate`, "POST", {confirmed:true});
+      } catch (error) {
+        if (shell === current && !current.closed) {
+          current.stopping = false;
+          current.term.options.disableStdin = false;
+          status.textContent = "";
+          render();
+        }
+        throw error;
+      }
+      return;
+    }
     await api(terminalPath(current.id), "DELETE");
     if (shell !== current) return;
     current.closed = true;
     current.removed = true;
     current.term.options.disableStdin = true;
-    status.textContent = "Terminal closed.";
+    status.textContent = "Terminal removed.";
     render();
     await load();
   }, $("terminal-close")));

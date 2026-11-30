@@ -305,6 +305,7 @@ pub(super) enum Reply {
     TerminalResized(String, u16, u16),
     TerminalInput,
     TerminalClosed(String),
+    TerminalStopped(String),
     Review(u64),
     Files(u64),
     FileSearch(String),

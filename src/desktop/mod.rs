@@ -790,6 +790,7 @@ impl Desktop {
             | Reply::TerminalEvents(_)
             | Reply::TerminalResized(..)
             | Reply::TerminalInput
+            | Reply::TerminalStopped(_)
             | Reply::TerminalClosed(_)) => self.terminal_reply(reply, result)?,
             Reply::Review(number) if number == self.request_number => {
                 self.loading_side = false;

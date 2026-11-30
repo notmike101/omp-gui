@@ -32,6 +32,7 @@ Reference implementation is the Rust host. Desktop reads `%LOCALAPPDATA%\OMP GUI
 | POST `/v1/terminals/provider-login` | Run interactive `omp login` with `{id,workspace_id,root_id,cols,rows}`. A paired device needs Admin and Terminal. The terminal has `shell:"omp-login"`. |
 | GET / DELETE `/v1/terminals/{id}` | Poll raw `bytes` with `?after=<byte cursor>`, or remove a terminal after exit |
 | POST `/v1/terminals/{id}/input`, `/resize` | Write `{text}` or `{bytes}`, or resize using `{cols,rows}` |
+| POST `/v1/terminals/{id}/terminate` | With `terminal-terminate` advertised, send `{confirmed:true}` to stop the selected process. Poll for its exit code and drained output, then use DELETE to remove the record. A repeated stop has no additional effect. |
 | GET `/v1/providers?workspace_id=&root_id=` | Read the selected environment’s OMP agent scope and available model selectors. Existing keys are excluded |
 | POST / DELETE `/v1/providers/custom` | Save or remove the GUI-owned provider with `workspace_id`, `root_id`, and explicit `confirmed:true`. Saving adds `base_url,model_id,context_window,max_tokens,api_key` |
 | POST `/v1/providers/check` | Try a small request through the selected OMP provider. Takes `workspace_id`, `root_id`, catalog `model`, and `confirmed:true`. [Provider setup](providers.md) |

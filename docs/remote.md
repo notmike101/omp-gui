@@ -73,7 +73,7 @@ Use Tailscale **Serve** to keep the URL inside the tailnet. Point either proxy a
 | `review_write` | Stage, unstage, or explicitly discard a literal repo-relative path or supported hunk using the current review token. The browser needs `review` to obtain that token. |
 | `files` | List and preview text in registered roots. Review this carefully alongside `create_workspaces`. |
 | `admin` | Check upstream engine releases, install the pin, roll back, manage providers and OMP resources, and open a root-relative path in the workstation’s configured editor. Engine path selection, host shutdown and dedicated provider sign-in also require Terminal. |
-| `terminal` | Open, read, resize, send input to, and close PowerShell and OMP CLI processes. Opening saved OMP history also requires Session Actions. Treat Terminal as permission to run arbitrary commands with the host Windows user's access. |
+| `terminal` | Open, read, resize, send input to, stop, and remove PowerShell and OMP CLI processes. Opening saved OMP history also requires Session Actions. Listing or using a dedicated provider sign-in terminal also requires Admin. Treat Terminal as permission to run arbitrary commands with the host Windows user's access. |
 
 The scopes apply to the host's workspaces and sessions as a whole. A device can hold any combination. Responses and assets are marked `no-store`. Pairing and device credentials are held in memory, so a host restart requires re-pairing. Challenges expire after five minutes and are claimable once by the requesting browser. A device lease expires after twelve hours. Revocation blocks subsequent API requests. Already accepted OMP work and open terminal processes can continue on the host.
 

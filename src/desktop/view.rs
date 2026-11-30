@@ -254,6 +254,7 @@ impl Desktop {
         self.forms(ui.ctx());
         self.host_windows(ui.ctx());
         self.provider_window(ui.ctx());
+        self.terminal_stop_confirmation(ui.ctx());
     }
 
     fn navigator(&mut self, ui: &mut Ui) {

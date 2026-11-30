@@ -275,12 +275,12 @@ impl Remote {
     }
 
     /// Validate a browser session against one of the supported API method/path pairs.
-    pub fn authorize(
+    fn authorize(
         &self,
         headers: &HeaderMap,
         method: &Method,
         path: &str,
-    ) -> Result<(), StatusCode> {
+    ) -> Result<RemoteTerminalAccess, StatusCode> {
         let scope = api_scope(method, path).ok_or(StatusCode::NOT_FOUND)?;
         let access = self.access();
         let device = cookie(headers, SESSION_COOKIE)
@@ -297,7 +297,9 @@ impl Remote {
         {
             return Err(StatusCode::FORBIDDEN);
         }
-        Ok(())
+        Ok(RemoteTerminalAccess {
+            admin: device.scopes.contains(&Scope::Admin),
+        })
     }
 }
 
@@ -340,7 +342,9 @@ fn api_scope(method: &Method, path: &str) -> Option<Scope> {
         (&Method::GET | &Method::POST, ["v1", "terminals"])
         | (&Method::POST, ["v1", "terminals", "resume" | "provider-login"])
         | (&Method::GET | &Method::DELETE, ["v1", "terminals", _])
-        | (&Method::POST, ["v1", "terminals", _, "input" | "resize"]) => Some(Scope::Terminal),
+        | (&Method::POST, ["v1", "terminals", _, "input" | "resize" | "terminate"]) => {
+            Some(Scope::Terminal)
+        }
         (&Method::GET, ["v1", "worktrees"])
         | (&Method::GET, ["v1", "workspaces", _, "roots", _, "review"])
         | (&Method::GET, ["v1", "workspaces", _, "roots", _, "review", "file"]) => {
@@ -357,9 +361,17 @@ fn api_scope(method: &Method, path: &str) -> Option<Scope> {
     }
 }
 
-async fn authorize_api(State(remote): State<Remote>, request: Request, next: Next) -> Response {
+#[derive(Clone, Copy)]
+pub(crate) struct RemoteTerminalAccess {
+    pub(crate) admin: bool,
+}
+
+async fn authorize_api(State(remote): State<Remote>, mut request: Request, next: Next) -> Response {
     match remote.authorize(request.headers(), request.method(), request.uri().path()) {
-        Ok(()) => next.run(request).await,
+        Ok(access) => {
+            request.extensions_mut().insert(access);
+            next.run(request).await
+        }
         Err(StatusCode::UNAUTHORIZED) => {
             error(StatusCode::UNAUTHORIZED, "Pair this browser to continue").into_response()
         }

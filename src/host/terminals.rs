@@ -1,5 +1,9 @@
 use super::*;
+use crate::remote::RemoteTerminalAccess;
 use crate::terminal::{OmpResume, SpawnRequest, TerminalId, TerminalPurpose, TerminalShell};
+use axum::Extension;
+
+type BrowserAccess = Option<Extension<RemoteTerminalAccess>>;
 
 #[derive(Clone, Serialize)]
 pub(super) struct Terminal {
@@ -60,12 +64,19 @@ pub(super) fn require_unbound(app: &App, id: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) async fn list(State(app): State<App>) -> Json<Vec<Terminal>> {
+impl Terminal {
+    fn visible_to(&self, browser: &BrowserAccess) -> bool {
+        self.shell != "omp-login" || browser.as_ref().is_none_or(|access| access.admin)
+    }
+}
+
+pub(super) async fn list(State(app): State<App>, browser: BrowserAccess) -> Json<Vec<Terminal>> {
     Json(
         app.terminal_records
             .lock()
             .await
             .values()
+            .filter(|terminal| terminal.visible_to(&browser))
             .cloned()
             .collect(),
     )
@@ -245,13 +256,18 @@ fn launch_locked(
     Ok(Json(terminal))
 }
 
-async fn resolve(app: &App, id: Uuid) -> Result<TerminalId> {
-    app.terminal_records
-        .lock()
-        .await
+async fn resolve(app: &App, id: Uuid, browser: &BrowserAccess) -> Result<TerminalId> {
+    let records = app.terminal_records.lock().await;
+    let terminal = records
         .get(&id)
-        .map(|terminal| terminal.internal)
-        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Terminal not found".into()))
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Terminal not found".into()))?;
+    if !terminal.visible_to(browser) {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Provider sign-in requires Admin scope".into(),
+        ));
+    }
+    Ok(terminal.internal)
 }
 
 #[derive(Deserialize)]
@@ -263,9 +279,10 @@ pub(super) struct Cursor {
 pub(super) async fn output(
     State(app): State<App>,
     Path(id): Path<Uuid>,
+    browser: BrowserAccess,
     Query(cursor): Query<Cursor>,
 ) -> Result<Json<Value>> {
-    let internal = resolve(&app, id).await?;
+    let internal = resolve(&app, id, &browser).await?;
     let result = app.terminals.output(internal, cursor.after)?;
     Ok(Json(
         json!({"bytes":result.bytes,"cursor":result.next_cursor,"gap":result.dropped_bytes != 0,
@@ -282,9 +299,10 @@ pub(super) struct Input {
 pub(super) async fn input(
     State(app): State<App>,
     Path(id): Path<Uuid>,
+    browser: BrowserAccess,
     Json(input): Json<Input>,
 ) -> Result<Json<Value>> {
-    let internal = resolve(&app, id).await?;
+    let internal = resolve(&app, id, &browser).await?;
     let bytes = match (input.text, input.bytes) {
         (Some(text), None) => text.into_bytes(),
         (None, Some(bytes)) => bytes,
@@ -310,17 +328,44 @@ pub(super) struct Size {
 pub(super) async fn resize(
     State(app): State<App>,
     Path(id): Path<Uuid>,
+    browser: BrowserAccess,
     Json(size): Json<Size>,
 ) -> Result<Json<Value>> {
-    let internal = resolve(&app, id).await?;
+    let internal = resolve(&app, id, &browser).await?;
     tokio::task::spawn_blocking(move || app.terminals.resize(internal, size.cols, size.rows))
         .await
         .map_err(|_| ApiError::internal("Terminal resize worker stopped"))??;
     Ok(Json(json!({"accepted":true})))
 }
 
-pub(super) async fn close(State(app): State<App>, Path(id): Path<Uuid>) -> Result<Json<Value>> {
-    let internal = resolve(&app, id).await?;
+#[derive(Deserialize)]
+pub(super) struct Terminate {
+    #[serde(default)]
+    confirmed: bool,
+}
+
+pub(super) async fn terminate(
+    State(app): State<App>,
+    Path(id): Path<Uuid>,
+    browser: BrowserAccess,
+    Json(input): Json<Terminate>,
+) -> Result<Json<Value>> {
+    let internal = resolve(&app, id, &browser).await?;
+    if !input.confirmed {
+        return Err(ApiError::bad("Confirm stopping the selected terminal"));
+    }
+    tokio::task::spawn_blocking(move || app.terminals.kill(internal))
+        .await
+        .map_err(|_| ApiError::internal("Terminal stop worker stopped"))??;
+    Ok(Json(json!({"accepted":true})))
+}
+
+pub(super) async fn close(
+    State(app): State<App>,
+    Path(id): Path<Uuid>,
+    browser: BrowserAccess,
+) -> Result<Json<Value>> {
+    let internal = resolve(&app, id, &browser).await?;
     let manager = app.terminals.clone();
     tokio::task::spawn_blocking(move || manager.remove(internal))
         .await

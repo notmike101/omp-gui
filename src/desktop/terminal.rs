@@ -41,6 +41,7 @@ struct Screen {
     cursor: u64,
     gap: bool,
     ended: bool,
+    stop_requested: bool,
     exit: Option<i64>,
     polling: bool,
     resize: bool,
@@ -53,6 +54,7 @@ impl Default for Screen {
             cursor: 0,
             gap: false,
             ended: false,
+            stop_requested: false,
             exit: None,
             polling: false,
             resize: false,
@@ -92,6 +94,7 @@ pub(super) struct Terminals {
     starting: bool,
     resuming: Option<String>,
     closing: bool,
+    confirm_stop: Option<String>,
     pub expanded: bool,
     next_poll: Option<Instant>,
     next_resize: Option<Instant>,
@@ -296,6 +299,14 @@ impl Desktop {
                     self.terminals.selected = None;
                 }
             }
+            Reply::TerminalStopped(id) => {
+                if let Err(error) = result {
+                    if let Some(screen) = self.terminals.screens.get_mut(&id) {
+                        screen.stop_requested = false;
+                    }
+                    return Err(error);
+                }
+            }
             Reply::TerminalInput => {
                 result?;
             }
@@ -428,6 +439,12 @@ impl Desktop {
             }
         }
         let screen = self.terminals.screens.entry(id.clone()).or_default();
+        let can_stop = self.hello.as_ref().is_some_and(|hello| {
+            hello
+                .capabilities
+                .iter()
+                .any(|feature| feature == "terminal-terminate")
+        });
         let mut close = false;
         let mut interrupt = false;
         ui.horizontal_wrapped(|ui| {
@@ -445,8 +462,13 @@ impl Desktop {
                         egui::Button::new("Remove"),
                     )
                     .clicked();
+            } else if screen.stop_requested {
+                ui.label("Stopping…");
             } else {
                 interrupt = ui.small_button("Ctrl+C").clicked();
+                if can_stop && ui.small_button("Stop terminal").clicked() {
+                    self.terminals.confirm_stop = Some(id.clone());
+                }
                 ui.label(
                     RichText::new("Click screen to type")
                         .small()
@@ -469,6 +491,7 @@ impl Desktop {
         let (rows, cols) = screen.parser.screen().size();
         let now = Instant::now();
         let resizing = !screen.ended
+            && !screen.stop_requested
             && !screen.resize
             && size != (cols, rows)
             && next_resize.is_none_or(|next| now >= next);
@@ -476,7 +499,7 @@ impl Desktop {
             screen.resize = true;
             *next_resize = Some(now + Duration::from_millis(220));
         }
-        if !screen.ended && !bytes.is_empty() {
+        if !screen.ended && !screen.stop_requested && !bytes.is_empty() {
             for chunk in bytes.chunks(16_384) {
                 self.http(
                     Reply::TerminalInput,
@@ -501,6 +524,46 @@ impl Desktop {
                 None,
                 None,
             );
+        }
+    }
+
+    pub(super) fn terminal_stop_confirmation(&mut self, ctx: &egui::Context) {
+        let Some(id) = self.terminals.confirm_stop.clone() else {
+            return;
+        };
+        let Some(terminal) = self
+            .terminals
+            .entries
+            .iter()
+            .find(|terminal| terminal.id == id)
+        else {
+            self.terminals.confirm_stop = None;
+            return;
+        };
+        let modal = egui::Modal::new(egui::Id::unique("omp-stop-terminal")).show(ctx, |ui| {
+            ui.heading("Stop this terminal?");
+            ui.label(format!("Terminal {}", &id[..id.len().min(4)]));
+            ui.label(format!("{} · {}", terminal.environment.as_deref().unwrap_or("Environment unavailable"), terminal.cwd));
+            ui.label("Stopping ends the interactive process. Terminal output stays available until you remove it.");
+            ui.horizontal(|ui| {
+                let cancel = ui.button("Cancel").clicked();
+                let stop = ui.button("Stop process").clicked();
+                (cancel, stop)
+            }).inner
+        });
+        if modal.inner.1 {
+            self.terminals.confirm_stop = None;
+            if self.http(
+                Reply::TerminalStopped(id.clone()),
+                terminal_route(&id, "/terminate"),
+                None,
+                Some(json!({"confirmed":true})),
+            ) && let Some(screen) = self.terminals.screens.get_mut(&id)
+            {
+                screen.stop_requested = true;
+            }
+        } else if modal.inner.0 || modal.should_close() {
+            self.terminals.confirm_stop = None;
         }
     }
 }

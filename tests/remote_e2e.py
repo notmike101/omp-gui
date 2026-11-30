@@ -126,6 +126,32 @@ def exercise(host, desktop, env, root, port, *, origin=ORIGIN, tls_connection=No
     workspace = host.request("/v1/workspaces", {
         "project": "Synthetic", "name": "Remote acceptance", "paths": [str(root)],
     })
+    terminal_options = {"workspace_id": workspace["id"], "root_id": workspace["roots"][0]["id"],
+                        "rows": 24, "cols": 100}
+
+    def start_terminal(route="/v1/terminals", **fields):
+        payload = {**terminal_options, "id": str(uuid.uuid4()), **fields}
+        status, _, record = phone(route, "POST", payload)
+        assert status == 200, status
+        return "/v1/terminals/" + record["id"]
+
+    stopped_terminal = start_terminal(shell="powershell")
+    another_terminal = start_terminal(shell="powershell")
+    login_terminal = start_terminal("/v1/terminals/provider-login")
+    initial = wait_for(lambda: read_phone(stopped_terminal)["bytes"], "initial live PowerShell output")
+    assert phone(stopped_terminal, "DELETE")[0] == 422
+    assert phone(stopped_terminal + "/terminate", "POST", {})[0] == 400
+    assert not read_phone(stopped_terminal)["closed"]
+    for client in (phone, local):
+        status, _, result = client(stopped_terminal + "/terminate", "POST", {"confirmed": True})
+        assert status == 200 and result["accepted"], status
+    terminal_exit = wait_for(lambda: (state := read_phone(stopped_terminal))["exit_code"] is not None
+                             and state["closed"] and state, "terminated terminal exit and output drain")
+    assert terminal_exit["exit_code"] != 0 and terminal_exit["bytes"][:len(initial)] == initial
+    assert not read_phone(another_terminal)["closed"]
+    assert phone(stopped_terminal, "DELETE")[0] == 200
+    assert phone(stopped_terminal)[0] == 404
+    print("PASS: confirmed terminal stop preserved drained output and left a second PowerShell running", flush=True)
     status, _, session = phone("/v1/sessions", "POST", {
         "workspace_id": workspace["id"], "root_id": workspace["roots"][0]["id"],
         "name": "Remote fixture session",
@@ -190,7 +216,19 @@ def exercise(host, desktop, env, root, port, *, origin=ORIGIN, tls_connection=No
         for method, endpoint, body in denied_checks:
             status, _, _ = phone(endpoint, method, body)
             assert status == 403, (scope, method, endpoint, status)
+        if scope == "admin":
+            assert login_terminal.rsplit("/", 1)[1] not in {row["id"] for row in read_phone("/v1/terminals")}
+            for method, suffix, body in [("GET", "", None), ("DELETE", "", None),
+                                          ("POST", "/input", {"text": "0\r"}),
+                                          ("POST", "/resize", {"rows": 24, "cols": 100}),
+                                          ("POST", "/terminate", {"confirmed": True})]:
+                assert phone(login_terminal + suffix, method, body)[0] == 403, (method, suffix)
+            assert not read_phone(another_terminal)["closed"]
+            assert local(login_terminal)[0] == 200
+        else:
+            assert phone(another_terminal + "/terminate", "POST", {"confirmed": True})[0] == 403
         assert [pending["id"] for pending in read_phone(events)["pending"]] == [dialog["id"]]
+    print("PASS: Admin revocation hid the live provider sign-in terminal and denied all operations; Terminal revocation denied stop", flush=True)
     assert local(device_path, "DELETE")[0] == 200
     assert phone("/v1/remote/me")[0] == 401
     assert phone(events)[0] == 401

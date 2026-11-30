@@ -274,6 +274,7 @@ fn api() -> Router<App> {
         )
         .route("/v1/terminals/{id}/input", post(terminals::input))
         .route("/v1/terminals/{id}/resize", post(terminals::resize))
+        .route("/v1/terminals/{id}/terminate", post(terminals::terminate))
         .route(
             "/v1/workspaces/{workspace}/roots/{root}/review",
             get(review).post(operations::change_index),
@@ -448,7 +449,8 @@ async fn hello(State(app): State<App>) -> Result<Json<Value>> {
         "capabilities":["workspaces","sessions","rpc-ui","files","review","worktrees",
             "terminals","providers","manage-engine","environments","detach","workspace-edit",
             "session-history","shared-draft","image-attachments","queue-actions","file-search",
-            "file-review","management","provider-check","engine-release-check","terminal-resume","provider-login"]
+            "file-review","management","provider-check","engine-release-check","terminal-resume","provider-login",
+            "terminal-terminate"]
     })))
 }
 
