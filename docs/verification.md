@@ -80,3 +80,5 @@ py -3 -B tests/managed_onboarding_e2e.py "$bins/omp-host.exe" --rollback
 py -3 -B tests/host_e2e.py "$bins/omp-host.exe" $engine --terminal
 py -3 -B tests/wsl_session_e2e.py --check
 ```
+
+The workbench marks active turns `interrupted` after Windows restart or unexpected host termination. Both currently use the same durable status. A managed install can be changed and rolled back from either client. Externally owned OMP installs are updated through their original manager, with the executable and upstream check arguments shown in the engine view. Production provider OAuth, live Android LAN trust, the latest WSL guest flows, live Windows screen-reader and CJK IME behavior, and per-monitor DPI still need acceptance.

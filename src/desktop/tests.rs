@@ -351,6 +351,7 @@ fn terminal_resume_requires_saved_detached_session_and_no_existing_terminal() {
         "cwd":"fixture","archived":false,"pinned":false,"omp_file":"fixture.jsonl"
     }))
     .unwrap();
+    assert_eq!(session.environment, "windows");
     assert!(can_resume(&session, Some(false), false));
     assert!(!can_resume(&session, Some(true), false));
     assert!(!can_resume(&session, None, false));

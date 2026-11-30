@@ -28,6 +28,7 @@ impl Desktop {
                         if compact && self.local.view.navigator_open {
                             self.local.view.side_open = false;
                         }
+                        ui.ctx().request_repaint();
                     }
                     ui.label(RichText::new("OMP GUI").strong().size(16.0));
                     if ui.button("Palette").on_hover_text("Ctrl+K").clicked() {
@@ -42,6 +43,7 @@ impl Desktop {
                             if compact && self.local.view.side_open {
                                 self.local.view.navigator_open = false;
                             }
+                            ui.ctx().request_repaint();
                             self.refresh_side();
                         }
                         ui.menu_button("Host", |ui| {
@@ -224,7 +226,7 @@ impl Desktop {
         let terminal_expanded = self.local.view.side_open
             && self.local.view.side_tab == SideTab::Terminal
             && self.terminals.expanded;
-        if navigator_visible {
+        if self.local.view.navigator_open && !(compact && self.local.view.side_open) {
             Panel::left("navigator")
                 .default_size(230.0)
                 .size_range(175.0..=295.0)

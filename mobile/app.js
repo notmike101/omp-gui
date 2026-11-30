@@ -705,12 +705,13 @@ async function poll(active) {
         throw error;
       });
     }
-    if (state.active === active) $("connection").textContent = state.device.name;
+    if (state.active === active) $("connection").textContent = `${state.device.name} · ${location.host}`;
   } catch (error) {
     if (state.active !== active) return;
     if (error.status === 401) showPair("This device’s access expired or was revoked.");
     else {
-      $("connection").textContent = error.status ? error.message : "Connection interrupted";
+      const status = error.status ? error.message : "Connection interrupted";
+      $("connection").textContent = `${location.host} · ${status}`;
       if (error.status && error.status !== 403) {
         active.actionStatus = error.message;
         renderSession(false);

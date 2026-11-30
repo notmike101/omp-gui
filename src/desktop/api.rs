@@ -138,10 +138,15 @@ pub(super) struct Session {
     pub status: String,
     pub model: Option<Value>,
     pub cwd: String,
+    #[serde(default = "windows_environment")]
     pub environment: String,
     pub archived: bool,
     pub pinned: bool,
     pub omp_file: Option<String>,
+}
+
+fn windows_environment() -> String {
+    "windows".into()
 }
 
 impl Session {
