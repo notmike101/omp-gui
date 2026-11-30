@@ -59,10 +59,12 @@ The host verifies the exact Linux engine version, canonicalizes a workspace alia
 
 The fixture stops on a failed or timed-out WSL preflight. A successful local `--check` covers only preparation and the synthetic model.
 
+Add `--managed` to test confirmed host activation of the pinned Linux release and rollback to the fixture's external executable. The check also rejects a missing executable and confirms that the existing OMP turn keeps its pending form through selection changes. Allow room in the disposable distro for a managed copy.
+
 ## November 30, 2026 acceptance
 
 The Windows WSL service initially timed out on distro discovery, guest launch, and shutdown. After an administrator tried to restart the service, it came back under a new process and the registered test distro started. The guest was disposable Alpine 3.22.2, x86_64, running as its default root user with Git 2.49.1, Python 3.12.16, and the official OMP 19.3.0 musl binary. The tested Windows portable host was built at `4447f7b703a52bd07ce4f2b18da308e434567e67`.
 
 - The live prompt-and-resume fixture passed exact WSL engine selection independent of Windows, a spaced Linux path with a symlink alias, native Git diff, UNC preview, the Windows editor argument, a real OMP tool and answer, canonical history resume without replay, and WSL terminal input and exit.
 - The live worktree fixture passed WSL ownership, cleanup protection, and merged removal. [Worktree fixture](worktrees.md)
-- The opt-in managed install test passed verified official musl installation, probing and reuse. A live WSL update-and-rollback cycle and management dialogs in both clients remain open. [Engine update fixture](updates.md)
+- The opt-in managed install test passed verified official musl installation, probing and reuse. The packaged host rejected a missing executable, activated the managed pin and rolled back to the external pin with a live turn attached. Cross-version WSL updates and management dialogs in both clients remain open. [Engine update fixture](updates.md)

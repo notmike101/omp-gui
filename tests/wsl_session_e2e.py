@@ -205,7 +205,7 @@ def terminal_smoke(request, scope, repo, distro):
     print("PASS WSL terminal input, canonical cwd, exit and removal", flush=True)
 
 
-def exercise(executable, scratch, env, data, linux, distro, fixture, selected, repo, terminal):
+def exercise(executable, scratch, env, data, linux, distro, fixture, selected, repo, terminal, managed):
     with host_process(executable, scratch, env, data) as request:
         windows = request("/v1/engine")["engine"]
         assert windows["environment"] == "windows"
@@ -258,6 +258,19 @@ def exercise(executable, scratch, env, data, linux, distro, fixture, selected, r
         dialog = wait_for(lambda: next(iter(request(base + "/events")["pending"]), None),
                           "real OMP fixture form")
         assert dialog["method"] == "form"
+        if managed:
+            request("/v1/engine/path", {**scope, "confirmed": True, "path": fixture + "/missing omp"}, status=409)
+            assert request(engine_route)["engine"] == chosen
+            activation = request("/v1/engine/install", {**scope, "confirmed": True})["engine"]
+            assert activation["source"] == "app-managed" and activation["version"] == VERSION
+            assert activation["environment"] == "wsl:" + distro and activation["path"] != selected
+            assert request(engine_route)["engine"] == activation and request("/v1/engine")["engine"] == windows
+            assert request(base + "/events")["pending"][0]["id"] == dialog["id"]
+            assert request("/v1/engine/rollback", {**scope, "confirmed": True})["engine"] == chosen
+            assert request(engine_route)["engine"] == chosen
+            assert request(base + "/events")["pending"][0]["id"] == dialog["id"]
+            print("PASS live WSL failure, managed activation and rollback left the existing OMP turn attached",
+                  flush=True)
         action(request, base, "extension_ui_response",
                {"id": dialog["id"], "data": {"answer": "WSL fixture"}})
         result = wait_for(lambda: event(request, base, lambda item:
@@ -350,6 +363,7 @@ def main():
     parser.add_argument("host", type=Path, nargs="?")
     parser.add_argument("distro", nargs="?", help="Explicitly named disposable WSL distro")
     parser.add_argument("--linux-omp", default="/usr/local/bin/omp", help="Pinned Linux OMP path in the distro")
+    parser.add_argument("--managed", action="store_true", help="activate the pinned managed WSL engine and roll back")
     parser.add_argument("--windows-omp", type=Path, help="Optional independent native OMP executable")
     parser.add_argument("--terminal", action="store_true")
     parser.add_argument("--check", action="store_true", help="Validate fixture preparation locally without WSL")
@@ -429,7 +443,7 @@ def main():
                        OMP_GUI_EDITOR_RESULT=str(scratch / "editor-args.txt"))
             executable = shutil.copy2(host, scratch / "omp-host.exe")
             exercise(executable, scratch, env, data, linux, args.distro, fixture, selected, repo,
-                     args.terminal)
+                     args.terminal, args.managed)
     finally:
         assert linux("readlink", "-f", "--", fixture).strip() == fixture
         linux("rm", "-rf", "--", fixture)
