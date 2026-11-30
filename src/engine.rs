@@ -277,10 +277,10 @@ impl Drop for Process {
     }
 }
 
-struct FreshConfig(PathBuf);
+pub(crate) struct FreshConfig(PathBuf);
 
 impl FreshConfig {
-    fn new() -> io::Result<Self> {
+    pub(crate) fn new() -> io::Result<Self> {
         let path = std::env::temp_dir().join(format!("omp-gui-{}.yml", Uuid::new_v4()));
         let mut file = File::create_new(&path)?;
         let config = Self(path);
@@ -288,6 +288,10 @@ impl FreshConfig {
         drop(file);
         written?;
         Ok(config)
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
     }
 }
 

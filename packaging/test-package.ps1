@@ -59,6 +59,7 @@ function Test-Host([string]$Name, [string]$Exe, [string]$Arguments, [switch]$Exp
     $start.EnvironmentVariables['OMP_GUI_DATA_DIR'] = $dataDir
     $start.EnvironmentVariables['TEMP'] = $profile
     $start.EnvironmentVariables['TMP'] = $profile
+    $readyTimer = [Diagnostics.Stopwatch]::StartNew()
     $hostProcess = [Diagnostics.Process]::Start($start)
     $servedProcess = $null
     try {
@@ -89,6 +90,7 @@ function Test-Host([string]$Name, [string]$Exe, [string]$Arguments, [switch]$Exp
         $headers = @{ Authorization = "Bearer $($discovery.token)" }
         $base = $url.AbsoluteUri.TrimEnd('/')
         $hello = Invoke-RestMethod "$base/v1/hello" -Headers $headers -TimeoutSec 15
+        $readyTimer.Stop()
         if ($hello.version -ne 1 -or $hello.engine.version -ne '19.3.0' -or $hello.engine.error) {
             throw "$Name did not report API v1 and OMP 19.3.0."
         }
@@ -122,7 +124,7 @@ function Test-Host([string]$Name, [string]$Exe, [string]$Arguments, [switch]$Exp
         if (!$shutdown.stopping -or !$owned.WaitForExit(10000) -or $owned.ExitCode) {
             throw "$Name did not shut down cleanly."
         }
-        Write-Host "$Name passed the API v1 and workspace checks."
+        Write-Host "$Name passed the API v1 and workspace checks. Launch to authenticated host ready $($readyTimer.ElapsedMilliseconds) ms."
     } finally {
         if ($servedProcess) {
             if (!$servedProcess.HasExited) { $servedProcess.Kill($true); $servedProcess.WaitForExit() }

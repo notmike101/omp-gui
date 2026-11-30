@@ -58,7 +58,8 @@ class Host:
         if self.process.poll() is None:
             preview = self.request("/v1/shutdown", {})
             ids = [session["id"] for session in preview["affected"]]
-            assert self.request("/v1/shutdown", {"confirmed": True, "sessions": ids})["stopping"]
+            terminals = [terminal["id"] for terminal in preview["terminals"]]
+            assert self.request("/v1/shutdown", {"confirmed": True, "sessions": ids, "terminals": terminals})["stopping"]
             assert self.process.wait(timeout=15) == 0
 
     def kill(self):
@@ -71,6 +72,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("host", type=Path)
     parser.add_argument("omp", type=Path)
+    parser.add_argument("--terminal", action="store_true", help="also exercise the real interactive OMP terminal")
     args = parser.parse_args()
     executable = args.host.resolve(strict=True)
     omp = args.omp.resolve(strict=True)
@@ -123,11 +125,32 @@ def main():
             def find_event(predicate):
                 return next((item["event"] for item in host.request(base + "/events")["events"] if predicate(item["event"])), None)
 
+            def primary_session():
+                return next(item for item in host.request("/v1/sessions") if item["id"] == session["id"])
+
             first_id = str(uuid.uuid4())
             prompt = {"message": "Use the ask tool to display the fixture form, then answer."}
             assert send("prompt", prompt, first_id)["accepted"]
             dialog = wait_for(lambda: next(iter(host.request(base + "/events")["pending"]), None), "OMP interactive form")
             assert dialog["method"] == "form"
+            independent = host.request("/v1/sessions", {
+                "workspace_id": workspace["id"], "root_id": right["id"], "name": "Independent root",
+            })
+            independent_route = "/v1/sessions/" + independent["id"]
+            assert Path(independent["cwd"]) == extra and Path(session["cwd"]) == primary
+            independent_id = str(uuid.uuid4())
+            assert host.request(independent_route + "/actions",
+                {"id": independent_id, "action": "prompt", "data": prompt})["accepted"]
+            other_dialog = wait_for(lambda: next(iter(host.request(independent_route + "/events")["pending"]), None),
+                                    "independent OMP interactive form")
+            assert host.request(independent_route + "/actions", {
+                "id": str(uuid.uuid4()), "action": "extension_ui_response",
+                "data": {"id": other_dialog["id"], "data": {"answer": "separate session"}},
+            })["accepted"]
+            wait_for(lambda: any(item["event"]["type"] == "session_settled"
+                                 for item in host.request(independent_route + "/events")["events"]), "independent session settlement")
+            assert host.request(base + "/events")["pending"][0]["id"] == dialog["id"]
+            assert host.request(independent_route + "/detach", {})["detached"]
 
             def answer(value):
                 try:
@@ -142,12 +165,12 @@ def main():
             assert result["status"] == "completed", result["status"]
             wait_for(lambda: find_event(lambda event: event["type"] == "session_settled"), "session settlement")
             assert send("prompt", prompt, first_id)["duplicate"]
-            wait_for(lambda: host.request("/v1/sessions")[0]["omp_file"], "canonical history path")
+            wait_for(lambda: primary_session()["omp_file"], "canonical history path")
             assert host.request(base + "/detach", {})["detached"]
             assert host.request(base + "/events")["attached"] is False
 
             # A direct OMP process can read the canonical history after GUI detach.
-            path = Path(host.request("/v1/sessions")[0]["omp_file"])
+            path = Path(primary_session()["omp_file"])
             assert path.is_file()
             cli = subprocess.run([omp, "--mode", "rpc", "--session", path],
                 input='{"type":"get_messages","id":"cli"}\n', cwd=primary, env=env, capture_output=True,
@@ -167,7 +190,7 @@ def main():
             old_epoch = host.request("/v1/hello")["epoch"]
             host.kill()
             host = Host(executable, env, root)
-            restored = host.request("/v1/sessions")[0]
+            restored = primary_session()
             assert restored["status"] == "interrupted"
             assert host.request(base + "/events?epoch=" + old_epoch)["gap"]
             assert send("prompt", prompt, second_id)["duplicate"]
@@ -175,7 +198,35 @@ def main():
             assert send("get_state")["accepted"]
             history = wait_for(lambda: find_event(lambda event: event.get("id") == "host:history"), "resumed OMP history")
             assert history["success"] and "Synthetic answer received." in json.dumps(history)
-            print("PASS: actual OMP tool call, one dialog answer, prompt settlement, CLI history, and crash recovery")
+            if args.terminal:
+                terminal = host.request("/v1/terminals", {"id": str(uuid.uuid4()),
+                    "workspace_id": workspace["id"], "root_id": left["id"], "shell": "omp", "rows": 30, "cols": 110})
+                route = "/v1/terminals/" + terminal["id"]
+                cursor, transcript, answered = 0, bytearray(), False
+
+                def output():
+                    nonlocal cursor, answered
+                    page = host.request(route + "?after=" + str(cursor))
+                    cursor = page["cursor"]
+                    transcript.extend(page["bytes"])
+                    if not answered and b"\x1b[6n" in transcript:
+                        host.request(route + "/input", {"text": "\x1b[1;1R"})
+                        answered = True
+                    return page
+
+                def setup_ready():
+                    page = output()
+                    if page["exit_code"] is not None:
+                        raise AssertionError(f"Interactive OMP exited during startup ({page['exit_code']})")
+                    return b"Ctrl+C exit setup" in transcript and b"ChatGPT Plus/Pro" in transcript
+
+                wait_for(setup_ready, "real OMP first-run provider picker")
+                before = len(transcript)
+                host.request(route + "/input", {"text": "\x1b[B"})
+                selected = "❯ Anthropic".encode()
+                wait_for(lambda: output() and selected in transcript[before:], "provider selection moved")
+                print("PASS: separate real OMP ConPTY and first-run provider picker navigation")
+            print("PASS: concurrent actual OMP tool calls, isolated dialogs, one dialog answer, settlement, CLI history, and crash recovery")
         finally:
             if host is not None:
                 try:

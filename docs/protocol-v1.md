@@ -7,17 +7,32 @@ Reference implementation is the Rust host. Desktop reads `%LOCALAPPDATA%\OMP GUI
 | Method and path | Request / result |
 | --- | --- |
 | GET `/v1/hello` | Protocol version, host epoch, engine information, capability names |
-| GET / POST `/v1/workspaces` | List, or create using `project`, `name`, ordered absolute Windows `paths` |
-| GET / POST `/v1/sessions` | List, or create using `workspace_id`, `root_id`, `name`, optional absolute OMP `resume` path and `context_root_ids` |
+| GET `/v1/environments` | Windows availability and discovered WSL distributions with running state |
+| GET / POST `/v1/workspaces` | List, or create using `project`, `name` and ordered absolute Windows `paths` or `roots:[{path,environment}]`. Environment is `windows` or `wsl:<distribution>` |
+| PATCH `/v1/workspaces/{id}` | Local-only edit with optional `expected` revision, `name`, `project` and a full ordered `roots` replacement. Keep a root's `id` for reorder or relocation. Omitting an ID in the replacement removes its collection reference and preserves files |
+| GET / POST `/v1/sessions` | List, or create using `workspace_id`, `root_id`, `name`, optional absolute OMP `resume` path, `model` selector and `context_root_ids` |
+| PATCH `/v1/sessions/{id}` | Optional GUI-owned `name`, `pinned` and `archived`. Detach the engine before archiving |
 | GET `/v1/sessions/{id}/events?after=0` | Ordered envelopes `{seq,event}`, `cursor`, `epoch`, `gap`, `status`, current `pending` dialogs and `attached` |
 | POST `/v1/sessions/{id}/actions` | `{id,action,data}`. Use a fresh UUID per logical action. `accepted` means the host queued the command |
 | POST `/v1/sessions/{id}/detach` | Detach a settled engine so its canonical history can be opened in another process |
 | GET `/v1/workspaces/{id}/roots/{id}/files?path=` | List entries or preview a bounded UTF-8 text file under the selected root |
 | GET `/v1/workspaces/{id}/roots/{id}/review` | Selected checkout branch, porcelain status, unstaged and staged unified diffs |
+| POST `/v1/workspaces/{id}/roots/{id}/review` | Stage or unstage a literal file with `{kind,path,token}`. Use the current review token |
+| POST `/v1/workspaces/{id}/roots/{id}/editor` | Local-only. Launch a configured editor with a rooted text file `path` and 1-based `line` |
+| GET `/v1/worktrees` | List registered app-owned checkouts |
+| POST `/v1/workspaces/{id}/roots/{id}/worktrees` | Create a Windows Git worktree with a client-selected UUID `id` |
+| POST `/v1/worktrees/{id}/cleanup` | Use `{}` for preview, then `{confirmation}` for revalidated cleanup |
+| GET / POST `/v1/terminals` | List, or start with `{id,workspace_id,root_id,shell,cols,rows}`. A request for `omp` starts a separate CLI session |
+| GET / DELETE `/v1/terminals/{id}` | Poll raw `bytes` with `?after=<byte cursor>`, or remove a terminal after exit |
+| POST `/v1/terminals/{id}/input`, `/resize` | Write `{text}` or `{bytes}`, or resize using `{cols,rows}` |
+| GET `/v1/providers?workspace_id=&root_id=` | Read native Windows OMP agent scope and available model selectors. Existing keys are excluded |
+| POST / DELETE `/v1/providers/custom` | Save or remove the GUI-owned provider with `workspace_id`, `root_id`, and explicit `confirmed:true`. Saving adds `base_url,model_id,context_window,max_tokens,api_key` |
 | GET `/v1/engine` | Current native engine, pinned release metadata, rollback availability |
 | POST `/v1/engine/install`, `/v1/engine/rollback` | Explicit `{confirmed:true}`, affects new processes |
 | POST `/v1/engine/path` | Local-only trusted native executable selection with `path` and `confirmed` |
-| POST `/v1/shutdown` | Local-only. Call with `{}` for current affected engines, then `{confirmed:true,sessions:[ids]}` |
+| POST `/v1/shutdown` | Local-only. Call with `{}` for current affected engines and terminals, then `{confirmed:true,sessions:[ids],terminals:[ids]}` |
+
+See [the remote setup and local pairing endpoints](remote.md) for cookie handling, invitations and device scopes. Browser access covers the method/path pairs allowed by that device's scopes.
 
 HTTP errors from host handlers carry `{error}`. Client input rejection by the HTTP framework may return a text error. Polling `hello` is a heartbeat. Polling events never starts an engine. Send `get_state` to attach and use `get_messages` for the canonical history snapshot. Attaching can run OMP startup hooks selected by the user’s existing configuration.
 

@@ -1,3 +1,4 @@
+use crate::engine::FreshConfig;
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 #[cfg(windows)]
 use std::os::windows::io::{AsRawHandle, BorrowedHandle, OwnedHandle};
@@ -66,6 +67,7 @@ struct Session {
 struct Live {
     master: Box<dyn MasterPty + Send>,
     killer: Option<ProcessKiller>,
+    _omp_config: Option<FreshConfig>,
 }
 
 #[derive(Default)]
@@ -83,7 +85,13 @@ impl TerminalManager {
 
     pub fn spawn(&self, request: SpawnRequest) -> io::Result<TerminalId> {
         let size = pty_size(request.cols, request.rows)?;
-        let command = shell_command(request)?;
+        let omp_config = matches!(
+            &request.shell,
+            TerminalShell::Omp { .. } | TerminalShell::WslWorkspace { omp: true, .. }
+        )
+        .then(FreshConfig::new)
+        .transpose()?;
+        let command = shell_command(request, omp_config.as_ref())?;
         let mut sessions = self.sessions.lock().unwrap();
         if sessions.entries.len() >= MAX_SESSIONS {
             return Err(io::Error::other("Terminal limit reached"));
@@ -115,6 +123,7 @@ impl TerminalManager {
             live: Mutex::new(Some(Live {
                 master: pair.master,
                 killer: Some(killer),
+                _omp_config: omp_config,
             })),
             writer: Mutex::new(Some(writer)),
             output,
@@ -314,12 +323,18 @@ fn read_pty(mut reader: impl Read, output: &Mutex<Scrollback>) {
     output.lock().unwrap().closed = true;
 }
 
-fn shell_command(request: SpawnRequest) -> io::Result<CommandBuilder> {
+fn shell_command(
+    request: SpawnRequest,
+    omp_config: Option<&FreshConfig>,
+) -> io::Result<CommandBuilder> {
     if let TerminalShell::WslWorkspace { target, omp } = &request.shell {
         let child = target.command(if *omp { "omp" } else { "/bin/sh" })?;
         let mut command = CommandBuilder::new(child.get_program());
         command.args(child.get_args());
-        if !omp {
+        if let Some(config) = omp_config {
+            command.arg("--config");
+            command.arg(target.translate_windows_path(config.path())?);
+        } else if !omp {
             command.arg("-il");
         }
         return Ok(command);
@@ -389,6 +404,10 @@ fn shell_command(request: SpawnRequest) -> io::Result<CommandBuilder> {
             unreachable!("configured before native cwd validation")
         }
     };
+    if let Some(config) = omp_config {
+        command.arg("--config");
+        command.arg(config.path());
+    }
     command.cwd(request.cwd);
     Ok(command)
 }
@@ -464,16 +483,30 @@ mod tests {
             rows: 24,
         };
         let exe = std::env::current_exe().unwrap();
-        let omp = shell_command(request(TerminalShell::Omp {
-            executable: exe.clone(),
-        }))
+        let config = FreshConfig::new().unwrap();
+        let omp = shell_command(
+            request(TerminalShell::Omp {
+                executable: exe.clone(),
+            }),
+            Some(&config),
+        )
         .unwrap();
-        assert_eq!(omp.get_argv(), &[exe.into_os_string()]);
+        assert_eq!(
+            omp.get_argv(),
+            &[
+                exe.into_os_string(),
+                OsStr::new("--config").into(),
+                config.path().as_os_str().into()
+            ]
+        );
         assert_eq!(omp.get_cwd().unwrap(), cwd.as_os_str());
 
-        let wsl = shell_command(request(TerminalShell::Wsl {
-            distribution: Some("Local Dev".into()),
-        }))
+        let wsl = shell_command(
+            request(TerminalShell::Wsl {
+                distribution: Some("Local Dev".into()),
+            }),
+            None,
+        )
         .unwrap();
         assert_eq!(
             &wsl.get_argv()[1..],
