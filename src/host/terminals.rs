@@ -166,7 +166,7 @@ fn launch_locked(
         }
         let root = store::root(&host.db, &input.workspace_id, &input.root_id)?;
         if matches!(input.shell.as_str(), "omp" | "omp-login") {
-            host.bun_update.require_available(&root.environment)?;
+            host.require_omp_available(&root.environment)?;
         }
         let mut context_ids = Vec::new();
         let resume = session_id

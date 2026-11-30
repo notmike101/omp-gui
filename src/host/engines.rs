@@ -1,6 +1,6 @@
 mod bun;
 mod wsl;
-pub(super) use bun::{BunUpdate, update_bun};
+pub(super) use bun::{BunUpdate, REPAIR_MESSAGE, pending_repair, update_bun};
 pub(super) use wsl::{WslSelection, probe_wsl_selection, wsl_selection};
 
 use super::*;
@@ -205,7 +205,11 @@ impl Selection {
 
 impl EngineInfo {
     pub(super) fn discover(root: &FsPath, db: &Connection) -> Result<Self> {
-        Ok(Selection::load(db)?.probe(root))
+        let mut engine = Selection::load(db)?.probe(root);
+        if bun::pending_repair(db, &engine)? {
+            engine.error = Some(REPAIR_MESSAGE.into());
+        }
+        Ok(engine)
     }
 
     pub(super) fn native_launch_path(&self) -> Result<&FsPath> {
@@ -375,6 +379,7 @@ pub(super) async fn releases(
                     (engine.version.clone(), engine.error.clone())
                 } else {
                     let (version, error) = inspect_native_release(&engine);
+                    let error = bun::recheck_repair(&app, &engine, version.as_deref())?.or(error);
                     let mut host = app.lock()?;
                     if host.engine == engine {
                         host.engine.version = version.clone();

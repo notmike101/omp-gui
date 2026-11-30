@@ -107,6 +107,16 @@ struct Host {
     worktree_previews: worktree_api::Previews,
 }
 
+impl Host {
+    fn require_omp_available(&self, environment: &str) -> Result<()> {
+        self.bun_update.require_available(environment)?;
+        if environment == "windows" && engines::pending_repair(&self.db, &self.engine)? {
+            return Err(ApiError::conflict(engines::REPAIR_MESSAGE));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone)]
 struct App {
     host: Arc<Mutex<Host>>,

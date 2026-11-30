@@ -16,7 +16,7 @@ fn selected(app: &App, workspace_id: &str, root_id: &str) -> Result<Management> 
             return Err(ApiError::conflict("Host is shutting down"));
         }
         let root = store::root(&host.db, workspace_id, root_id)?;
-        host.bun_update.require_available(&root.environment)?;
+        host.require_omp_available(&root.environment)?;
         let wsl_selection = root
             .wsl()?
             .map(|target| {

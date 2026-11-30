@@ -2,11 +2,15 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import hashlib
 import json
 import os
 from pathlib import Path
 import platform
+import shutil
+import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -77,12 +81,33 @@ with tempfile.TemporaryDirectory(prefix="omp-bun-manager-fixture-") as scratch:
         print(f"PASS isolated Bun-managed launcher reports omp/{version} with a Bun sidecar.", flush=True)
     if args.host:
         env.update(OMP_GUI_DATA_DIR=str(root / "app data"), OMP_GUI_OMP=str(launcher))
+        # Bun's package and bin directories are independent. The shared shim
+        # still targets the first package tree, even with equal versions.
+        secondary = root / "other global"
+        shutil.copytree(packages, secondary, copy_function=os.link)
+        wrong_env = {**env, "BUN_INSTALL_GLOBAL_DIR": str(secondary), "OMP_GUI_DATA_DIR": str(root / "other host")}
+        other_listing = subprocess.check_output([bun, "pm", "ls", "-g"], env=wrong_env, cwd=root, timeout=10).decode()
+        assert str(secondary) in other_listing.splitlines()[0] and "@oh-my-pi/pi-coding-agent@19.2.0" in other_listing
+        wrong = Host(args.host.resolve(strict=True), wrong_env, root)
+        try:
+            assert wrong.request("/v1/engine/releases")["bun_update"] is None
+            wrong.close()
+        finally:
+            wrong.kill()
+        print("PASS a second global package tree at the same version could not claim the selected launcher.", flush=True)
+        blocked_registry = socket.socket()
+        blocked_registry.bind(("127.0.0.1", 0))
+        scope = f"http://127.0.0.1:{blocked_registry.getsockname()[1]}/"
+        bunfig = configs / ".bunfig.toml"
+        bunfig.write_text(f'[install.scopes]\n"@oh-my-pi" = "{scope}"\n', encoding="utf-8")
+        npmrc.write_text(f"@oh-my-pi:registry={scope}\n", encoding="utf-8")
         host = Host(args.host.resolve(strict=True), env, root)
         update = "/v1/engine/bun-update"
         try:
             preview = host.request("/v1/engine/releases")["bun_update"]
             assert preview["installed"] == "19.2.0" and preview["target"] == "19.3.0"
             assert Path(preview["launcher"]).samefile(launcher) and Path(preview["manager"]).samefile(bun)
+            assert Path(preview["packages_dir"]).samefile(packages / "node_modules")
             request = {"confirmation": preview["confirmation"], "confirmed": True}
             rejects(400, lambda: host.request(update, {**request, "confirmed": False}))
             # Changing the sidecar invalidates the one-time preview. A separate
@@ -117,10 +142,40 @@ with tempfile.TemporaryDirectory(prefix="omp-bun-manager-fixture-") as scratch:
             check("19.3.0")
             rejects(409, lambda: host.request(update, request))
             assert host.request("/v1/engine/releases")["bun_update"] is None
-            print("PASS real host reviewed the exact Bun launcher, rejected stale and repeated confirmations, and upgraded to 19.3.0.", flush=True)
+            assert scope in npmrc.read_text(encoding="utf-8") and scope in bunfig.read_text(encoding="utf-8")
+            print("PASS real host rejected stale and competing confirmations, upgraded through the reviewed registry despite an unavailable ambient scope, and preserved Bun config.", flush=True)
             host.close()
         finally:
             host.kill()
+            blocked_registry.close()
+            npmrc.write_text("", encoding="utf-8")
+            bunfig.unlink()
+
+        # Seed the durable marker written before an update. With one native
+        # package manifest missing, a fresh host must keep it until rechecked.
+        data = Path(env["OMP_GUI_DATA_DIR"])
+        key = "bun-repair:" + hashlib.sha256(str(launcher.resolve()).lower().encode()).hexdigest()
+        record = {"launcher": str(launcher.resolve()), "modules": str((packages / "node_modules").resolve())}
+        with closing(sqlite3.connect(data / "workbench.db")) as db, db:
+            db.execute("INSERT INTO settings VALUES (?, ?)", (key, json.dumps(record)))
+        manifest = packages / "node_modules" / "@oh-my-pi" / names[2] / "package.json"
+        unavailable = manifest.with_suffix(".saved")
+        manifest.rename(unavailable)
+        try:
+            (data / "host.json").unlink(missing_ok=True)
+            recovering = Host(args.host.resolve(strict=True), env, root)
+            try:
+                assert "needs verification" in recovering.request("/v1/hello")["engine"]["error"]
+                assert "needs verification" in recovering.request("/v1/engine/releases")["probe_error"]
+                unavailable.rename(manifest)
+                assert recovering.request("/v1/engine/releases")["engine"]["error"] is None
+                recovering.close()
+            finally:
+                recovering.kill()
+        finally:
+            if unavailable.exists():
+                unavailable.rename(manifest)
+        print("PASS a restarted host retained a repair marker until the launcher and all three pinned packages verified.", flush=True)
     failed = install("0.0.0-omp-gui-absent-fixture")
     assert failed.returncode != 0
     check("19.3.0")

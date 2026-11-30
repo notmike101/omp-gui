@@ -1711,7 +1711,7 @@ impl Desktop {
                     if operation == "bun-update" {
                         ui.label(format!("OMP {} to {}", field(&data, "installed"), field(&data, "target")));
                         ui.label(format!("Bun {}", field(&data, "manager_version")));
-                        for key in ["launcher", "manager", "registry"] {
+                        for key in ["launcher", "manager", "packages_dir", "registry"] {
                             render::text(ui, field(&data, key));
                         }
                         ui.label("This changes the shared Bun installation. Close OMP in other clients before confirming.");
