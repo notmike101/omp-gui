@@ -1,4 +1,8 @@
 use super::*;
+mod guest;
+pub(super) use guest::{
+    Repair as WslRepair, preview as preview_wsl, recheck as recheck_wsl, verified as verified_wsl,
+};
 use std::{
     ffi::{OsStr, OsString},
     io::Write,
@@ -17,13 +21,22 @@ pub(in crate::host) const REPAIR_MESSAGE: &str = "The last Bun update needs veri
 
 #[derive(Default)]
 pub(in crate::host) struct BunUpdate {
-    previews: HashMap<Uuid, (Instant, Plan)>,
-    running: bool,
+    previews: HashMap<Uuid, (Instant, TargetPlan)>,
+    running: Option<String>,
+}
+
+enum TargetPlan {
+    Native(Plan),
+    Wsl(guest::Plan),
 }
 
 impl BunUpdate {
     pub(in crate::host) fn require_available(&self, environment: &str) -> Result<()> {
-        if self.running && environment == "windows" {
+        if self
+            .running
+            .as_deref()
+            .is_some_and(|running| running.eq_ignore_ascii_case(environment))
+        {
             return Err(ApiError::conflict(
                 "Wait for the Bun-managed OMP update to finish",
             ));
@@ -107,7 +120,7 @@ pub(super) fn recheck_repair(
     {
         let path = engine.path.as_deref().expect("existing repair target");
         let host = app.lock()?;
-        if !host.bun_update.running {
+        if host.bun_update.running.as_deref() != Some("windows") {
             host.db.execute(
                 "DELETE FROM settings WHERE key=?1 AND value=?2",
                 [repair_key(path), record],
@@ -308,23 +321,29 @@ pub(super) fn preview(
         return Ok(None);
     };
     let mut host = app.lock()?;
-    if host.engine.path.as_deref() != Some(path) || host.bun_update.running {
+    if host.engine.path.as_deref() != Some(path) || host.bun_update.running.is_some() {
         return Ok(None);
     }
+    let description = json!({"launcher":plan.launcher,"manager":plan.bun,"manager_version":plan.bun_version,"packages_dir":plan.modules,
+        "installed":plan.version,"target":PINNED_VERSION,"registry":REGISTRY,"environment":"windows",
+        "packages": PACKAGES.map(|name| format!("{name}@{PINNED_VERSION}"))});
+    Ok(save_preview(
+        &mut host.bun_update,
+        TargetPlan::Native(plan),
+        description,
+    ))
+}
+
+fn save_preview(update: &mut BunUpdate, plan: TargetPlan, mut description: Value) -> Option<Value> {
     let now = Instant::now();
-    host.bun_update
-        .previews
-        .retain(|_, (expiry, _)| *expiry > now);
-    if host.bun_update.previews.len() >= 32 {
-        return Ok(None);
+    update.previews.retain(|_, (expiry, _)| *expiry > now);
+    if update.previews.len() >= 32 || update.running.is_some() {
+        return None;
     }
     let id = Uuid::new_v4();
-    let description = json!({"confirmation":id,"launcher":plan.launcher,"manager":plan.bun,"manager_version":plan.bun_version,"packages_dir":plan.modules,
-        "installed":plan.version,"target":PINNED_VERSION,"registry":REGISTRY});
-    host.bun_update
-        .previews
-        .insert(id, (now + PREVIEW_LIFETIME, plan));
-    Ok(Some(description))
+    description["confirmation"] = json!(id);
+    update.previews.insert(id, (now + PREVIEW_LIFETIME, plan));
+    Some(description)
 }
 
 #[derive(Deserialize)]
@@ -340,7 +359,7 @@ struct Updating(App);
 impl Drop for Updating {
     fn drop(&mut self) {
         if let Ok(mut host) = self.0.lock() {
-            host.bun_update.running = false;
+            host.bun_update.running = None;
         }
     }
 }
@@ -358,25 +377,11 @@ pub(in crate::host) async fn update_bun(
     let (updating, plan, engine) = {
         let terminals = app.terminal_records.lock().await;
         let mut host = app.lock()?;
-        if host.stopping
-            || input
-                .target
-                .root(&host.db)?
-                .is_some_and(|root| root.environment != "windows")
-        {
-            return Err(ApiError::conflict(
-                "Select the Windows engine to update through Bun",
-            ));
+        if host.stopping {
+            return Err(ApiError::conflict("Host is shutting down"));
         }
-        if host.live.values().any(|live| live.environment == "windows")
-            || terminals
-                .values()
-                .any(|terminal| terminal.uses_native_omp())
-        {
-            return Err(ApiError::conflict(
-                "Detach Windows OMP engines and close their OMP terminals before updating the shared Bun install",
-            ));
-        }
+        let root = input.target.root(&host.db)?;
+        let environment = root.as_ref().map_or("windows", |root| &root.environment);
         let engine = host.engine.clone();
         let (_, plan) = host
             .bun_update
@@ -386,13 +391,38 @@ pub(in crate::host) async fn update_bun(
             .ok_or_else(|| {
                 ApiError::conflict("Check releases again to review a fresh Bun update")
             })?;
+        let matches = match &plan {
+            TargetPlan::Native(_) => environment == "windows",
+            TargetPlan::Wsl(plan) => root.as_ref().is_some_and(|root| plan.matches_root(root)),
+        };
+        if !matches {
+            return Err(ApiError::conflict(
+                "The reviewed Bun update targets a different execution root",
+            ));
+        }
+        if host
+            .live
+            .values()
+            .any(|live| live.environment.eq_ignore_ascii_case(environment))
+            || terminals
+                .values()
+                .any(|terminal| terminal.uses_omp(environment))
+        {
+            return Err(ApiError::conflict(
+                "Detach OMP engines and close OMP terminals in this environment before updating the shared Bun install",
+            ));
+        }
         host.bun_update.previews.clear();
-        host.bun_update.running = true;
+        host.bun_update.running = Some(environment.into());
         (Updating(app.clone()), plan, engine)
     };
     tokio::task::spawn_blocking(move || {
         let _operation = operation;
         let _updating = updating;
+        let plan = match plan {
+            TargetPlan::Native(plan) => plan,
+            TargetPlan::Wsl(plan) => return guest::update(&app, input.target, plan),
+        };
         let path = engine.path.as_deref().filter(|_| engine.source != "app-managed")
             .ok_or_else(|| ApiError::conflict("The selected external OMP installation changed"))?;
         let version = install::read_version(path).map_err(ApiError::conflict)?;

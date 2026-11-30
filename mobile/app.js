@@ -2969,7 +2969,7 @@ async function changeEngine(operation, bun) {
   const verb = bun ? `Update the shared Bun installation from OMP ${bun.installed} to ${bun.target}` :
     choose ? `Use “${path}” for new OMP processes` :
     operation === "install" ? "Install the pinned OMP release" : "Roll back the OMP engine";
-  const details = bun ? `\n\n${bun.launcher}\nBun ${bun.manager_version} · ${bun.manager}\n${bun.packages_dir}\n${bun.registry}\n\nClose OMP in other clients before confirming.` : "";
+  const details = bun ? `\n\n${bun.launcher}\nBun ${bun.manager_version} · ${bun.manager}\n${bun.packages_dir}\n${bun.registry}\n${(bun.packages || []).join("\n")}\n\nClose OMP in other clients before confirming.` : "";
   if (!window.confirm(`${verb} in ${engineTargetText()}?${details}`)) return;
   const target = engineTarget();
   const epoch = state.adminEpoch;

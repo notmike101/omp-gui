@@ -373,13 +373,18 @@ pub(super) async fn releases(
     let result = tokio::task::spawn_blocking(move || -> Result<Value> {
         let target = root.as_ref().map(Root::wsl).transpose()?.flatten();
         let environment = root.as_ref().map_or("windows", |root| root.environment.as_str());
-        let (installed, probe_error, source, external_installation, path) =
+        let (installed, probe_error, source, external_installation, path, guest_update) =
             if let Some((target, selection)) = target.as_ref().zip(selection.as_ref()) {
-                let engine = selection.inspect(target, environment);
+                let root = root.as_ref().expect("WSL target has a registered root");
+                let mut engine = selection.inspect(target, environment);
+                bun::recheck_wsl(&app, root, target, selection, &mut engine)?;
                 let external = (engine.source != "app-managed").then(|| {
                     wsl::external_installation(target, &engine.path)
                 });
-                (engine.version, engine.error, engine.source, external, Some(PathBuf::from(engine.path)))
+                let preview = if external.as_ref().is_some_and(|installation| installation.manager_path.is_some()) {
+                    bun::preview_wsl(&app, root, target, selection, engine.version.as_deref())?
+                } else { None };
+                (engine.version, engine.error, engine.source, external, Some(PathBuf::from(engine.path)), preview)
             } else {
                 let (version, error) = if engine.source == "app-managed" {
                     (engine.version.clone(), engine.error.clone())
@@ -395,7 +400,7 @@ pub(super) async fn releases(
                 };
                 let external = engine.path.as_deref().filter(|_| engine.source != "app-managed")
                     .map(ExternalInstallation::native);
-                (version, error, engine.source, external, engine.path)
+                (version, error, engine.source, external, engine.path, None)
             };
         let (available, release_error) = match latest_release() {
             Ok(release) => (Some(release), None),
@@ -403,7 +408,7 @@ pub(super) async fn releases(
         };
         let bun_update = if environment == "windows" && source != "app-managed" {
             bun::preview(&app, path.as_deref(), installed.as_deref())?
-        } else { None };
+        } else { guest_update };
         Ok(
             json!({"environment":environment,"installed":installed,"probe_error":probe_error,
             "source":source,"path":path,"app_version":env!("CARGO_PKG_VERSION"),"pinned":PINNED_VERSION,

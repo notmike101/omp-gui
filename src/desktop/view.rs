@@ -1767,6 +1767,11 @@ impl Desktop {
                         for key in ["launcher", "manager", "packages_dir", "registry"] {
                             render::text(ui, field(&data, key));
                         }
+                        if let Some(packages) = data["packages"].as_array() {
+                            for package in packages.iter().filter_map(Value::as_str) {
+                                render::text(ui, package);
+                            }
+                        }
                         ui.label("This changes the shared Bun installation. Close OMP in other clients before confirming.");
                     }
                     confirm = ui.button("Confirm").clicked();

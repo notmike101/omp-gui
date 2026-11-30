@@ -1,4 +1,4 @@
-"""Verify WSL Bun ownership and an exact-pin update in a disposable glibc distro."""
+"""Verify WSL Bun ownership and host-confirmed updates in a disposable glibc distro."""
 
 import argparse
 from contextlib import contextmanager
@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 from urllib.parse import urlencode
 
-from host_e2e import Host
+from host_e2e import Host, rejects
 
 
 PIN = "19.3.0"
@@ -69,16 +69,24 @@ def exercise(host_exe, bun_exe, distro):
             finally:
                 host.kill()
 
-    def releases(host):
-        workspace = host.request("/v1/workspaces", {"project": "Fixture", "name": "WSL Bun", "roots": [
+    def releases(host, name="WSL Bun"):
+        workspace = host.request("/v1/workspaces", {"project": "Fixture", "name": name, "roots": [
             {"path": home + "/workspace", "environment": f"wsl:{distro}"},
         ]})
-        path = "/v1/engine/releases?" + urlencode({"workspace_id": workspace["id"], "root_id": workspace["roots"][0]["id"]})
-        return path, host.request(path)
+        scope = {"workspace_id": workspace["id"], "root_id": workspace["roots"][0]["id"]}
+        path = "/v1/engine/releases?" + urlencode(scope)
+        return scope, path, host.request(path)
 
     try:
         guest("mkdir", "--", *(home + "/" + name for name in ("global", "cache", "config", "agent", "workspace", "other")))
-        guest("/bin/sh", "-c", 'umask 077; cat > "$1" && chmod 700 "$1"', "fixture", home + "/bun", data=bun_exe.read_bytes())
+        put = 'umask 077; cat > "$1" && chmod 700 "$1"'
+        guest("/bin/sh", "-c", put, "fixture", home + "/bun.real", data=bun_exe.read_bytes())
+        wrapper = b'''#!/bin/sh
+dir=$(dirname -- "$(readlink -f -- "$0")")
+if [ "$1" = install ] && [ -f "$dir/fail-install" ]; then exit 42; fi
+exec "$dir/bun.real" "$@"
+'''
+        guest("/bin/sh", "-c", put, "fixture", home + "/bun", data=wrapper)
         guest("ln", "-sT", "--", home + "/bun", BIN + "/bun")
         guest("touch", "--", fixture_env["NPM_CONFIG_USERCONFIG"])
         guest("/bin/sh", "-c", 'printf "%s\\n" "$2" > "$1"', "fixture", marker, "Keep this synthetic OMP profile")
@@ -89,22 +97,62 @@ def exercise(host_exe, bun_exe, distro):
         with tempfile.TemporaryDirectory(prefix="omp-wsl-bun-host-") as temp:
             scratch = Path(temp)
             with launch(scratch, "mismatched", {**env, "BUN_INSTALL_GLOBAL_DIR": home + "/other"}) as host:
-                _, status = releases(host)
+                _, _, status = releases(host)
                 assert status["installed"] == PREVIOUS
                 assert status["external_installation"]["owner"] is None, status["external_installation"]
+                assert status["bun_update"] is None
             with launch(scratch, "bound", env) as host:
-                route, status = releases(host)
+                scope, route, status = releases(host)
                 assert status["installed"] == PREVIOUS
                 info = status["external_installation"]
                 assert info["owner"] == "Bun" and info["manager_path"] == home + "/bun", info
                 assert info["launcher_path"] == BIN + "/omp" and info["resolved_path"] == entry, info
                 assert f"@oh-my-pi/pi-natives-linux-x64@{PIN}" in info["remediation"], info
                 print("PASS WSL release check bound the launcher to the original Bun tree and rejected a mismatched tree.", flush=True)
-                install(PIN)
+                endpoint = "/v1/engine/bun-update"
+                review = status["bun_update"]
+                assert review["environment"] == f"wsl:{distro}" and review["target"] == PIN, review
+                assert review["packages_dir"] == home + "/global/node_modules", review
+                assert review["packages"] == [f"@oh-my-pi/{name}@{PIN}" for name in PACKAGES]
+                mutation = {"confirmed": True, "confirmation": review["confirmation"], **scope}
+                rejects(400, lambda: host.request(endpoint, {**mutation, "confirmed": False}))
+                other, _, _ = releases(host, "Other WSL workspace")
+                rejects(409, lambda: host.request(endpoint, {**mutation, **other}))
+                verify(PREVIOUS)
+                guard = 'exec 9<"$1" && flock -n 9 && printf "locked\n" && read -r release'
+                with subprocess.Popen([*base, "--exec", "timeout", "30", "/bin/sh", "-c", guard,
+                                       "fixture", home + "/global"],
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE) as lock:
+                    assert lock.stdout.readline() == b"locked\n"
+                    try:
+                        token = host.request(route)["bun_update"]["confirmation"]
+                        rejects(409, lambda: host.request(endpoint, {**mutation, "confirmation": token}))
+                        assert host.request(route)["installed"] == PREVIOUS
+                    finally:
+                        lock.communicate(b"release\n", timeout=10)
+                assert lock.returncode == 0
+                token = host.request(route)["bun_update"]["confirmation"]
+                result = host.request(endpoint, {**mutation, "confirmation": token})
+                assert result["engine"]["version"] == PIN and result["engine"]["environment"] == f"wsl:{distro}", result
+                rejects(409, lambda: host.request(endpoint, {**mutation, "confirmation": token}))
+                verify(PIN)
                 refreshed = host.request(route)
                 assert refreshed["installed"] == PIN and refreshed["probe_error"] is None, refreshed
                 assert refreshed["external_installation"]["resolved_path"] == entry
-                print("PASS the original WSL Bun install upgraded in place, preserved the OMP profile and re-probed at the pin.", flush=True)
+                print("PASS host-confirmed WSL Bun update rejected wrong scope, lock contention and replay, then updated in place.", flush=True)
+                install(PREVIOUS)
+                guest("touch", "--", home + "/fail-install")
+                retry = host.request(route)["bun_update"]["confirmation"]
+                rejects(409, lambda: host.request(endpoint, {**mutation, "confirmation": retry}))
+                assert "needs verification" in host.request(route)["probe_error"]
+            with launch(scratch, "bound", env) as host:
+                assert "needs verification" in host.request(route)["probe_error"]
+                verify(PREVIOUS)
+                guest("rm", "--", home + "/fail-install")
+                install(PIN)
+                recovered = host.request(route)
+                assert recovered["installed"] == PIN and recovered["probe_error"] is None, recovered
+                print("PASS WSL update failure survived host restart and cleared after a verified original-manager repair.", flush=True)
     finally:
         for name, target in (("omp", package_dir + "/"), ("bun", home + "/bun")):
             guest("/bin/sh", "-c", 'if [ -L "$1" ]; then case "$(readlink -f -- "$1")" in "$2"*) rm -- "$1";; esac; fi',

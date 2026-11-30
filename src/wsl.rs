@@ -52,6 +52,16 @@ pub(crate) struct ExternalOmp {
     pub manifest: Vec<u8>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct BunOwnership {
+    pub manager: String,
+    pub manager_digest: String,
+    pub modules: String,
+    pub manager_version: String,
+    pub version: String,
+    pub listing_digest: String,
+}
+
 impl WslTarget {
     pub fn new(distribution: &str, directory: &str, user: WslUser) -> io::Result<Self> {
         if distribution.starts_with('-')
@@ -161,7 +171,7 @@ impl WslTarget {
         })
     }
 
-    pub(crate) fn bun_installation(&self, omp: &ExternalOmp) -> io::Result<String> {
+    pub(crate) fn bun_installation(&self, omp: &ExternalOmp) -> io::Result<BunOwnership> {
         let script = r#"
             bun=$(command -v bun) || exit 1
             case "$bun" in /*) ;; *) exit 1 ;; esac
@@ -173,10 +183,14 @@ impl WslTarget {
             case "$first" in /*" node_modules ("*" installed)") ;; *) exit 1 ;; esac
             global=${first%" node_modules ("*}
             case "$global" in /*) ;; *) exit 1 ;; esac
-            package=$(readlink -f -- "$global/node_modules/@oh-my-pi/pi-coding-agent") || exit 1
+            modules=$(readlink -f -- "$global/node_modules") || exit 1
+            package=$(readlink -f -- "$modules/@oh-my-pi/pi-coding-agent") || exit 1
             [ -f "$package/package.json" ] || exit 1
             manager=$(readlink -f -- "$bun") || exit 1
-            printf '%s\0%s\0' "$manager" "$package"
+            version=$("$bun" --version) || exit 1
+            digest=$(printf '%s' "$listing" | sha256sum) || exit 1
+            manager_digest=$(sha256sum < "$manager") || exit 1
+            printf '%s\0%s\0%s\0%s\0%s\0%s\0' "$manager" "$modules" "$package" "$version" "${digest%% *}" "${manager_digest%% *}"
             head -c 65537 -- "$package/package.json"
         "#;
         let output = capture(
@@ -184,9 +198,16 @@ impl WslTarget {
                 .args(["-c", script, "omp-gui", &omp.launcher]),
             "WSL Bun ownership probe",
         )?;
-        let mut fields = output.splitn(3, |byte| *byte == 0);
-        let (Some(manager), Some(package), Some(manifest)) =
-            (fields.next(), fields.next(), fields.next())
+        let fields: Vec<_> = output.splitn(7, |byte| *byte == 0).collect();
+        let [
+            manager,
+            modules,
+            package,
+            manager_version,
+            listing_digest,
+            manager_digest,
+            manifest,
+        ] = fields.as_slice()
         else {
             return Err(invalid("WSL Bun did not identify the package"));
         };
@@ -206,7 +227,27 @@ impl WslTarget {
                 "The WSL Bun global package does not own the selected OMP entry",
             ));
         }
-        linux_path_output(manager)
+        let version = metadata["version"]
+            .as_str()
+            .ok_or_else(|| invalid("WSL OMP package has no version"))?;
+        Ok(BunOwnership {
+            manager: linux_path_output(manager)?,
+            manager_digest: decode(manager_digest)?,
+            modules: linux_path_output(modules)?,
+            manager_version: decode(manager_version)?,
+            version: version.into(),
+            listing_digest: decode(listing_digest)?,
+        })
+    }
+
+    pub(crate) fn guest_output(
+        &self,
+        program: &str,
+        args: &[&str],
+        operation: &str,
+        timeout: Duration,
+    ) -> io::Result<Vec<u8>> {
+        capture_for(self.command(program)?.args(args), operation, timeout)
     }
 
     /// Translates a Windows path in this distro. The returned PathBuf represents a Linux path.

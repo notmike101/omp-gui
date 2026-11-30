@@ -21,6 +21,8 @@ enum Choice {
 pub(in crate::host) struct WslSelection {
     current: Choice,
     previous: Option<Choice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) bun_repair: Option<Box<bun::WslRepair>>,
 }
 
 fn key(root: &Root) -> String {
@@ -54,7 +56,7 @@ impl WslSelection {
         }
     }
 
-    fn save(&self, db: &Connection, root: &Root) -> Result<()> {
+    pub(super) fn save(&self, db: &Connection, root: &Root) -> Result<()> {
         let value = serde_json::to_string(self)
             .map_err(|_| ApiError::internal("The WSL engine selection could not be saved"))?;
         db.execute("INSERT INTO settings (key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![key(root),value])?;
@@ -108,7 +110,7 @@ impl WslSelection {
                 }
             }),
         };
-        let (version, error) = match result {
+        let (version, mut error) = match result {
             Ok(version) if version == PINNED_VERSION => (Some(version), None),
             Ok(version) if !observed_version(&version) => (
                 None,
@@ -122,6 +124,9 @@ impl WslSelection {
             }
             Err(error) => (None, Some(error)),
         };
+        if self.bun_repair.is_some() && source != "app-managed" {
+            error = Some(bun::REPAIR_MESSAGE.into());
+        }
         EngineProbe {
             path: path.into(),
             version,
@@ -138,7 +143,7 @@ pub(super) struct EngineProbe {
     pub(super) version: Option<String>,
     pub(super) error: Option<String>,
     pub(super) source: &'static str,
-    environment: String,
+    pub(super) environment: String,
 }
 
 pub(in crate::host) fn probe_wsl_selection(
@@ -188,7 +193,7 @@ pub(super) fn external_installation(target: &WslTarget, executable: &str) -> Ext
         && let Ok(bun) = target.bun_installation(&omp)
     {
         owner = Some("Bun".into());
-        manager_path = Some(bun);
+        manager_path = Some(bun.manager);
     }
     let mut installation = ExternalInstallation::describe(Some(PathBuf::from(omp.resolved)), owner);
     installation.launcher_path = Some(omp.launcher);
@@ -238,7 +243,7 @@ pub(super) async fn change(
         let target = root
             .wsl()?
             .ok_or_else(|| ApiError::bad("Choose a WSL workspace"))?;
-        let engine = match operation {
+        let mut engine = match operation {
             Operation::Install => {
                 let candidate = linux::install(&target).map_err(ApiError::conflict)?;
                 let engine = EngineProbe {
@@ -265,6 +270,16 @@ pub(super) async fn change(
                 selection.inspect(&target, &root.environment)
             }
         };
+        if engine.source != "app-managed"
+            && engine.version.as_deref() == Some(PINNED_VERSION)
+            && selection
+                .bun_repair
+                .as_ref()
+                .is_some_and(|repair| bun::verified_wsl(&target, selection.executable(), repair))
+        {
+            selection.bun_repair = None;
+            engine.error = None;
+        }
         if let Some(error) = engine.error.as_ref() {
             return Err(ApiError::conflict(error));
         }

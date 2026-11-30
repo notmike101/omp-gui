@@ -25,6 +25,7 @@ let revoked = false;
 let viewing = false;
 let managing = false;
 let detached = false;
+let bunUpdated = false;
 
 function emit(event) {
   events.push({seq: events.length + 1, event});
@@ -51,6 +52,25 @@ const server = http.createServer(async (request, response) => {
     ["view", "session_actions", "files", ...(managing ? ["admin"] : [])]});
   if (route === "/v1/hello") return reply({version: 1, capabilities: ["workspaces", "sessions", "view-history", "saved-history", "files", "management"]});
   if (route === "/v1/workspaces") return reply([{id: "w", project: "Synthetic", name: "Root", roots: [root, linuxRoot]}]);
+  if (route === "/v1/engine" || route === "/v1/engine/releases") {
+    assert(managing && !viewing && url.searchParams.get("root_id") === linuxRoot.id);
+    const installed = bunUpdated ? "19.3.0" : "19.2.0";
+    if (route === "/v1/engine") return reply({engine: {version: installed, path: "omp"}, pinned: "19.3.0"});
+    return reply({installed, pinned: "19.3.0", environment: linuxRoot.environment, bun_update: {
+      confirmation: "fixture-confirmation", installed, target: "19.3.0", manager_version: "1.4.4",
+      launcher: "/usr/local/bin/omp", manager: "/home/fixture/bin/bun", packages_dir: "/home/fixture/global/node_modules",
+      registry: "https://registry.npmjs.org/", packages: ["@oh-my-pi/pi-natives-linux-x64@19.3.0"],
+    }});
+  }
+  if (route === "/v1/engine/bun-update") {
+    assert(managing && !viewing && !bunUpdated);
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    assert.deepEqual(JSON.parse(Buffer.concat(chunks)), {workspace_id: "w", root_id: linuxRoot.id,
+      confirmed: true, confirmation: "fixture-confirmation"});
+    bunUpdated = true;
+    return reply({engine: {version: "19.3.0", environment: linuxRoot.environment}});
+  }
   if (route === "/v1/workspaces/w/roots/linux/management") {
     assert(!viewing);
     return reply({
@@ -173,6 +193,21 @@ async function main() {
     assert.equal(await page.locator("#plugin-action").inputValue(), "disable");
     assert.equal(await page.locator("#plugin-scope").inputValue(), "project");
     console.log("PASS mobile OMP management inventory searched scopes, discoveries, and default-enabled plugins");
+    await page.getByRole("button", {name: "Engine", exact: true}).tap();
+    await page.getByRole("button", {name: "Check OMP version and releases"}).tap();
+    const confirmation = new Promise(resolve => page.once("dialog", async dialog => {
+      const message = dialog.message();
+      await dialog.accept();
+      resolve(message);
+    }));
+    await page.getByRole("button", {name: "Update through Bun…"}).tap();
+    const description = await confirmation;
+    assert(description.includes(linuxRoot.environment) && description.includes(linuxRoot.path));
+    assert(description.includes("@oh-my-pi/pi-natives-linux-x64@19.3.0"));
+    await page.locator("#engine-details").getByText(/19\.3\.0.*omp/).waitFor();
+    assert(bunUpdated);
+    console.log("PASS mobile Bun confirmation shows the WSL distro and update targets and sends the reviewed scope");
+    await page.getByRole("button", {name: "Session", exact: true}).tap();
     await page.locator("#root").selectOption(root.id);
     await page.getByRole("button", {name: /Synthetic transcript/}).tap();
     const transcript = page.locator("#messages");

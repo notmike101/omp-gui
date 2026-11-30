@@ -65,8 +65,9 @@ pub(super) fn require_unbound(app: &App, id: &str) -> Result<()> {
 }
 
 impl Terminal {
-    pub(super) fn uses_native_omp(&self) -> bool {
-        self.environment == "windows" && matches!(self.shell.as_str(), "omp" | "omp-login")
+    pub(super) fn uses_omp(&self, environment: &str) -> bool {
+        self.environment.eq_ignore_ascii_case(environment)
+            && matches!(self.shell.as_str(), "omp" | "omp-login")
     }
 
     fn visible_to(&self, browser: &BrowserAccess) -> bool {
