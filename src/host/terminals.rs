@@ -1,5 +1,5 @@
 use super::*;
-use crate::terminal::{OmpResume, SpawnRequest, TerminalId, TerminalShell};
+use crate::terminal::{OmpResume, SpawnRequest, TerminalId, TerminalPurpose, TerminalShell};
 
 #[derive(Clone, Serialize)]
 pub(super) struct Terminal {
@@ -29,6 +29,15 @@ pub(super) struct Create {
 pub(super) struct Resume {
     id: Uuid,
     session_id: String,
+    cols: u16,
+    rows: u16,
+}
+
+#[derive(Deserialize)]
+pub(super) struct ProviderLogin {
+    id: Uuid,
+    workspace_id: String,
+    root_id: String,
     cols: u16,
     rows: u16,
 }
@@ -65,7 +74,29 @@ pub(super) async fn start(
     State(app): State<App>,
     Json(input): Json<Create>,
 ) -> Result<Json<Terminal>> {
+    if input.shell == "omp-login" {
+        return Err(ApiError::bad("Use the provider sign-in action"));
+    }
     launch(app, input, None).await
+}
+
+pub(super) async fn provider_login(
+    State(app): State<App>,
+    Json(input): Json<ProviderLogin>,
+) -> Result<Json<Terminal>> {
+    launch(
+        app,
+        Create {
+            id: input.id,
+            workspace_id: input.workspace_id,
+            root_id: input.root_id,
+            shell: "omp-login".into(),
+            cols: input.cols,
+            rows: input.rows,
+        },
+        None,
+    )
+    .await
 }
 
 pub(super) async fn resume(
@@ -152,9 +183,11 @@ fn launch_locked(
             (Some(target), "powershell" | "wsl") => {
                 TerminalShell::WslWorkspace { target, omp: false }
             }
-            (Some(target), "omp") => TerminalShell::WslWorkspace { target, omp: true },
+            (Some(target), "omp" | "omp-login") => {
+                TerminalShell::WslWorkspace { target, omp: true }
+            }
             (None, "powershell") => TerminalShell::PowerShell,
-            (None, "omp") => {
+            (None, "omp" | "omp-login") => {
                 if let Some(error) = &host.engine.error {
                     return Err(ApiError::conflict(error));
                 }
@@ -181,7 +214,11 @@ fn launch_locked(
     let request = SpawnRequest {
         cwd: cwd.clone(),
         shell,
-        resume,
+        purpose: if input.shell == "omp-login" {
+            TerminalPurpose::ProviderLogin
+        } else {
+            resume.map_or(TerminalPurpose::Normal, TerminalPurpose::Resume)
+        },
         cols: input.cols,
         rows: input.rows,
     };

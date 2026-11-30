@@ -337,6 +337,22 @@ def main():
                 selected = "❯ Anthropic".encode()
                 wait_for(lambda: output() and selected in transcript[before:], "provider selection moved")
                 print("PASS: separate real OMP ConPTY and first-run provider picker navigation")
+                login = {"id": str(uuid.uuid4()), "workspace_id": workspace["id"], "root_id": left["id"],
+                         "rows": 26, "cols": 100}
+                rejects(400, lambda: host.request("/v1/terminals", {**login, "shell": "omp-login"}))
+                provider_terminal = host.request("/v1/terminals/provider-login", login)
+                assert host.request("/v1/terminals/provider-login", login) == provider_terminal
+                assert provider_terminal["shell"] == "omp-login" and provider_terminal["session_id"] is None
+                route = "/v1/terminals/" + provider_terminal["id"]
+                cursor, transcript, answered = 0, bytearray(), False
+                wait_for(lambda: output() and b"Select a provider:" in transcript and b"Enter number" in transcript,
+                         "dedicated upstream provider login chooser")
+                host.request(route + "/input", {"text": "0\r"})
+                wait_for(lambda: (page := output())["closed"] and page["exit_code"] == 1,
+                         "provider login exits after an invalid selection")
+                assert b"Invalid selection" in transcript
+                assert host.request(route, method="DELETE")["closed"]
+                print("PASS: provider sign-in PTY reaches the upstream OAuth chooser without signing in")
             print("PASS: concurrent actual OMP tool calls, isolated dialogs, one dialog answer, settlement, CLI history, and crash recovery")
         finally:
             if host is not None:

@@ -29,6 +29,7 @@ Reference implementation is the Rust host. Desktop reads `%LOCALAPPDATA%\OMP GUI
 | POST `/v1/worktrees/{id}/cleanup` | Use `{}` for preview, then `{confirmation}` for revalidated cleanup |
 | GET / POST `/v1/terminals` | List, or start with `{id,workspace_id,root_id,shell,cols,rows}`. A request for `omp` starts a separate CLI session |
 | POST `/v1/terminals/resume` | Open detached OMP history in an interactive PTY with `{id,session_id,cols,rows}`. A paired device needs Terminal and Session Actions. Exit OMP and remove the terminal to reattach in the workbench. |
+| POST `/v1/terminals/provider-login` | Run interactive `omp login` with `{id,workspace_id,root_id,cols,rows}`. A paired device needs Admin and Terminal. The terminal has `shell:"omp-login"`. |
 | GET / DELETE `/v1/terminals/{id}` | Poll raw `bytes` with `?after=<byte cursor>`, or remove a terminal after exit |
 | POST `/v1/terminals/{id}/input`, `/resize` | Write `{text}` or `{bytes}`, or resize using `{cols,rows}` |
 | GET `/v1/providers?workspace_id=&root_id=` | Read the selected environment’s OMP agent scope and available model selectors. Existing keys are excluded |

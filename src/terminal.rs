@@ -34,9 +34,27 @@ pub enum TerminalShell {
 pub struct SpawnRequest {
     pub cwd: PathBuf,
     pub shell: TerminalShell,
-    pub resume: Option<OmpResume>,
+    pub purpose: TerminalPurpose,
     pub cols: u16,
     pub rows: u16,
+}
+
+#[derive(Clone, Debug, Default)]
+pub enum TerminalPurpose {
+    #[default]
+    Normal,
+    Resume(OmpResume),
+    ProviderLogin,
+}
+
+impl TerminalPurpose {
+    fn configure(&self, command: &mut CommandBuilder) {
+        match self {
+            Self::Normal => {}
+            Self::Resume(resume) => resume.configure(command),
+            Self::ProviderLogin => command.arg("login"),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -107,13 +125,13 @@ impl TerminalManager {
             &request.shell,
             TerminalShell::Omp { .. } | TerminalShell::WslWorkspace { omp: true, .. }
         );
-        if request.resume.is_some() && !is_omp {
+        if !matches!(request.purpose, TerminalPurpose::Normal) && !is_omp {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Only OMP can open OMP history",
+                "This terminal action requires OMP",
             ));
         }
-        let omp_config = (is_omp && request.resume.is_none())
+        let omp_config = (is_omp && matches!(request.purpose, TerminalPurpose::Normal))
             .then(FreshConfig::new)
             .transpose()?;
         let command = shell_command(request, omp_config.as_ref())?;
@@ -362,9 +380,7 @@ fn shell_command(
         } else if !omp {
             command.arg("-il");
         }
-        if let Some(resume) = &request.resume {
-            resume.configure(&mut command);
-        }
+        request.purpose.configure(&mut command);
         return Ok(command);
     }
     if !request.cwd.is_absolute() || !request.cwd.is_dir() {
@@ -436,9 +452,7 @@ fn shell_command(
         command.arg("--config");
         command.arg(config.path());
     }
-    if let Some(resume) = &request.resume {
-        resume.configure(&mut command);
-    }
+    request.purpose.configure(&mut command);
     command.cwd(request.cwd);
     Ok(command)
 }
@@ -510,7 +524,7 @@ mod tests {
         let request = |shell| SpawnRequest {
             cwd: cwd.clone(),
             shell,
-            resume: None,
+            purpose: TerminalPurpose::Normal,
             cols: 80,
             rows: 24,
         };
@@ -561,7 +575,7 @@ mod tests {
         let request = || SpawnRequest {
             cwd: cwd.clone(),
             shell: TerminalShell::PowerShell,
-            resume: None,
+            purpose: TerminalPurpose::Normal,
             cols: 80,
             rows: 24,
         };

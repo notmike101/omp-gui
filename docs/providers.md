@@ -11,7 +11,7 @@ Use OMP 19.3.0. Windows roots use the host-selected native executable. WSL roots
 
 `ProviderSetup` exposes `agent_dir: PathBuf` and `models: Vec<ModelChoice>`. A model choice serializes exactly three fields, `provider`, `id`, and `selector`. The endpoint URL stays out of the returned state. `CustomProvider` takes `base_url` and `model_id` as strings and `context_window` and `max_tokens` as `u32`. The key is a separate borrowed input and has no field in the returned state. Keep it in a masked field and clear the input buffer after save.
 
-For built-in providers, open a real terminal in the same workspace and invoke the same pinned executable with `login` under the same profile environment. Follow OMP's prompts and rerun inspection when it exits. `providers::login_command(&omp)` prepares the invocation for a caller already attached to an interactive terminal. A GUI process without a terminal should show the command or open a terminal through the host's terminal integration. For example, in PowerShell, run `& 'C:/path/to/omp.exe' login`.
+For built-in providers, use the provider sign-in terminal in the selected workspace. It runs the selected OMP executable with `login` under the same profile environment. OMP loads provider extensions from that environment and can open the workstation browser. Follow OMP's prompts and refresh the model catalog after it exits. Paired browsers need both Admin and Terminal permission to start a sign-in terminal. Use upstream `/logout` in the OMP terminal to remove a stored account.
 
 ## Connection check
 
