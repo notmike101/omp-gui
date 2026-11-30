@@ -56,6 +56,20 @@ adb -s <disposable-emulator-id> shell toybox nc -4 -n -z -w 3 <fixture-LAN-IPv4>
 
 A successful TCP probe confirms that the AVD can reach the LAN listener. The browser checks above cover TLS trust and app behavior separately.
 
+### Android provider and terminal controls
+
+The same Android 17 AVD and Chrome 145 opened the packaged workbench over trusted private-LAN HTTPS. Using a scoped Admin and Terminal lease, it created a synthetic provider, rotated the credential, ran a real OMP connection check, and removed the custom provider. The API key field cleared after each save. The browser terminal opened and resized a real PowerShell ConPTY, sent a line and displayed its output, interrupted a long-running command with Ctrl+C, then reported exit code 7 and removed the terminal. This checks the PowerShell flow. Full interactive OMP TUI use in Android Chrome remains open.
+
+Start a fresh fixture using the instructions below. Install its disposable CA and open that fixture URL in Android Chrome before connecting the optional harness. With the pinned Playwright installation described in [verification](verification.md), run:
+
+```powershell
+$debugPort = adb -s <disposable-emulator-id> forward tcp:0 localabstract:chrome_devtools_remote
+node tests/android_lan_admin_e2e.cjs $scratch $debugPort
+adb -s <disposable-emulator-id> forward --remove "tcp:$debugPort"
+```
+
+The harness controls the fixture tab through Android Chrome's debugging interface. It uses only the selected synthetic fixture and revokes its lease when it finishes.
+
 ### Reproduce on an interactive Windows desktop
 
 1. Identify the private IPv4 address of the physical LAN adapter with `Get-NetIPConfiguration`. Start a disposable Android Studio AVD with Chrome from Device Manager. The URL in this test uses the physical LAN address. Android's `10.0.2.2` address is a special alias for the host loopback interface. [Android Emulator network addresses](https://developer.android.com/studio/run/emulator-networking-address)
@@ -70,6 +84,7 @@ A successful TCP probe confirms that the AVD can reach the LAN listener. The bro
 
    Add `--verify-tls` to run the Windows TLS and unpaired-access checks and exit. Add `--exercise` to run the full remote API scenario over the same verified LAN TLS endpoint. Run without either switch for the Android handoff.
    Use `--tls-from <earlier-disposable-fixture>` to test a new binary revision at the same LAN address with the existing test CA. The new fixture has its own host data and pairing lease.
+   Add `--port <number>` to reuse an existing test origin after stopping its previous fixture.
 
 3. Drag only `OMP-LAN-acceptance-CA.crt` from the printed fixture directory onto the visible AVD window. It appears in Android Downloads. On Android, open **Settings → Security & privacy → More security settings → Encryption & credentials → Install a certificate → CA certificate**, select the file, and confirm. Keep the private leaf key and desktop authorization files on the workstation. Use normal Chrome navigation and certificate validation. [Emulator file transfer](https://developer.android.com/studio/run/emulator-install-add-files?hl=en), [Android certificate settings](https://support.google.com/pixelphone/answer/2844832)
 4. Open the printed HTTPS origin in Android Chrome. Check that the site security panel reports a secure connection. Record the Android, Chrome, GUI, and OMP versions. Use the desktop's pairing invitation and compare the code displayed in Chrome. Approve only `view`, `create_sessions`, and `session_actions`. Confirm that the workbench opens, a reload retains the lease, a withheld scope is refused, and the invitation cannot be reused. Keep codes, invitation fragments, cookies, and credentials out of the record.

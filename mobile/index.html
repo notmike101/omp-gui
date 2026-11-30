@@ -519,6 +519,14 @@
           <p id="terminal-target" class="muted" hidden></p>
           <p id="terminal-status" role="status" class="muted"></p>
           <div id="terminal-surface" aria-label="Terminal output"></div>
+          <form id="terminal-line-form" hidden>
+            <label for="terminal-line">Terminal line</label>
+            <div class="actions">
+              <input id="terminal-line" type="text" maxlength="4095" autocomplete="off"
+                autocapitalize="off" spellcheck="false" enterkeyhint="send">
+              <button type="submit">Send line</button>
+            </div>
+          </form>
           <div id="terminal-actions" class="actions" hidden>
             <button type="button" data-key="escape">Esc</button>
             <button type="button" data-key="tab">Tab</button>

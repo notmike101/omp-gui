@@ -6,6 +6,7 @@
   const target = $("terminal-target");
   const select = $("terminal-list");
   const shellPicker = $("terminal-shell");
+  const line = $("terminal-line");
   const base = "/v1/terminals";
   let shell, assets, rows = [], reading = false, readTimer, resizeTimer;
   const terminalPath = (id) => `${base}/${encode(id)}`;
@@ -49,6 +50,7 @@
     rows = [];
     select.replaceChildren();
     surface.replaceChildren();
+    line.value = "";
     status.textContent = "";
     render();
   }
@@ -77,6 +79,8 @@
     target.hidden = !shell;
     target.textContent = shell?.target || "";
     $("terminal-actions").hidden = !shell || shell.removed;
+    $("terminal-line-form").hidden = !shell || shell.closed || shell.stopping;
+    if (!shell || shell.closed) line.value = "";
     $("terminal-close").textContent = shell?.closed ? "Remove terminal" : "Stop terminal";
     $("terminal-close").hidden = !(shell?.closed || supports("terminal-terminate") && !shell?.stopping);
     for (const key of document.querySelectorAll("[data-key]")) key.hidden = Boolean(shell?.closed || shell?.stopping);
@@ -117,6 +121,7 @@
       return;
     }
     if (shell?.id === id) return;
+    line.value = "";
     if (shell) {
       clearTimeout(shell.inputTimer);
       shell.term.dispose();
@@ -237,6 +242,11 @@
       shell: shellPicker.value, cols: 80, rows: 24,
     });
     await open(created.id);
+  });
+  onForm("terminal-line-form", () => {
+    if (!shell || shell.closed || shell.stopping || !visible()) return;
+    input(shell, {text: line.value + "\r"});
+    line.value = "";
   });
   select.addEventListener("change", () => run(() => connect(select.value)));
   $("terminal-refresh").addEventListener("click", () => run(load, $("terminal-refresh")));

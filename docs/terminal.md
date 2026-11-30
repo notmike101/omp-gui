@@ -50,6 +50,8 @@ remove(&self, id: TerminalId) -> io::Result<()>
 Run `cargo test --locked --lib terminal::tests`. The synthetic Windows test opens a real ConPTY, answers the cursor query, sends PowerShell keystrokes, and verifies the literal cwd, resized console dimensions, normal exit status, forced termination, and cleanup on manager drop. Unit tests cover byte-cursor loss and the WSL and OMP launch argument structure.
 ## Saved OMP history in the terminal
 
+On a phone, use **Terminal line** and **Send line** to enter a command with the device keyboard. The terminal surface still accepts direct keystrokes. The buttons below it send Escape, Tab, Ctrl+C, Up, and Down to the running process.
+
 The host can open a saved, detached session in the interactive OMP TUI using its canonical history, primary root, recorded model and context roots. This gives extension workflows that require the TUI access to the same saved work. A fresh OMP terminal still opens an independent session.
 
 Detach a settled engine first. The host checks the OMP session lease before launching the TUI and reserves that history while the terminal is registered. Exit OMP and remove the exited terminal before reopening the session in the workbench. Opening saved history does not request a new turn. The real Windows fixture checks that the saved exchange appears in the TUI and that a second writer is refused.

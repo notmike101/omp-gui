@@ -28,7 +28,10 @@ parser.add_argument("scratch", type=Path, help="new directory for this test")
 parser.add_argument("--verify-tls", action="store_true", help="verify LAN HTTPS from Windows and exit")
 parser.add_argument("--exercise", action="store_true", help="run the remote acceptance over verified LAN HTTPS")
 parser.add_argument("--tls-from", type=Path, help="reuse certificates from an earlier disposable LAN fixture")
+parser.add_argument("--port", type=int, default=0, help="reuse a fixture port, or let Windows choose one")
 args = parser.parse_args()
+if not 0 <= args.port <= 65535:
+    parser.error("port must be between 0 and 65535")
 private_lans = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
 if not any(args.lan_ipv4 in ipaddress.IPv4Network(block) for block in private_lans):
     parser.error("choose the workstation's private LAN IPv4 address")
@@ -140,7 +143,7 @@ class Proxy(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-with http.server.ThreadingHTTPServer((ip, 0),Proxy) as proxy, http.server.ThreadingHTTPServer(('127.0.0.1',0),SyntheticModel) as model:
+with http.server.ThreadingHTTPServer((ip, args.port),Proxy) as proxy, http.server.ThreadingHTTPServer(('127.0.0.1',0),SyntheticModel) as model:
     authority = f'{ip}:{proxy.server_port}'
     origin = 'https://'+authority
     with socket.socket() as free:
@@ -171,7 +174,10 @@ with http.server.ThreadingHTTPServer((ip, 0),Proxy) as proxy, http.server.Thread
     try:
         host.request('/v1/workspaces',{'project':'Synthetic LAN','name':'Android acceptance','paths':[str(workspace)]})
         desktop = subprocess.Popen([desktop_exe], cwd=workspace, env=env)
-        (root/'ready.json').write_text(json.dumps({'origin':origin,'pid':desktop.pid,'host':host.process.pid,'remote_port':remote_port}))
+        (root/'ready.json').write_text(json.dumps({
+            'origin': origin, 'pid': desktop.pid, 'host': host.process.pid,
+            'remote_port': remote_port, 'model_port': model.server_port,
+        }))
         print(f'LAN proxy ready at {origin}', flush=True)
         print("Android user CA:", certificates / "OMP-LAN-acceptance-CA.crt", flush=True)
         if args.verify_tls or args.exercise:
