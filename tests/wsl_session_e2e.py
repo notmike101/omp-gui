@@ -206,7 +206,7 @@ def terminal_smoke(request, scope, repo, distro):
     print("PASS WSL terminal input, canonical cwd, exit and removal", flush=True)
 
 
-def exercise(executable, scratch, env, data, linux, distro, fixture, selected, repo, terminal, managed):
+def exercise(executable, scratch, env, data, linux, distro, fixture, selected, repo, port, terminal, managed):
     with host_process(executable, scratch, env, data) as request:
         windows = request("/v1/engine")["engine"]
         assert windows["environment"] == "windows"
@@ -233,6 +233,30 @@ def exercise(executable, scratch, env, data, linux, distro, fixture, selected, r
         assert releases["external_installation"]["resolved_path"] == selected
         assert releases["external_installation"]["owner"] == "Guest fixture manager"
         assert not releases.get("external_check")
+
+        provider_route = "/v1/providers/custom"
+        catalog_route = "/v1/providers?" + urlencode(scope)
+        baseline = request(catalog_route)
+        custom = "omp-gui-custom/fixture-model"
+        configuration = fixture + "/agent/models.yml"
+        keys = ("synthetic-wsl-initial", "synthetic-wsl-rotated")
+        for credential in keys:
+            saved = request(provider_route, {
+                **scope, "confirmed": True, "base_url": f"http://127.0.0.1:{port}/v1",
+                "model_id": "fixture-model", "context_window": 32768, "max_tokens": 1024,
+                "api_key": credential,
+            })
+            assert any(model["selector"] == custom for model in saved["models"])
+            assert all(key not in json.dumps(saved) for key in keys)
+            assert credential in linux("cat", "--", configuration)
+        assert keys[0] not in linux("cat", "--", configuration)
+        assert request("/v1/providers/check", {**scope, "confirmed": True, "model": custom}) == {
+            "ok": True, "model": custom,
+        }
+        removed = request(provider_route, {**scope, "confirmed": True}, method="DELETE")
+        assert removed == baseline and request(catalog_route) == baseline
+        assert all(key not in linux("cat", "--", configuration) for key in keys)
+        print("PASS WSL provider create, rotate, check and removal returned the original guest catalog", flush=True)
 
         if managed:
             alternate = fixture + "/slow engine"
@@ -322,9 +346,9 @@ def exercise(executable, scratch, env, data, linux, distro, fixture, selected, r
         assert not request(base + "/events")["attached"]
         def completed_requests():
             rows = linux("cat", "--", fixture + "/model requests").splitlines()
-            return rows if len(rows) >= 2 else None
+            return rows if "tool-result" in rows else None
 
-        count = wait_for(completed_requests, "two recorded guest model requests")
+        count = wait_for(completed_requests, "recorded guest session requests")
         assert [kind for kind in count if kind != "auxiliary"] == ["tool-request", "tool-result"], count
         print("PASS exact WSL OMP selection, Linux Git review, real prompt and settlement", flush=True)
 
@@ -469,7 +493,7 @@ def main():
                        OMP_GUI_EDITOR_RESULT=str(scratch / "editor-args.txt"))
             executable = shutil.copy2(host, scratch / "omp-host.exe")
             exercise(executable, scratch, env, data, linux, args.distro, fixture, selected, repo,
-                     args.terminal, args.managed)
+                     port, args.terminal, args.managed)
     finally:
         assert linux("readlink", "-f", "--", fixture).strip() == fixture
         linux("rm", "-rf", "--", fixture)
