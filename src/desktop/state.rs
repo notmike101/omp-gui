@@ -60,10 +60,41 @@ impl Theme {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct Accessibility {
+    pub high_contrast: bool,
+    pub reduced_motion: bool,
+}
+
+impl Accessibility {
+    pub fn with_system(self, system: Self) -> Self {
+        Self {
+            high_contrast: self.high_contrast || system.high_contrast,
+            reduced_motion: self.reduced_motion || system.reduced_motion,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct RootView {
+    pub session: Option<String>,
+    pub side_tab: SideTab,
+    pub event_log: bool,
+    pub staged: bool,
+    pub split_diff: bool,
+    pub file_path: String,
+    pub editor_line: u32,
+    pub review_file: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct ViewState {
     pub theme: Theme,
+    pub accessibility: Accessibility,
+    pub root_views: HashMap<String, RootView>,
     pub selected: Selection,
     pub session: Option<String>,
     pub navigator_open: bool,
@@ -81,6 +112,8 @@ impl Default for ViewState {
     fn default() -> Self {
         Self {
             theme: Theme::System,
+            accessibility: Accessibility::default(),
+            root_views: HashMap::new(),
             selected: Selection::default(),
             session: None,
             navigator_open: true,

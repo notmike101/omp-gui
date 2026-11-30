@@ -7,6 +7,7 @@ pub(super) struct Transcript {
     pub cursor: u64,
     pub epoch: String,
     pub attached: bool,
+    pub detached: bool,
     pub messages: Vec<Message>,
     pub events: VecDeque<(u64, Value)>,
     pub dialogs: VecDeque<Value>,
@@ -41,6 +42,7 @@ impl Transcript {
         self.queued.iter_mut().for_each(Vec::clear);
         self.snapshot_ready = false;
         self.context_usage = None;
+        self.detached = false;
     }
 
     pub fn apply(&mut self, seq: u64, mut event: Value) {

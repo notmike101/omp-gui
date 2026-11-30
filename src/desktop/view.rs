@@ -67,6 +67,18 @@ impl Desktop {
                                 self.open_providers();
                                 ui.close();
                             }
+                            if let Some(root) = self.selected_root() {
+                                let details = format!(
+                                    "{} · {}\nOMP loads this environment’s provider extensions and may open the workstation browser.",
+                                    root.environment, root.path
+                                );
+                                if ui.add_enabled(self.hello.is_some() && !self.connecting, Button::new("Provider sign-in…"))
+                                    .on_hover_text(details).clicked()
+                                {
+                                    self.provider_login();
+                                    ui.close();
+                                }
+                            }
                             if ui
                                 .add_enabled(
                                     self.hello.is_some()
@@ -82,7 +94,7 @@ impl Desktop {
                                 .add_enabled(self.hello.is_some(), Button::new("Manage OMP"))
                                 .clicked()
                             {
-                                self.http(Reply::Engine, "/v1/engine", None, None);
+                                self.open_engine();
                                 ui.close();
                             }
                             if ui
@@ -122,6 +134,28 @@ impl Desktop {
                                     ui.ctx().set_theme(theme.preference());
                                     ui.close();
                                 }
+                            }
+                            ui.separator();
+                            let system = self.system_accessibility;
+                            let preference = &mut self.local.view.accessibility;
+                            let mut contrast = preference.high_contrast || system.high_contrast;
+                            let mut motion = preference.reduced_motion || system.reduced_motion;
+                            let contrast_changed = ui.add_enabled(
+                                !system.high_contrast,
+                                egui::Checkbox::new(&mut contrast, "High contrast"),
+                            ).on_disabled_hover_text("Enabled by Windows").changed();
+                            let motion_changed = ui.add_enabled(
+                                !system.reduced_motion,
+                                egui::Checkbox::new(&mut motion, "Reduce motion"),
+                            ).on_disabled_hover_text("Enabled by Windows").changed();
+                            if contrast_changed {
+                                preference.high_contrast = contrast;
+                            }
+                            if motion_changed {
+                                preference.reduced_motion = motion;
+                            }
+                            if contrast_changed || motion_changed {
+                                render::apply_accessibility(ui.ctx(), preference.with_system(system));
                             }
                         });
                         if let Some(hello) = &self.hello {
@@ -352,7 +386,6 @@ impl Desktop {
             self.local.view.navigator_scroll = navigation.state.clamped_offset().y;
         }
         if let Some(root) = root_selection {
-            self.local.view.session = None;
             self.auto_select = false;
             self.choose_root(root);
         }
@@ -388,10 +421,11 @@ impl Desktop {
             });
             return;
         };
-        let attached = self
-            .transcripts
-            .get(&session.id)
-            .is_some_and(|item| item.attached);
+        let transcript = self.transcripts.get(&session.id);
+        let attached = transcript.is_some_and(|item| item.attached);
+        let held = self.terminals.holds(&session.id);
+        let detached = transcript.is_some_and(|item| item.detached);
+        let has_messages = transcript.is_some_and(|item| !item.messages.is_empty());
         let session_route = format!("/v1/sessions/{}", api::segment(&session.id));
         Panel::top("session-header")
             .exact_size(70.0)
@@ -444,7 +478,7 @@ impl Desktop {
                             }
                             if ui
                                 .add_enabled(
-                                    !attached,
+                                    !attached && !held,
                                     Button::new(if session.archived {
                                         "Restore session"
                                     } else {
@@ -461,11 +495,24 @@ impl Desktop {
                                 );
                                 ui.close();
                             }
-                            if ui.button("Refresh transcript").clicked() {
+                            if ui.add_enabled(!session.archived && !held,
+                                Button::new(if detached { "Reattach in workbench" } else { "Refresh transcript" }),
+                            ).clicked() {
                                 self.hydrate(&session.id);
                                 ui.close();
                             }
-                            if !session.archived {
+                            if !session.archived
+                                && ui.add_enabled(
+                                    self.can_resume_terminal(&session),
+                                    Button::new("Open same saved history in OMP TUI…"),
+                                ).on_disabled_hover_text(
+                                    "Save a turn and detach the engine before opening its history in the TUI."
+                                ).clicked()
+                            {
+                                self.resume_terminal(&session);
+                                ui.close();
+                            }
+                            if !session.archived && !held {
                                 if ui
                                     .add_enabled(
                                         !busy(&session.status),
@@ -506,7 +553,7 @@ impl Desktop {
                                 self.export_session(&session.id);
                                 ui.close();
                             }
-                            if ui.button("Compact context").clicked() {
+                            if ui.add_enabled(attached && !held, Button::new("Compact context")).clicked() {
                                 self.action(&session.id, "compact", json!({}));
                                 ui.close();
                             }
@@ -541,6 +588,21 @@ impl Desktop {
         if session.archived {
             render::frame(ui, BASE, 18).show(ui, |ui| {
                 ui.label("This session is archived. Restore it from the Session menu to continue.");
+            });
+            return;
+        }
+        if held || detached {
+            Panel::bottom("terminal-handoff").frame(render::frame(ui, BASE, 14)).show(ui, |ui| {
+                ui.label(if held {
+                    "This history is open in the OMP TUI. Exit OMP, then remove its terminal to reattach."
+                } else {
+                    "Engine detached. Use Session to reattach or open the same saved history in the OMP TUI."
+                });
+            });
+            render::frame(ui, BASE, 18).show(ui, |ui| {
+                if has_messages {
+                    self.show_transcript(ui, &session.id);
+                }
             });
             return;
         }
@@ -659,6 +721,14 @@ impl Desktop {
                 .inner;
             if std::mem::take(&mut self.focus_composer) {
                 response.request_focus();
+            }
+            if response.has_focus() && render::high_contrast(ui.ctx()) {
+                ui.painter().rect_stroke(
+                    response.rect.expand(2.0),
+                    4,
+                    ui.visuals().selection.stroke,
+                    egui::StrokeKind::Outside,
+                );
             }
             self.drafts_dirty |= response.changed();
             if response.has_focus()
@@ -1427,6 +1497,10 @@ impl Desktop {
                 .default_width(440.0)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(ctx, |ui| {
+                    ui.strong(&self.engine_environment);
+                    if let Some(error) = data["release_probe_error"].as_str() {
+                        ui.label(RichText::new(error).color(render::tint(ui, RED)));
+                    }
                     let info = &data["engine"];
                     for key in ["version", "path", "error"] {
                         if let Some(value) = info[key].as_str() {
@@ -1507,22 +1581,41 @@ impl Desktop {
                             }
                         }
                     }
-                    input(ui, "Absolute OMP executable path", &mut self.engine_path);
+                    let windows = self.engine_environment == "windows";
+                    let changing = self.engine_request.is_some() || self.engine_confirm.is_some();
+                    input(
+                        ui,
+                        if windows {
+                            "Absolute OMP executable path"
+                        } else {
+                            "Absolute Linux OMP executable path"
+                        },
+                        &mut self.engine_path,
+                    );
+                    let path = self.engine_path.trim();
+                    let valid_path = if windows {
+                        Path::new(path).is_absolute()
+                    } else {
+                        path.starts_with('/') && path != "/"
+                    };
+                    let rollback = data["rollback_available"].as_bool().unwrap_or_else(|| {
+                        !data["previous"].is_null() || data["rollback_to_existing"] == true
+                    });
                     ui.horizontal(|ui| {
-                        if ui.button("Install pinned…").clicked() {
+                        if ui
+                            .add_enabled(!changing, Button::new("Install pinned…"))
+                            .clicked()
+                        {
                             self.engine_confirm = Some(("install", json!({"confirmed": true})));
                         }
                         if ui
-                            .add_enabled(!data["previous"].is_null(), Button::new("Roll back…"))
+                            .add_enabled(!changing && rollback, Button::new("Roll back…"))
                             .clicked()
                         {
                             self.engine_confirm = Some(("rollback", json!({"confirmed": true})));
                         }
                         if ui
-                            .add_enabled(
-                                Path::new(self.engine_path.trim()).is_absolute(),
-                                Button::new("Set path…"),
-                            )
+                            .add_enabled(!changing && valid_path, Button::new("Set path…"))
                             .clicked()
                         {
                             self.engine_confirm = Some((
@@ -1535,28 +1628,13 @@ impl Desktop {
             if !open {
                 self.engine = None;
                 self.release_check = None;
+                self.engine_confirm = None;
+                if self.engine_request.is_none() {
+                    self.engine_scope = None;
+                }
             } else if check_release {
                 let id = uuid::Uuid::new_v4().to_string();
-                let selection = &self.local.view.selected;
-                let wsl = self
-                    .workspaces
-                    .iter()
-                    .find(|workspace| workspace.id == selection.workspace)
-                    .and_then(|workspace| {
-                        workspace
-                            .roots
-                            .iter()
-                            .find(|root| root.id == selection.root)
-                    })
-                    .is_some_and(|root| root.environment.starts_with("wsl"));
-                let query = if wsl {
-                    vec![
-                        ("workspace_id", selection.workspace.clone()),
-                        ("root_id", selection.root.clone()),
-                    ]
-                } else {
-                    Vec::new()
-                };
+                let query = self.engine_query();
                 if self.enqueue(api::Request::Http {
                     reply: Reply::EngineRelease(id.clone()),
                     path: "/v1/engine/releases".into(),
@@ -1567,7 +1645,7 @@ impl Desktop {
                 }
             }
         }
-        if let Some((operation, data)) = self.engine_confirm.take() {
+        if let Some((operation, mut data)) = self.engine_confirm.take() {
             let mut open = true;
             let mut confirm = false;
             egui::Window::new("Confirm OMP change")
@@ -1575,6 +1653,7 @@ impl Desktop {
                 .collapsible(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(ctx, |ui| {
+                    ui.strong(&self.engine_environment);
                     ui.label(match operation {
                         "install" => "Install the pinned OMP release?",
                         "rollback" => "Restore the previous OMP release?",
@@ -1586,12 +1665,19 @@ impl Desktop {
                     confirm = ui.button("Confirm").clicked();
                 });
             if confirm {
-                self.http(
-                    Reply::EngineChanged,
+                if let Some(scope) = &self.engine_scope {
+                    data["workspace_id"] = json!(scope.workspace);
+                    data["root_id"] = json!(scope.root);
+                }
+                let id = uuid::Uuid::new_v4();
+                if self.http(
+                    Reply::EngineChanged(id),
                     format!("/v1/engine/{operation}"),
                     None,
                     Some(data),
-                );
+                ) {
+                    self.engine_request = Some(id);
+                }
             } else if open {
                 self.engine_confirm = Some((operation, data));
             }

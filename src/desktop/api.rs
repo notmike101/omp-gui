@@ -140,6 +140,7 @@ pub(super) struct Session {
     pub cwd: String,
     pub archived: bool,
     pub pinned: bool,
+    pub omp_file: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -244,8 +245,8 @@ pub(super) enum Reply {
     Detach(String),
     ShutdownPreview,
     ShutdownConfirm,
-    Engine,
-    EngineChanged,
+    Engine(uuid::Uuid),
+    EngineChanged(uuid::Uuid),
     EngineRelease(String),
     Providers,
     ProviderSaved,
@@ -332,7 +333,8 @@ impl Worker {
                         };
                         if matches!(
                             reply,
-                            Reply::EngineChanged
+                            Reply::EngineChanged(_)
+                                | Reply::Engine(_)
                                 | Reply::EngineRelease(_)
                                 | Reply::Environments
                                 | Reply::Management(_)

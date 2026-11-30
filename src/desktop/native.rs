@@ -391,3 +391,55 @@ mod picker {
         Err("The file picker is available on Windows".into())
     }
 }
+
+pub(super) fn system_accessibility() -> super::state::Accessibility {
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+
+        const SPI_GETHIGHCONTRAST: u32 = 0x0042;
+        const SPI_GETCLIENTAREAANIMATION: u32 = 0x1042;
+        const HCF_HIGHCONTRASTON: u32 = 1;
+
+        #[repr(C)]
+        struct HighContrast {
+            size: u32,
+            flags: u32,
+            scheme: *mut u16,
+        }
+
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn SystemParametersInfoW(action: u32, size: u32, value: *mut c_void, flags: u32)
+            -> i32;
+        }
+
+        let mut high = HighContrast {
+            size: std::mem::size_of::<HighContrast>() as u32,
+            flags: 0,
+            scheme: std::ptr::null_mut(),
+        };
+        let mut animations = 1i32;
+        // Both SPI actions read into these output buffers. Neither writes to Windows settings.
+        let read_high = unsafe {
+            SystemParametersInfoW(SPI_GETHIGHCONTRAST, high.size, (&raw mut high).cast(), 0)
+        };
+        let read_motion = unsafe {
+            SystemParametersInfoW(
+                SPI_GETCLIENTAREAANIMATION,
+                0,
+                (&raw mut animations).cast(),
+                0,
+            )
+        };
+        super::state::Accessibility {
+            high_contrast: read_high != 0 && high.flags & HCF_HIGHCONTRASTON != 0,
+            reduced_motion: read_motion != 0 && animations == 0,
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        super::state::Accessibility::default()
+    }
+}

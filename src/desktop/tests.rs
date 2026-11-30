@@ -280,3 +280,84 @@ fn context_usage_requires_both_upstream_values() {
         );
     }
 }
+
+#[test]
+fn project_roots_restore_independent_views() {
+    use super::{
+        SideTab,
+        state::{RootView, ViewState},
+    };
+    let mut state = ViewState::default();
+    state.root_views.insert(
+        "alpha".into(),
+        RootView {
+            session: Some("alpha-session".into()),
+            side_tab: SideTab::Files,
+            file_path: "notes.txt".into(),
+            editor_line: 7,
+            ..Default::default()
+        },
+    );
+    state.root_views.insert(
+        "beta".into(),
+        RootView {
+            session: Some("beta-session".into()),
+            split_diff: true,
+            ..Default::default()
+        },
+    );
+    let encoded = serde_json::to_vec(&state).unwrap();
+    let restored: ViewState = serde_json::from_slice(&encoded).unwrap();
+    assert_eq!(restored.root_views["alpha"].file_path, "notes.txt");
+    assert_eq!(restored.root_views["alpha"].side_tab, SideTab::Files);
+    assert_eq!(
+        restored.root_views["beta"].session.as_deref(),
+        Some("beta-session")
+    );
+    assert!(restored.root_views["beta"].split_diff);
+    let legacy: ViewState =
+        serde_json::from_str(r#"{"session":"legacy","split_diff":true}"#).unwrap();
+    assert!(legacy.root_views.is_empty());
+    assert_eq!(legacy.session.as_deref(), Some("legacy"));
+}
+
+#[test]
+fn accessibility_styles_raise_contrast_and_disable_motion() {
+    use super::render::{self, BASE, TEXT};
+    for theme in [eframe::egui::Theme::Dark, eframe::egui::Theme::Light] {
+        let style = render::desktop_style(theme, true, true);
+        let dark = theme == eframe::egui::Theme::Dark;
+        assert_eq!(style.visuals.panel_fill, render::contrast(dark, BASE));
+        assert_eq!(
+            style.visuals.override_text_color,
+            Some(render::contrast(dark, TEXT))
+        );
+        assert!(style.visuals.selection.stroke.width >= 2.0);
+        assert_eq!(style.animation_time, 0.0);
+        assert_eq!(
+            style.scroll_animation,
+            eframe::egui::style::ScrollAnimation::none()
+        );
+        assert_eq!(style.spacing.scroll.kinetic.decay_time, 0.0);
+        assert!(!style.spacing.scroll.kinetic.rubber_band);
+    }
+}
+
+#[test]
+fn terminal_resume_requires_saved_detached_session_and_no_existing_terminal() {
+    use super::{api::Session, terminal::can_resume};
+    let mut session: Session = serde_json::from_value(json!({
+        "id":"synthetic","workspace_id":"w","root_id":"r","name":"Synthetic","status":"detached",
+        "cwd":"fixture","archived":false,"pinned":false,"omp_file":"fixture.jsonl"
+    }))
+    .unwrap();
+    assert!(can_resume(&session, Some(false), false));
+    assert!(!can_resume(&session, Some(true), false));
+    assert!(!can_resume(&session, None, false));
+    assert!(!can_resume(&session, Some(false), true));
+    session.archived = true;
+    assert!(!can_resume(&session, Some(false), false));
+    session.archived = false;
+    session.omp_file = None;
+    assert!(!can_resume(&session, Some(false), false));
+}

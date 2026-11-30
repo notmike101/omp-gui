@@ -22,6 +22,7 @@ pub(super) struct Terminal {
     root_id: String,
     cwd: String,
     shell: String,
+    session_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -87,13 +88,89 @@ pub(super) struct Terminals {
     screens: HashMap<String, Screen>,
     selected: Option<String>,
     starting: bool,
+    resuming: Option<String>,
     closing: bool,
     pub expanded: bool,
     next_poll: Option<Instant>,
     next_resize: Option<Instant>,
 }
 
+impl Terminals {
+    pub fn holds(&self, session: &str) -> bool {
+        self.resuming.as_deref() == Some(session)
+            || self
+                .entries
+                .iter()
+                .any(|terminal| terminal.session_id.as_deref() == Some(session))
+    }
+}
+
+pub(super) fn can_resume(session: &api::Session, attached: Option<bool>, held: bool) -> bool {
+    !session.archived
+        && !held
+        && attached == Some(false)
+        && session
+            .omp_file
+            .as_deref()
+            .is_some_and(|path| !path.is_empty())
+}
+
 impl Desktop {
+    pub(super) fn can_resume_terminal(&self, session: &api::Session) -> bool {
+        self.hello.is_some()
+            && !self.connecting
+            && !self.terminals.starting
+            && can_resume(
+                session,
+                self.transcripts
+                    .get(&session.id)
+                    .filter(|transcript| !transcript.epoch.is_empty())
+                    .map(|transcript| transcript.attached),
+                self.terminals.holds(&session.id),
+            )
+    }
+
+    pub(super) fn resume_terminal(&mut self, session: &api::Session) {
+        if self.can_resume_terminal(session)
+            && self.http(
+                Reply::TerminalCreated,
+                "/v1/terminals/resume",
+                None,
+                Some(
+                    json!({"id": Uuid::new_v4(), "session_id": session.id, "cols": 80, "rows": 24}),
+                ),
+            )
+        {
+            self.terminals.starting = true;
+            self.terminals.resuming = Some(session.id.clone());
+        }
+    }
+
+    pub(super) fn provider_login(&mut self) {
+        let selected = &self.local.view.selected;
+        if self.hello.is_some()
+            && !self.connecting
+            && !self.terminals.starting
+            && !selected.root.is_empty()
+        {
+            self.terminals.starting = self.http(
+                Reply::TerminalCreated, "/v1/terminals/provider-login", None,
+                Some(json!({"id": Uuid::new_v4(), "workspace_id": selected.workspace, "root_id": selected.root,
+                    "cols": 80, "rows": 24})),
+            );
+        }
+    }
+
+    pub(super) fn selected_root(&self) -> Option<&api::Root> {
+        let selected = &self.local.view.selected;
+        self.workspaces
+            .iter()
+            .find(|workspace| workspace.id == selected.workspace)?
+            .roots
+            .iter()
+            .find(|root| root.id == selected.root)
+    }
+
     pub(super) fn terminal_poll(&mut self, now: Instant) {
         if self.local.view.side_tab != SideTab::Terminal
             || !self.local.view.side_open
@@ -141,7 +218,27 @@ impl Desktop {
             }
             Reply::TerminalCreated => {
                 self.terminals.starting = false;
-                let terminal: Terminal = Self::decode(result)?;
+                let resuming = self.terminals.resuming.take();
+                let terminal: Terminal = match Self::decode(result) {
+                    Ok(terminal) => terminal,
+                    Err(error) => {
+                        if resuming.is_some() {
+                            self.http(Reply::Terminals, "/v1/terminals", None, None);
+                        }
+                        return Err(error);
+                    }
+                };
+                if (terminal.session_id.is_some() || terminal.shell == "omp-login")
+                    && terminal.workspace_id == self.local.view.selected.workspace
+                    && terminal.root_id == self.local.view.selected.root
+                {
+                    self.local.view.side_tab = SideTab::Terminal;
+                    self.local.view.side_open = true;
+                    self.review_error = None;
+                    self.loading_side = false;
+                    self.request_number += 1;
+                    self.terminals.next_poll = None;
+                }
                 self.terminals.selected = Some(terminal.id.clone());
                 self.terminals
                     .screens
@@ -256,7 +353,11 @@ impl Desktop {
             for entry in entries.iter().filter(|entry| {
                 entry.workspace_id == selected_root.workspace && entry.root_id == selected_root.root
             }) {
-                let name = if entry.shell == "omp" {
+                let name = if entry.session_id.is_some() {
+                    "OMP · same saved history"
+                } else if entry.shell == "omp-login" {
+                    "Provider sign-in"
+                } else if entry.shell == "omp" {
                     "OMP CLI"
                 } else {
                     "PowerShell"
@@ -285,6 +386,24 @@ impl Desktop {
             );
             return;
         };
+        if let Some(entry) = self
+            .terminals
+            .entries
+            .iter()
+            .find(|terminal| terminal.id == id)
+        {
+            if entry.session_id.is_some() {
+                ui.label("Same saved history. Exit OMP and remove this terminal before reattaching in the workbench.");
+            } else if entry.shell == "omp-login" {
+                if let Some(root) = self.selected_root() {
+                    ui.label(format!(
+                        "Provider sign-in · {} · {}",
+                        root.environment, root.path
+                    ));
+                }
+                ui.label("OMP loads provider extensions for this environment and may open the workstation browser.");
+            }
+        }
         let screen = self.terminals.screens.entry(id.clone()).or_default();
         let mut close = false;
         let mut interrupt = false;
@@ -377,6 +496,9 @@ fn draw_screen(ui: &mut Ui, id: &str, state: &mut Screen) -> (Vec<u8>, (u16, u16
     });
     let view = ui.available_size().max(egui::vec2(80.0, 65.0));
     let (rect, response) = ui.allocate_exact_size(view, Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Pane, !state.ended, "Terminal screen")
+    });
     let response = response.on_hover_cursor(egui::CursorIcon::Text);
     if response.clicked() && !state.ended {
         response.request_focus();
@@ -402,6 +524,26 @@ fn draw_screen(ui: &mut Ui, id: &str, state: &mut Screen) -> (Vec<u8>, (u16, u16
     }
     let screen = state.parser.screen();
     let focused = response.has_focus();
+    let (cursor_row, cursor_col) = screen.cursor_position();
+    let cursor = origin
+        + egui::vec2(
+            f32::from(cursor_col) * size.x,
+            f32::from(cursor_row) * size.y,
+        );
+    if focused && !state.ended {
+        let to_global = ui
+            .ctx()
+            .layer_transform_to_global(ui.layer_id())
+            .unwrap_or_default();
+        ui.output_mut(|output| {
+            output.ime = Some(egui::output::IMEOutput {
+                purpose: egui::IMEPurpose::Normal,
+                rect: to_global * rect,
+                cursor_rect: to_global * egui::Rect::from_min_size(cursor, egui::vec2(1.0, size.y)),
+                should_interrupt_composition: false,
+            })
+        });
+    }
     let bytes = if focused && !state.ended {
         ui.input(|input| {
             terminal_bytes(
@@ -414,7 +556,26 @@ fn draw_screen(ui: &mut Ui, id: &str, state: &mut Screen) -> (Vec<u8>, (u16, u16
         Vec::new()
     };
     let painter = ui.painter().with_clip_rect(rect);
-    painter.rect_filled(rect, 5.0, BASE);
+    let contrast = super::render::high_contrast(ui.ctx());
+    // The terminal grid uses a dark surface in either workbench theme.
+    let (base, text, accent) = if contrast {
+        (
+            super::render::contrast(true, BASE),
+            super::render::contrast(true, TEXT),
+            super::render::contrast(true, ACCENT),
+        )
+    } else {
+        (BASE, TEXT, ACCENT)
+    };
+    painter.rect_filled(rect, 5.0, base);
+    if focused && contrast {
+        painter.rect_stroke(
+            rect,
+            5.0,
+            egui::Stroke::new(2.0, accent),
+            egui::StrokeKind::Inside,
+        );
+    }
     let (rows, cols) = screen.size();
     for row in 0..rows.min(desired.1) {
         for col in 0..cols.min(desired.0) {
@@ -426,12 +587,12 @@ fn draw_screen(ui: &mut Ui, id: &str, state: &mut Screen) -> (Vec<u8>, (u16, u16
             }
             let pos = origin + egui::vec2(f32::from(col) * size.x, f32::from(row) * size.y);
             let width = if cell.is_wide() { size.x * 2.0 } else { size.x };
-            let mut bg = palette(cell.bgcolor(), BASE);
-            let mut fg = palette(cell.fgcolor(), TEXT);
+            let mut bg = palette(cell.bgcolor(), base);
+            let mut fg = palette(cell.fgcolor(), text);
             if cell.inverse() {
                 std::mem::swap(&mut bg, &mut fg);
             }
-            if bg != BASE {
+            if bg != base {
                 painter.rect_filled(
                     egui::Rect::from_min_size(pos, egui::vec2(width, size.y)),
                     0.0,
@@ -454,12 +615,10 @@ fn draw_screen(ui: &mut Ui, id: &str, state: &mut Screen) -> (Vec<u8>, (u16, u16
         }
     }
     if !state.ended && !screen.hide_cursor() && screen.scrollback() == 0 {
-        let (row, col) = screen.cursor_position();
-        let pos = origin + egui::vec2(f32::from(col) * size.x, f32::from(row) * size.y);
         painter.vline(
-            pos.x,
-            pos.y..=pos.y + size.y,
-            egui::Stroke::new(if focused { 2.0 } else { 1.0 }, ACCENT),
+            cursor.x,
+            cursor.y..=cursor.y + size.y,
+            egui::Stroke::new(if focused { 2.0 } else { 1.0 }, accent),
         );
     }
     if !bytes.is_empty() {
@@ -513,7 +672,9 @@ fn terminal_bytes(events: &[Event], application_cursor: bool, bracketed_paste: b
     let mut bytes = Vec::new();
     for event in events {
         match event {
-            Event::Text(text) => bytes.extend_from_slice(text.as_bytes()),
+            Event::Text(text) | Event::Ime(egui::ImeEvent::Commit(text)) => {
+                bytes.extend_from_slice(text.as_bytes())
+            }
             Event::Paste(text) => {
                 if bracketed_paste {
                     bytes.extend_from_slice(b"\x1b[200~");
@@ -590,6 +751,18 @@ fn terminal_bytes(events: &[Event], application_cursor: bool, bracketed_paste: b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_encodes_committed_ime_text_without_sending_preedit() {
+        let events = [
+            Event::Ime(egui::ImeEvent::Preedit {
+                text: "draft".into(),
+                active_range_chars: None,
+            }),
+            Event::Ime(egui::ImeEvent::Commit("日本語".into())),
+        ];
+        assert_eq!(terminal_bytes(&events, false, false), "日本語".as_bytes());
+    }
 
     #[test]
     fn terminal_applies_cursor_movement_across_output_chunks() {

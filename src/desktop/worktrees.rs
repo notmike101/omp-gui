@@ -26,6 +26,7 @@ struct Worktree {
     path: String,
     branch: String,
     merge_ref: String,
+    environment: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -242,10 +243,10 @@ impl Desktop {
                     ui.label("Workspace unavailable");
                 }
                 if let Some(source) = source {
-                    ui.label(format!("Source checkout · {}", source.path));
-                    if source.environment != "windows" {
-                        ui.label("Creation requires a native Windows Git checkout.");
-                    }
+                    ui.label(format!(
+                        "Source checkout · {} · {}",
+                        source.environment, source.path
+                    ));
                 } else {
                     ui.label("Source checkout unavailable");
                 }
@@ -253,8 +254,7 @@ impl Desktop {
                     if ui.add_enabled(ready, Button::new("Refresh")).clicked() {
                         operation = Some(Operation::List);
                     }
-                    let can_create =
-                        ready && source.is_some_and(|root| root.environment == "windows");
+                    let can_create = ready && source.is_some();
                     if ui
                         .add_enabled(can_create, Button::new("Create worktree"))
                         .clicked()
@@ -262,7 +262,7 @@ impl Desktop {
                         operation = Some(Operation::Create);
                     }
                     if view.pending.is_some() {
-                        ui.spinner();
+                        ui.label("Working…");
                     }
                 });
                 if let Some(error) = &view.error {
@@ -277,7 +277,11 @@ impl Desktop {
                         for worktree in worktrees {
                             ui.push_id(worktree.id, |ui| {
                                 ui.label(RichText::new(&worktree.branch).strong());
-                                ui.label(&worktree.path);
+                                if let Some(environment) = &worktree.environment {
+                                    ui.label(format!("{environment} · {}", worktree.path));
+                                } else {
+                                    ui.label(&worktree.path);
+                                }
                                 if ui
                                     .add_enabled(ready, Button::new("Preview cleanup"))
                                     .clicked()
@@ -292,6 +296,9 @@ impl Desktop {
                 if let Some(preview) = &view.preview {
                     let id = preview.worktree.id;
                     ui.heading("Confirm cleanup");
+                    if let Some(environment) = &preview.worktree.environment {
+                        ui.label(environment);
+                    }
                     ui.label(&preview.worktree.path);
                     ui.label(format!("Branch · {}", preview.worktree.branch));
                     ui.label(format!("Base · {}", preview.worktree.merge_ref));

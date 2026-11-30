@@ -395,8 +395,8 @@ impl Desktop {
                     if let Some(session) = self.sessions.iter().find(|row| row.id == id).cloned() {
                         self.choose_session(&session);
                     } else {
-                        self.local.view.session = Some(id);
                         self.choose_root(target);
+                        self.set_session(Some(id));
                         self.refresh();
                     }
                 } else if !self.form_pending {

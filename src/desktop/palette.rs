@@ -31,6 +31,11 @@ impl Desktop {
             ..Palette::default()
         };
         if let Some(session) = self.local.view.session.clone()
+            && !self.terminals.holds(&session)
+            && !self
+                .transcripts
+                .get(&session)
+                .is_some_and(|transcript| transcript.detached)
             && self
                 .sessions
                 .iter()
@@ -185,7 +190,6 @@ impl Desktop {
             match command {
                 Command::Session(session) => self.choose_session(&session),
                 Command::Root(root) => {
-                    self.local.view.session = None;
                     self.auto_select = false;
                     self.choose_root(root);
                 }

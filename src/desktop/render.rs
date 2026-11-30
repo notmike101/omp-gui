@@ -26,8 +26,42 @@ fn light(color: Color32) -> Color32 {
     }
 }
 
+pub(super) fn contrast(dark: bool, color: Color32) -> Color32 {
+    match (dark, color) {
+        (true, BASE) => Color32::BLACK,
+        (true, SIDEBAR) => Color32::from_gray(14),
+        (true, CARD) => Color32::from_gray(28),
+        (true, LINE | MUTED) => Color32::from_gray(224),
+        (true, TEXT) => Color32::WHITE,
+        (true, ACCENT) => Color32::from_rgb(255, 229, 106),
+        (true, GREEN) => Color32::from_rgb(155, 255, 184),
+        (true, RED) => Color32::from_rgb(255, 175, 173),
+        (false, BASE) => Color32::WHITE,
+        (false, SIDEBAR) => Color32::from_gray(245),
+        (false, CARD) => Color32::from_gray(232),
+        (false, LINE | MUTED) => Color32::from_gray(40),
+        (false, TEXT) => Color32::BLACK,
+        (false, ACCENT) => Color32::from_rgb(22, 56, 119),
+        (false, GREEN) => Color32::from_rgb(0, 77, 43),
+        (false, RED) => Color32::from_rgb(115, 11, 18),
+        _ => color,
+    }
+}
+
+fn contrast_id() -> egui::Id {
+    egui::Id::unique("desktop-high-contrast")
+}
+
+pub(super) fn high_contrast(ctx: &egui::Context) -> bool {
+    ctx.data_mut(|data| data.get_temp(contrast_id()))
+        .unwrap_or(false)
+}
+
 pub(super) fn tint(ui: &Ui, color: Color32) -> Color32 {
-    if ui.visuals().dark_mode {
+    let dark = ui.visuals().dark_mode;
+    if high_contrast(ui.ctx()) {
+        contrast(dark, color)
+    } else if dark {
         color
     } else {
         light(color)
@@ -46,46 +80,100 @@ pub(super) fn card(ui: &Ui, color: Color32, margin: i8) -> egui::Frame {
         .stroke(egui::Stroke::new(1.0, tint(ui, LINE)))
 }
 
-pub(super) fn install(ctx: &egui::Context) {
-    let mut styling = egui::Style::default();
-    styling.spacing.item_spacing = egui::vec2(8.0, 8.0);
-    styling.spacing.button_padding = egui::vec2(9.0, 5.0);
-    styling.spacing.interact_size.y = 26.0;
-    styling.spacing.scroll.bar_width = 6.0;
-    let mut v = egui::Visuals::dark();
-    v.override_text_color = Some(TEXT);
-    v.panel_fill = BASE;
-    v.extreme_bg_color = BASE;
-    v.window_fill = SIDEBAR;
-    v.faint_bg_color = CARD;
-    v.hyperlink_color = ACCENT;
-    v.selection.bg_fill = Color32::from_rgb(71, 61, 113);
-    v.widgets.noninteractive.bg_stroke.color = LINE;
-    v.widgets.inactive.bg_fill = CARD;
-    v.widgets.inactive.weak_bg_fill = CARD;
-    v.widgets.inactive.bg_stroke.color = LINE;
-    v.widgets.hovered.bg_fill = Color32::from_rgb(54, 52, 65);
-    v.widgets.hovered.weak_bg_fill = v.widgets.hovered.bg_fill;
-    v.widgets.active.bg_fill = Color32::from_rgb(66, 61, 88);
-    v.widgets.active.weak_bg_fill = v.widgets.active.bg_fill;
-    v.widgets.open.bg_fill = CARD;
-    v.widgets.open.weak_bg_fill = CARD;
-    styling.visuals = v;
-    let mut light_style = styling.clone();
-    let mut light_visuals = egui::Visuals::light();
-    light_visuals.override_text_color = Some(light(TEXT));
-    light_visuals.panel_fill = light(BASE);
-    light_visuals.window_fill = light(SIDEBAR);
-    light_visuals.extreme_bg_color = light(BASE);
-    light_visuals.faint_bg_color = light(CARD);
-    light_visuals.hyperlink_color = light(ACCENT);
-    light_visuals.selection.bg_fill = Color32::from_rgb(220, 208, 251);
-    light_visuals.widgets.noninteractive.bg_stroke.color = light(LINE);
-    light_style.visuals = light_visuals;
-    ctx.set_style_of(egui::Theme::Dark, styling);
-    ctx.set_style_of(egui::Theme::Light, light_style);
-    ctx.set_theme(egui::ThemePreference::System);
+pub(super) fn desktop_style(
+    theme: egui::Theme,
+    high_contrast: bool,
+    reduced_motion: bool,
+) -> egui::Style {
+    let dark = theme == egui::Theme::Dark;
+    let mut style = egui::Style::default();
+    style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+    style.spacing.button_padding = egui::vec2(9.0, 5.0);
+    style.spacing.interact_size.y = 26.0;
+    style.spacing.scroll.bar_width = if high_contrast { 10.0 } else { 6.0 };
+    let palette = |color| {
+        if high_contrast {
+            contrast(dark, color)
+        } else if dark {
+            color
+        } else {
+            light(color)
+        }
+    };
+    let v = &mut style.visuals;
+    *v = if dark {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    };
+    v.override_text_color = Some(palette(TEXT));
+    v.panel_fill = palette(BASE);
+    v.extreme_bg_color = palette(BASE);
+    v.window_fill = palette(SIDEBAR);
+    v.faint_bg_color = palette(CARD);
+    v.hyperlink_color = palette(ACCENT);
+    v.widgets.noninteractive.bg_stroke.color = palette(LINE);
+    v.selection.bg_fill = match (dark, high_contrast) {
+        (true, true) => Color32::from_rgb(64, 53, 0),
+        (false, true) => Color32::from_rgb(204, 219, 255),
+        (true, false) => Color32::from_rgb(71, 61, 113),
+        (false, false) => Color32::from_rgb(220, 208, 251),
+    };
+    if dark || high_contrast {
+        v.widgets.inactive.bg_fill = palette(CARD);
+        v.widgets.inactive.weak_bg_fill = palette(CARD);
+        v.widgets.inactive.bg_stroke.color = palette(LINE);
+        v.widgets.hovered.bg_fill = if high_contrast {
+            palette(CARD)
+        } else {
+            Color32::from_rgb(54, 52, 65)
+        };
+        v.widgets.hovered.weak_bg_fill = v.widgets.hovered.bg_fill;
+        v.widgets.active.bg_fill = if high_contrast {
+            v.selection.bg_fill
+        } else {
+            Color32::from_rgb(66, 61, 88)
+        };
+        v.widgets.active.weak_bg_fill = v.widgets.active.bg_fill;
+        v.widgets.open.bg_fill = palette(CARD);
+        v.widgets.open.weak_bg_fill = palette(CARD);
+    }
+    if high_contrast {
+        let focus = egui::Stroke::new(2.0, palette(ACCENT));
+        v.selection.stroke = focus;
+        v.widgets.hovered.bg_stroke = focus;
+        v.widgets.active.bg_stroke = focus;
+        v.widgets.open.bg_stroke.color = palette(LINE);
+        v.widgets.noninteractive.fg_stroke.color = palette(TEXT);
+        v.widgets.inactive.fg_stroke.color = palette(TEXT);
+        v.widgets.hovered.fg_stroke.color = palette(TEXT);
+        v.widgets.active.fg_stroke.color = palette(TEXT);
+        v.widgets.open.fg_stroke.color = palette(TEXT);
+        v.error_fg_color = palette(RED);
+        v.warn_fg_color = palette(ACCENT);
+        style.spacing.scroll.foreground_color = true;
+    }
+    if reduced_motion {
+        style.animation_time = 0.0;
+        style.scroll_animation = egui::style::ScrollAnimation::none();
+        style.spacing.scroll.kinetic.decay_time = 0.0;
+        style.spacing.scroll.kinetic.rubber_band = false;
+        style.visuals.text_cursor.blink = false;
+    }
+    style
+}
 
+pub(super) fn apply_accessibility(ctx: &egui::Context, settings: super::state::Accessibility) {
+    ctx.data_mut(|data| data.insert_temp(contrast_id(), settings.high_contrast));
+    for theme in [egui::Theme::Dark, egui::Theme::Light] {
+        ctx.set_style_of(
+            theme,
+            desktop_style(theme, settings.high_contrast, settings.reduced_motion),
+        );
+    }
+}
+
+pub(super) fn install(ctx: &egui::Context) {
     if let Some(windows) = std::env::var_os("WINDIR") {
         let path = std::path::PathBuf::from(windows).join("Fonts");
         let mut fonts = egui::FontDefinitions::default();
@@ -102,6 +190,20 @@ pub(super) fn install(ctx: &egui::Context) {
                     .entry(family)
                     .or_default()
                     .insert(0, name.to_owned());
+            }
+        }
+        for (name, file) in [
+            ("MS Gothic", "msgothic.ttc"),
+            ("Malgun Gothic", "malgun.ttf"),
+            ("Microsoft YaHei", "msyh.ttc"),
+        ] {
+            if let Ok(data) = std::fs::read(path.join(file)) {
+                fonts
+                    .font_data
+                    .insert(name.into(), egui::FontData::from_owned(data).into());
+                for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                    fonts.families.entry(family).or_default().push(name.into());
+                }
             }
         }
         ctx.set_fonts(fonts);
@@ -128,7 +230,11 @@ pub(super) fn code(ui: &mut Ui, body: &str, diff: bool) {
             TextFormat {
                 font_id: FontId::monospace(13.0),
                 color: tint(ui, color),
-                background,
+                background: if high_contrast(ui.ctx()) {
+                    Color32::TRANSPARENT
+                } else {
+                    background
+                },
                 line_height: Some(18.0),
                 ..Default::default()
             },
@@ -436,7 +542,11 @@ pub(super) fn split_diff(ui: &mut Ui, rows: &[DiffRow<'_>]) {
                             TextFormat {
                                 font_id: FontId::monospace(13.0),
                                 color: tint(ui, color),
-                                background,
+                                background: if high_contrast(ui.ctx()) {
+                                    Color32::TRANSPARENT
+                                } else {
+                                    background
+                                },
                                 line_height: Some(18.0),
                                 ..Default::default()
                             },
