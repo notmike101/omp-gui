@@ -1644,6 +1644,12 @@ impl Desktop {
                                 }
                                 let external = &release["external_installation"];
                                 if external.is_object() {
+                                    if let Some(path) = external["launcher_path"].as_str()
+                                        && Some(path) != release["path"].as_str()
+                                        && Some(path) != external["resolved_path"].as_str()
+                                    {
+                                        render::text(ui, &format!("Launcher · {path}"));
+                                    }
                                     if let Some(path) = external["resolved_path"].as_str()
                                         && Some(path) != release["path"].as_str()
                                     {
@@ -1651,6 +1657,9 @@ impl Desktop {
                                     }
                                     let owner = external["owner"].as_str().unwrap_or("Unconfirmed");
                                     ui.label(format!("Installation owner · {owner}"));
+                                    if let Some(path) = external["manager_path"].as_str() {
+                                        render::text(ui, &format!("Manager executable · {path}"));
+                                    }
                                     if let Some(remediation) = external["remediation"].as_str() {
                                         ui.label(remediation);
                                     }

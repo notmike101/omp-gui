@@ -46,6 +46,12 @@ pub struct WslTarget {
     user: WslUser,
 }
 
+pub(crate) struct ExternalOmp {
+    pub launcher: String,
+    pub resolved: String,
+    pub manifest: Vec<u8>,
+}
+
 impl WslTarget {
     pub fn new(distribution: &str, directory: &str, user: WslUser) -> io::Result<Self> {
         if distribution.starts_with('-')
@@ -122,13 +128,15 @@ impl WslTarget {
         &self,
         executable: &str,
         manifest_limit: u64,
-    ) -> io::Result<(String, Vec<u8>)> {
+    ) -> io::Result<ExternalOmp> {
         let script = r#"
             launcher=$1
             if [ "$launcher" = omp ]; then launcher=$(command -v omp) || exit 1; fi
+            dir=$(readlink -f -- "$(dirname -- "$launcher")") || exit 1
+            launcher=$dir/$(basename -- "$launcher")
             resolved=$(readlink -f -- "$launcher") || exit 1
             [ -f "$resolved" ] || exit 1
-            printf '%s\0' "$resolved"
+            printf '%s\0%s\0' "$launcher" "$resolved"
             manifest=$(dirname -- "$(dirname -- "$resolved")")/manager.json
             if [ -f "$manifest" ]; then head -c "$2" -- "$manifest" || :; fi
         "#;
@@ -138,14 +146,67 @@ impl WslTarget {
                 .arg((manifest_limit + 1).to_string()),
             "WSL external OMP ownership probe",
         )?;
-        let separator = output
-            .iter()
-            .position(|byte| *byte == 0)
-            .ok_or_else(|| invalid("WSL did not return the resolved OMP path"))?;
-        Ok((
-            linux_path_output(&output[..separator])?,
-            output[separator + 1..].to_vec(),
-        ))
+        let mut fields = output.splitn(3, |byte| *byte == 0);
+        let (Some(launcher), Some(resolved), Some(manifest)) =
+            (fields.next(), fields.next(), fields.next())
+        else {
+            return Err(invalid(
+                "WSL did not return the OMP launcher and resolved path",
+            ));
+        };
+        Ok(ExternalOmp {
+            launcher: linux_path_output(launcher)?,
+            resolved: linux_path_output(resolved)?,
+            manifest: manifest.to_vec(),
+        })
+    }
+
+    pub(crate) fn bun_installation(&self, omp: &ExternalOmp) -> io::Result<String> {
+        let script = r#"
+            bun=$(command -v bun) || exit 1
+            case "$bun" in /*) ;; *) exit 1 ;; esac
+            bin=$("$bun" pm bin -g) || exit 1
+            bin=$(readlink -f -- "$bin") || exit 1
+            [ "$1" = "$bin/omp" ] && [ -L "$1" ] || exit 1
+            listing=$("$bun" pm ls -g) || exit 1
+            first=$(printf '%s\n' "$listing" | head -n 1)
+            case "$first" in /*" node_modules ("*" installed)") ;; *) exit 1 ;; esac
+            global=${first%" node_modules ("*}
+            case "$global" in /*) ;; *) exit 1 ;; esac
+            package=$(readlink -f -- "$global/node_modules/@oh-my-pi/pi-coding-agent") || exit 1
+            [ -f "$package/package.json" ] || exit 1
+            manager=$(readlink -f -- "$bun") || exit 1
+            printf '%s\0%s\0' "$manager" "$package"
+            head -c 65537 -- "$package/package.json"
+        "#;
+        let output = capture(
+            self.command("/bin/sh")?
+                .args(["-c", script, "omp-gui", &omp.launcher]),
+            "WSL Bun ownership probe",
+        )?;
+        let mut fields = output.splitn(3, |byte| *byte == 0);
+        let (Some(manager), Some(package), Some(manifest)) =
+            (fields.next(), fields.next(), fields.next())
+        else {
+            return Err(invalid("WSL Bun did not identify the package"));
+        };
+        let package = linux_path_output(package)?;
+        let metadata: serde_json::Value = serde_json::from_slice(manifest)
+            .map_err(|_| invalid("The WSL OMP package manifest is invalid"))?;
+        let entry = omp
+            .resolved
+            .strip_prefix(&package)
+            .and_then(|path| path.strip_prefix('/'));
+        if manifest.len() > 65536
+            || metadata["name"] != "@oh-my-pi/pi-coding-agent"
+            || entry.is_none()
+            || metadata["bin"]["omp"].as_str() != entry
+        {
+            return Err(invalid(
+                "The WSL Bun global package does not own the selected OMP entry",
+            ));
+        }
+        linux_path_output(manager)
     }
 
     /// Translates a Windows path in this distro. The returned PathBuf represents a Linux path.

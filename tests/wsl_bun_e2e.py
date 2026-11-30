@@ -1,0 +1,122 @@
+"""Verify WSL Bun ownership and an exact-pin update in a disposable glibc distro."""
+
+import argparse
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+from urllib.parse import urlencode
+
+from host_e2e import Host
+
+
+PIN = "19.3.0"
+PREVIOUS = "19.2.0"
+BIN = "/usr/local/bin"
+PACKAGES = ("pi-coding-agent", "pi-natives", "pi-natives-linux-x64")
+
+
+def exercise(host_exe, bun_exe, distro):
+    base = ["wsl.exe", "--distribution", distro]
+
+    def guest(*args, data=None, timeout=30, env=None):
+        return subprocess.run([*base, "--exec", *args], input=data, env=env,
+                              capture_output=True, timeout=timeout, check=True).stdout.decode("utf-8")
+
+    assert guest("id", "-u").strip() == "0", "Use a disposable distro whose default user is root"
+    assert guest("uname", "-m").strip() == "x86_64" and guest("getconf", "GNU_LIBC_VERSION").startswith("glibc ")
+    for name in ("omp", "bun"):
+        guest("/bin/sh", "-c", 'test ! -e "$1" && test ! -L "$1" && ! command -v "$2" >/dev/null',
+              "fixture", f"{BIN}/{name}", name)
+
+    home = guest("mktemp", "-d", "/var/tmp/omp-bun-XXXXXXXX").strip()
+    assert re.fullmatch(r"/var/tmp/omp-bun-[A-Za-z0-9]{8}", home)
+    fixture_env = {
+        "BUN_INSTALL_GLOBAL_DIR": home + "/global", "BUN_INSTALL_BIN": BIN,
+        "BUN_INSTALL_CACHE_DIR": home + "/cache", "XDG_CONFIG_HOME": home + "/config",
+        "NPM_CONFIG_USERCONFIG": home + "/config/npmrc", "PI_CODING_AGENT_DIR": home + "/agent",
+    }
+    env = {key: value for key, value in os.environ.items()
+           if key.upper() in {"SYSTEMROOT", "WINDIR", "COMSPEC", "SYSTEMDRIVE", "PATH", "PATHEXT", "TEMP", "TMP"}}
+    env.update(fixture_env, WSLENV=":".join(f"{name}/u" for name in fixture_env))
+    package_dir = f"{home}/global/node_modules/@oh-my-pi/pi-coding-agent"
+    marker = home + "/agent/fixture.txt"
+
+    def verify(version):
+        assert guest("omp", "--version", env=env).strip() == f"omp/{version}"
+        for package in PACKAGES:
+            manifest = guest("cat", "--", f"{home}/global/node_modules/@oh-my-pi/{package}/package.json")
+            assert json.loads(manifest)["version"] == version
+        assert guest("cat", "--", marker) == "Keep this synthetic OMP profile\n"
+
+    def install(version):
+        guest("bun", "install", "-g", "--no-cache", "--ignore-scripts",
+              "--registry=https://registry.npmjs.org/",
+              *(f"@oh-my-pi/{name}@{version}" for name in PACKAGES), env=env, timeout=180)
+        verify(version)
+
+    @contextmanager
+    def launch(scratch, name, variables):
+        host = Host(host_exe, {**variables, "OMP_GUI_DATA_DIR": str(scratch / name)}, scratch)
+        try:
+            yield host
+        finally:
+            try:
+                host.close()
+            finally:
+                host.kill()
+
+    def releases(host):
+        workspace = host.request("/v1/workspaces", {"project": "Fixture", "name": "WSL Bun", "roots": [
+            {"path": home + "/workspace", "environment": f"wsl:{distro}"},
+        ]})
+        path = "/v1/engine/releases?" + urlencode({"workspace_id": workspace["id"], "root_id": workspace["roots"][0]["id"]})
+        return path, host.request(path)
+
+    try:
+        guest("mkdir", "--", *(home + "/" + name for name in ("global", "cache", "config", "agent", "workspace", "other")))
+        guest("/bin/sh", "-c", 'umask 077; cat > "$1" && chmod 700 "$1"', "fixture", home + "/bun", data=bun_exe.read_bytes())
+        guest("ln", "-sT", "--", home + "/bun", BIN + "/bun")
+        guest("touch", "--", fixture_env["NPM_CONFIG_USERCONFIG"])
+        guest("/bin/sh", "-c", 'printf "%s\\n" "$2" > "$1"', "fixture", marker, "Keep this synthetic OMP profile")
+        assert guest("bun", "--version", env=env).strip() == "1.4.4"
+        install(PREVIOUS)
+        entry = guest("readlink", "-f", "--", BIN + "/omp").strip()
+        assert entry.startswith(package_dir + "/"), entry
+        with tempfile.TemporaryDirectory(prefix="omp-wsl-bun-host-") as temp:
+            scratch = Path(temp)
+            with launch(scratch, "mismatched", {**env, "BUN_INSTALL_GLOBAL_DIR": home + "/other"}) as host:
+                _, status = releases(host)
+                assert status["installed"] == PREVIOUS
+                assert status["external_installation"]["owner"] is None, status["external_installation"]
+            with launch(scratch, "bound", env) as host:
+                route, status = releases(host)
+                assert status["installed"] == PREVIOUS
+                info = status["external_installation"]
+                assert info["owner"] == "Bun" and info["manager_path"] == home + "/bun", info
+                assert info["launcher_path"] == BIN + "/omp" and info["resolved_path"] == entry, info
+                assert f"@oh-my-pi/pi-natives-linux-x64@{PIN}" in info["remediation"], info
+                print("PASS WSL release check bound the launcher to the original Bun tree and rejected a mismatched tree.", flush=True)
+                install(PIN)
+                refreshed = host.request(route)
+                assert refreshed["installed"] == PIN and refreshed["probe_error"] is None, refreshed
+                assert refreshed["external_installation"]["resolved_path"] == entry
+                print("PASS the original WSL Bun install upgraded in place, preserved the OMP profile and re-probed at the pin.", flush=True)
+    finally:
+        for name, target in (("omp", package_dir + "/"), ("bun", home + "/bun")):
+            guest("/bin/sh", "-c", 'if [ -L "$1" ]; then case "$(readlink -f -- "$1")" in "$2"*) rm -- "$1";; esac; fi',
+                  "fixture", f"{BIN}/{name}", target)
+        assert guest("readlink", "-f", "--", home).strip() == home
+        guest("rm", "-rf", "--", home)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("host", type=Path)
+    parser.add_argument("bun", type=Path, help="Verified Bun 1.4.4 Linux x64 glibc executable on Windows")
+    parser.add_argument("distro", help="Disposable x64 glibc distro with no OMP or Bun on PATH")
+    args = parser.parse_args()
+    exercise(args.host.resolve(strict=True), args.bun.resolve(strict=True), args.distro)

@@ -170,18 +170,49 @@ pub(super) fn status(root: &Root, target: &WslTarget, selection: &WslSelection) 
     })
 }
 
-pub(super) fn external_installation(
-    target: &WslTarget,
-    executable: Option<&str>,
-) -> ExternalInstallation {
-    let Some((resolved, manifest)) =
-        executable.and_then(|path| target.external_installation(path, MANAGER_LIMIT).ok())
-    else {
+pub(super) fn external_installation(target: &WslTarget, executable: &str) -> ExternalInstallation {
+    let Ok(omp) = target.external_installation(executable, MANAGER_LIMIT) else {
         return ExternalInstallation::describe(None, None);
     };
-    let owner = manager_name(&manifest)
-        .or_else(|| resolved.starts_with("/nix/store/").then(|| "Nix".into()));
-    ExternalInstallation::describe(Some(PathBuf::from(resolved)), owner)
+    let mut owner = manager_name(&omp.manifest);
+    let mut manager_path = None;
+    let nix = omp.resolved.starts_with("/nix/store/");
+    if owner.is_none() && nix {
+        owner = Some("Nix".into());
+    }
+    if owner.is_none()
+        && omp.launcher != omp.resolved
+        && omp
+            .resolved
+            .contains("/node_modules/@oh-my-pi/pi-coding-agent/")
+        && let Ok(bun) = target.bun_installation(&omp)
+    {
+        owner = Some("Bun".into());
+        manager_path = Some(bun);
+    }
+    let mut installation = ExternalInstallation::describe(Some(PathBuf::from(omp.resolved)), owner);
+    installation.launcher_path = Some(omp.launcher);
+    if nix {
+        installation.remediation = "Update the Nix profile or flake input that provides this launcher, then recheck it in this distro. Use the app-managed pin if the updated profile selects an incompatible version.".into();
+    }
+    if let Some(bun) = manager_path {
+        installation.remediation = match linux::release(target).map(|release| release.asset) {
+            Ok("omp-linux-x64") => bun_remediation("linux-x64"),
+            Ok("omp-linux-arm64") => bun_remediation("linux-arm64"),
+            Ok("omp-linux-musl-x64" | "omp-linux-musl-arm64") => format!(
+                "The pinned OMP Bun packages require glibc. Select the app-managed musl build of OMP {PINNED_VERSION} in this distro.",
+            ),
+            _ => "Check the Linux architecture and C library before updating through Bun, or use the app-managed pin.".into(),
+        };
+        installation.manager_path = Some(bun);
+    }
+    installation
+}
+
+fn bun_remediation(platform: &str) -> String {
+    format!(
+        "Close OMP processes using this launcher. In this distro as the same user, use the original Bun configuration and run `bun install -g --no-cache --ignore-scripts @oh-my-pi/pi-coding-agent@{PINNED_VERSION} @oh-my-pi/pi-natives@{PINNED_VERSION} @oh-my-pi/pi-natives-{platform}@{PINNED_VERSION}`. Then check this launcher again."
+    )
 }
 
 pub(super) enum Operation {

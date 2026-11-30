@@ -46,6 +46,8 @@ The managed directory and executable must resolve to the distro user’s real pa
 
 Selections are shared between roots in the same registered distro. Status returns the target’s `engine.path` as a Linux path or `omp`, the guest release metadata when detected, and `rollback_available`. `POST /v1/engine/path` accepts an absolute Linux path for a WSL target. Install and path selection retain the prior selection, including the initial distro PATH executable. A retry of the same release keeps that prior selection. Rollback requires the pinned version and revalidates the retained managed bytes or previous external executable before saving the selection. The new selection applies to newly started engines, interactive OMP terminals, history operations, provider setup and OMP resource management.
 
+For a Bun-managed WSL installation, the release check identifies the launcher and its package entry, verifies that Bun's global bin and package tree own that link, and displays the resolved Bun executable. For glibc x64 or ARM64 it shows the exact package versions to install with the original manager in that distro. Complete the upgrade in Bun and use **Check OMP version and releases** again. The native Linux npm add-on requires glibc, so the musl remediation points to the verified app-managed musl build. Installations under the Nix store identify the original flake input or profile as the place to update. [Pinned OMP updater](https://github.com/can1357/oh-my-pi/blob/v19.3.0/packages/coding-agent/src/cli/update-cli.ts) · [Bun global installation settings](https://bun.com/docs/runtime/bunfig#install-globaldir)
+
 If a managed path becomes missing, corrupt, or belongs to a replaced distro, select or roll back to a working engine. An interrupted transfer may leave an unreferenced `.stage-*` directory inside the managed directory. Clear such directories only after the corresponding installer has stopped.
 
 ## Verification
@@ -66,3 +68,9 @@ For a disposable WSL distro with the required runtime libraries installed, set `
 This test checks the official Linux asset through installation, an independent probe, and reuse of the verified copy. The published copy remains in the disposable distro.
 
 The live WSL session harness also covers side-by-side activation from an external 19.2.0 to managed 19.3.0. It checks a new RPC process against the managed binary, leaves the old executable on PATH for standalone use, and verifies that rollback to the incompatible version is rejected. See the `--upgrade-from-19-2` instructions in [WSL acceptance](wsl.md).
+
+The Bun fixture uses a disposable glibc x64 WSL distro with no OMP or Bun on PATH and a verified Linux glibc Bun 1.4.4 binary. It tests original-manager ownership and a manual in-place upgrade through Bun, then checks the same launcher in the host. [Bun 1.4.4 release](https://github.com/oven-sh/bun/releases/tag/bun-v1.4.4)
+
+```powershell
+py -3 -B tests/wsl_bun_e2e.py <omp-host.exe> <linux-bun> <disposable-distro>
+```

@@ -2867,10 +2867,14 @@ async function checkEngineRelease() {
     if (result.path) status.append(elem("p", `Selected executable · ${result.path}`));
     const external = result.external_installation;
     if (external) {
+      if (external.launcher_path && external.launcher_path !== result.path && external.launcher_path !== external.resolved_path) {
+        status.append(elem("p", `Launcher · ${external.launcher_path}`));
+      }
       if (external.resolved_path && external.resolved_path !== result.path) {
         status.append(elem("p", `Resolved executable · ${external.resolved_path}`));
       }
       status.append(elem("p", `Installation owner · ${external.owner || "Unconfirmed"}`));
+      if (external.manager_path) status.append(elem("p", `Manager executable · ${external.manager_path}`));
       if (external.remediation) status.append(elem("p", external.remediation));
     }
     if (result.bun_update) {

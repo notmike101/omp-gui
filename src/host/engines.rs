@@ -14,8 +14,12 @@ const MANAGER_LIMIT: u64 = 8192;
 #[derive(Serialize)]
 struct ExternalInstallation {
     resolved_path: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    launcher_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    manager_path: Option<String>,
     owner: Option<String>,
-    remediation: &'static str,
+    remediation: String,
 }
 
 impl ExternalInstallation {
@@ -27,8 +31,10 @@ impl ExternalInstallation {
         };
         Self {
             resolved_path,
+            launcher_path: None,
+            manager_path: None,
             owner,
-            remediation,
+            remediation: remediation.into(),
         }
     }
 
@@ -371,7 +377,7 @@ pub(super) async fn releases(
             if let Some((target, selection)) = target.as_ref().zip(selection.as_ref()) {
                 let engine = selection.inspect(target, environment);
                 let external = (engine.source != "app-managed").then(|| {
-                    wsl::external_installation(target, engine.version.as_ref().map(|_| engine.path.as_str()))
+                    wsl::external_installation(target, &engine.path)
                 });
                 (engine.version, engine.error, engine.source, external, Some(PathBuf::from(engine.path)))
             } else {
