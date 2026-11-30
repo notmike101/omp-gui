@@ -48,6 +48,44 @@ pub(super) fn contrast(dark: bool, color: Color32) -> Color32 {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct SystemContrast {
+    pub background: Color32,
+    pub foreground: Color32,
+    pub link: Color32,
+    pub highlight: Color32,
+}
+
+impl SystemContrast {
+    fn color(self, token: Color32) -> Color32 {
+        match token {
+            BASE | SIDEBAR | CARD => self.background,
+            ACCENT if contrast_ratio(self.link, self.background) >= 4.5 => self.link,
+            TEXT | MUTED | LINE | GREEN | RED | ACCENT => self.foreground,
+            _ => token,
+        }
+    }
+
+    fn selection(self) -> Color32 {
+        // egui retains the original text color inside a selection.
+        [1.0, 0.66, 0.33, 0.18, 0.09]
+            .into_iter()
+            .map(|amount| self.background.lerp_to_gamma(self.highlight, amount))
+            .find(|fill| contrast_ratio(*fill, self.foreground) >= 4.5)
+            .unwrap_or(self.background)
+    }
+}
+
+fn luminance(color: Color32) -> f32 {
+    let color = egui::Rgba::from(color);
+    0.2126 * color.r() + 0.7152 * color.g() + 0.0722 * color.b()
+}
+
+pub(super) fn contrast_ratio(one: Color32, two: Color32) -> f32 {
+    let (one, two) = (luminance(one), luminance(two));
+    (one.max(two) + 0.05) / (one.min(two) + 0.05)
+}
+
 fn contrast_id() -> egui::Id {
     egui::Id::unique("desktop-high-contrast")
 }
@@ -57,9 +95,16 @@ pub(super) fn high_contrast(ctx: &egui::Context) -> bool {
         .unwrap_or(false)
 }
 
+pub(super) fn system_contrast(ctx: &egui::Context) -> Option<SystemContrast> {
+    ctx.data_mut(|data| data.get_temp::<Option<SystemContrast>>(contrast_id().with("windows")))
+        .flatten()
+}
+
 pub(super) fn tint(ui: &Ui, color: Color32) -> Color32 {
     let dark = ui.visuals().dark_mode;
-    if high_contrast(ui.ctx()) {
+    if let Some(system) = system_contrast(ui.ctx()) {
+        system.color(color)
+    } else if high_contrast(ui.ctx()) {
         contrast(dark, color)
     } else if dark {
         color
@@ -84,15 +129,20 @@ pub(super) fn desktop_style(
     theme: egui::Theme,
     high_contrast: bool,
     reduced_motion: bool,
+    system: Option<SystemContrast>,
 ) -> egui::Style {
-    let dark = theme == egui::Theme::Dark;
+    let dark = system.map_or(theme == egui::Theme::Dark, |scheme| {
+        luminance(scheme.background) < luminance(scheme.foreground)
+    });
     let mut style = egui::Style::default();
     style.spacing.item_spacing = egui::vec2(8.0, 8.0);
     style.spacing.button_padding = egui::vec2(9.0, 5.0);
     style.spacing.interact_size.y = 26.0;
     style.spacing.scroll.bar_width = if high_contrast { 10.0 } else { 6.0 };
     let palette = |color| {
-        if high_contrast {
+        if let Some(system) = system {
+            system.color(color)
+        } else if high_contrast {
             contrast(dark, color)
         } else if dark {
             color
@@ -113,11 +163,15 @@ pub(super) fn desktop_style(
     v.faint_bg_color = palette(CARD);
     v.hyperlink_color = palette(ACCENT);
     v.widgets.noninteractive.bg_stroke.color = palette(LINE);
-    v.selection.bg_fill = match (dark, high_contrast) {
-        (true, true) => Color32::from_rgb(64, 53, 0),
-        (false, true) => Color32::from_rgb(204, 219, 255),
-        (true, false) => Color32::from_rgb(71, 61, 113),
-        (false, false) => Color32::from_rgb(220, 208, 251),
+    v.selection.bg_fill = if let Some(system) = system {
+        system.selection()
+    } else {
+        match (dark, high_contrast) {
+            (true, true) => Color32::from_rgb(64, 53, 0),
+            (false, true) => Color32::from_rgb(204, 219, 255),
+            (true, false) => Color32::from_rgb(71, 61, 113),
+            (false, false) => Color32::from_rgb(220, 208, 251),
+        }
     };
     if dark || high_contrast {
         v.widgets.inactive.bg_fill = palette(CARD);
@@ -163,12 +217,21 @@ pub(super) fn desktop_style(
     style
 }
 
-pub(super) fn apply_accessibility(ctx: &egui::Context, settings: super::state::Accessibility) {
-    ctx.data_mut(|data| data.insert_temp(contrast_id(), settings.high_contrast));
+pub(super) fn apply_accessibility(
+    ctx: &egui::Context,
+    settings: super::state::Accessibility,
+    system: super::native::SystemAccessibility,
+) {
+    let high_contrast = settings.high_contrast || system.contrast.is_some();
+    let reduced_motion = settings.reduced_motion || system.reduced_motion;
+    ctx.data_mut(|data| {
+        data.insert_temp(contrast_id(), high_contrast);
+        data.insert_temp(contrast_id().with("windows"), system.contrast);
+    });
     for theme in [egui::Theme::Dark, egui::Theme::Light] {
         ctx.set_style_of(
             theme,
-            desktop_style(theme, settings.high_contrast, settings.reduced_motion),
+            desktop_style(theme, high_contrast, reduced_motion, system.contrast),
         );
     }
 }

@@ -29,7 +29,7 @@ use api::{Files, Hello, Reply, Request, Review, Session, Workspace};
 use eframe::egui;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use state::{Accessibility, ClientState, Draft, RootView, StateStore, ViewState};
+use state::{ClientState, Draft, RootView, StateStore, ViewState};
 use transcript::Transcript;
 use uuid::Uuid;
 
@@ -109,7 +109,7 @@ struct Desktop {
     local: ClientState,
     store: Option<StateStore>,
     saved_view: ViewState,
-    system_accessibility: Accessibility,
+    system_accessibility: native::SystemAccessibility,
     next_accessibility_check: Instant,
     drafts_dirty: bool,
     shared_drafts: shared_draft::SharedDrafts,
@@ -168,10 +168,7 @@ impl Desktop {
         };
         ctx.set_theme(local.view.theme.preference());
         let system_accessibility = native::system_accessibility();
-        render::apply_accessibility(
-            &ctx,
-            local.view.accessibility.with_system(system_accessibility),
-        );
+        render::apply_accessibility(&ctx, local.view.accessibility, system_accessibility);
         let root_view = local
             .view
             .root_views
@@ -864,10 +861,7 @@ impl eframe::App for Desktop {
             let settings = native::system_accessibility();
             if settings != self.system_accessibility {
                 self.system_accessibility = settings;
-                render::apply_accessibility(
-                    ctx,
-                    self.local.view.accessibility.with_system(settings),
-                );
+                render::apply_accessibility(ctx, self.local.view.accessibility, settings);
             }
             self.next_accessibility_check = now + Duration::from_secs(2);
         }

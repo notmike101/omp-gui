@@ -680,8 +680,14 @@ fn draw_screen(ui: &mut Ui, id: &str, state: &mut Screen) -> (Vec<u8>, (u16, u16
     };
     let painter = ui.painter().with_clip_rect(rect);
     let contrast = super::render::high_contrast(ui.ctx());
-    // The terminal grid uses a dark surface in either workbench theme.
-    let (base, text, accent) = if contrast {
+    let system = super::render::system_contrast(ui.ctx());
+    let (base, text, accent) = if let Some(system) = system {
+        (
+            system.background,
+            system.foreground,
+            super::render::tint(ui, ACCENT),
+        )
+    } else if contrast {
         (
             super::render::contrast(true, BASE),
             super::render::contrast(true, TEXT),
@@ -710,8 +716,11 @@ fn draw_screen(ui: &mut Ui, id: &str, state: &mut Screen) -> (Vec<u8>, (u16, u16
             }
             let pos = origin + egui::vec2(f32::from(col) * size.x, f32::from(row) * size.y);
             let width = if cell.is_wide() { size.x * 2.0 } else { size.x };
-            let mut bg = palette(cell.bgcolor(), base);
-            let mut fg = palette(cell.fgcolor(), text);
+            let (mut bg, mut fg) = if system.is_some() {
+                (base, text)
+            } else {
+                (palette(cell.bgcolor(), base), palette(cell.fgcolor(), text))
+            };
             if cell.inverse() {
                 std::mem::swap(&mut bg, &mut fg);
             }

@@ -67,15 +67,6 @@ pub(super) struct Accessibility {
     pub reduced_motion: bool,
 }
 
-impl Accessibility {
-    pub fn with_system(self, system: Self) -> Self {
-        Self {
-            high_contrast: self.high_contrast || system.high_contrast,
-            reduced_motion: self.reduced_motion || system.reduced_motion,
-        }
-    }
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct RootView {

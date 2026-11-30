@@ -392,7 +392,13 @@ mod picker {
     }
 }
 
-pub(super) fn system_accessibility() -> super::state::Accessibility {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct SystemAccessibility {
+    pub contrast: Option<super::render::SystemContrast>,
+    pub reduced_motion: bool,
+}
+
+pub(super) fn system_accessibility() -> SystemAccessibility {
     #[cfg(windows)]
     {
         use std::ffi::c_void;
@@ -400,6 +406,10 @@ pub(super) fn system_accessibility() -> super::state::Accessibility {
         const SPI_GETHIGHCONTRAST: u32 = 0x0042;
         const SPI_GETCLIENTAREAANIMATION: u32 = 0x1042;
         const HCF_HIGHCONTRASTON: u32 = 1;
+        const COLOR_WINDOW: i32 = 5;
+        const COLOR_WINDOWTEXT: i32 = 8;
+        const COLOR_HIGHLIGHT: i32 = 13;
+        const COLOR_HOTLIGHT: i32 = 26;
 
         #[repr(C)]
         struct HighContrast {
@@ -412,6 +422,7 @@ pub(super) fn system_accessibility() -> super::state::Accessibility {
         unsafe extern "system" {
             fn SystemParametersInfoW(action: u32, size: u32, value: *mut c_void, flags: u32)
             -> i32;
+            fn GetSysColor(index: i32) -> u32;
         }
 
         let mut high = HighContrast {
@@ -432,14 +443,25 @@ pub(super) fn system_accessibility() -> super::state::Accessibility {
                 0,
             )
         };
-        super::state::Accessibility {
-            high_contrast: read_high != 0 && high.flags & HCF_HIGHCONTRASTON != 0,
+        let color = |index| {
+            let [red, green, blue, _] = unsafe { GetSysColor(index) }.to_le_bytes();
+            eframe::egui::Color32::from_rgb(red, green, blue)
+        };
+        SystemAccessibility {
+            contrast: (read_high != 0 && high.flags & HCF_HIGHCONTRASTON != 0).then(|| {
+                super::render::SystemContrast {
+                    background: color(COLOR_WINDOW),
+                    foreground: color(COLOR_WINDOWTEXT),
+                    link: color(COLOR_HOTLIGHT),
+                    highlight: color(COLOR_HIGHLIGHT),
+                }
+            }),
             reduced_motion: read_motion != 0 && animations == 0,
         }
     }
 
     #[cfg(not(windows))]
     {
-        super::state::Accessibility::default()
+        SystemAccessibility::default()
     }
 }

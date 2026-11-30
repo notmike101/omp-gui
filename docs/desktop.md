@@ -22,6 +22,8 @@ The native window uses eframe 0.37 with Glow, AccessKit, Windows clipboard integ
 - **Host → Shut down host** first retrieves the affected sessions and terminals. The confirmation sends the displayed session and terminal IDs. Closing the GUI window leaves the host running.
 - **Host → Pair a device** presents a one-time QR URL, local code verification, permissions and revocation when the [HTTPS listener](remote.md) is configured. **Theme** follows the system or selects light or dark. **High contrast** and **Reduce motion** can be enabled independently and also follow Windows accessibility settings. Reduced motion disables workbench animations, kinetic and animated scrolling, and the blinking text cursor.
 
+While Windows contrast is on, the desktop uses the Windows window, text, link and highlight colors. Terminal text uses the Windows foreground and background in this mode, including output that asks for low-contrast ANSI colors. The **Theme** menu labels controls supplied by Windows. When Windows contrast is turned off, the app returns to its selected theme and accessibility preferences. [Windows system colors](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getsyscolor#windows-1011-system-colors)
+
 ## Host connection
 
 The desktop reads `%LOCALAPPDATA%\OMP GUI\host.json`, or `host.json` under `OMP_GUI_DATA_DIR` when set. The descriptor supplies a loopback HTTP origin and bearer token. If no compatible host is available, the desktop launches the sibling `omp-host.exe --host` and waits for its descriptor and v1 hello. Host calls run off the UI thread. Requests carry the bearer directly with redirects and proxy discovery disabled. The descriptor and token stay local.

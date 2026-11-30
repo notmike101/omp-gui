@@ -140,16 +140,17 @@ impl Desktop {
                             ui.separator();
                             let system = self.system_accessibility;
                             let preference = &mut self.local.view.accessibility;
-                            let mut contrast = preference.high_contrast || system.high_contrast;
+                            let system_contrast = system.contrast.is_some();
+                            let mut contrast = preference.high_contrast || system_contrast;
                             let mut motion = preference.reduced_motion || system.reduced_motion;
                             let contrast_changed = ui.add_enabled(
-                                !system.high_contrast,
-                                egui::Checkbox::new(&mut contrast, "High contrast"),
-                            ).on_disabled_hover_text("Enabled by Windows").changed();
+                                !system_contrast,
+                                egui::Checkbox::new(&mut contrast, if system_contrast { "High contrast (Windows)" } else { "High contrast" }),
+                            ).changed();
                             let motion_changed = ui.add_enabled(
                                 !system.reduced_motion,
-                                egui::Checkbox::new(&mut motion, "Reduce motion"),
-                            ).on_disabled_hover_text("Enabled by Windows").changed();
+                                egui::Checkbox::new(&mut motion, if system.reduced_motion { "Reduce motion (Windows)" } else { "Reduce motion" }),
+                            ).changed();
                             if contrast_changed {
                                 preference.high_contrast = contrast;
                             }
@@ -157,7 +158,7 @@ impl Desktop {
                                 preference.reduced_motion = motion;
                             }
                             if contrast_changed || motion_changed {
-                                render::apply_accessibility(ui.ctx(), preference.with_system(system));
+                                render::apply_accessibility(ui.ctx(), *preference, system);
                             }
                         });
                         if let Some(hello) = &self.hello {

@@ -385,7 +385,7 @@ fn project_roots_restore_independent_views() {
 fn accessibility_styles_raise_contrast_and_disable_motion() {
     use super::render::{self, BASE, TEXT};
     for theme in [eframe::egui::Theme::Dark, eframe::egui::Theme::Light] {
-        let style = render::desktop_style(theme, true, true);
+        let style = render::desktop_style(theme, true, true, None);
         let dark = theme == eframe::egui::Theme::Dark;
         assert_eq!(style.visuals.panel_fill, render::contrast(dark, BASE));
         assert_eq!(
@@ -401,6 +401,26 @@ fn accessibility_styles_raise_contrast_and_disable_motion() {
         assert_eq!(style.spacing.scroll.kinetic.decay_time, 0.0);
         assert!(!style.spacing.scroll.kinetic.rubber_band);
     }
+}
+
+#[test]
+fn windows_contrast_colors_override_brightness_and_keep_selection_readable() {
+    use super::render;
+    use eframe::egui::{Color32, Theme};
+    let system = render::SystemContrast {
+        background: Color32::BLACK,
+        foreground: Color32::YELLOW,
+        link: Color32::LIGHT_BLUE,
+        highlight: Color32::WHITE,
+    };
+    let style = render::desktop_style(Theme::Light, true, false, Some(system));
+    assert!(style.visuals.dark_mode);
+    assert_eq!(style.visuals.panel_fill, system.background);
+    assert_eq!(style.visuals.override_text_color, Some(system.foreground));
+    assert_eq!(style.visuals.hyperlink_color, system.link);
+    assert_ne!(style.visuals.selection.bg_fill, system.highlight);
+    assert_ne!(style.visuals.selection.bg_fill, system.background);
+    assert!(render::contrast_ratio(style.visuals.selection.bg_fill, system.foreground) >= 4.5);
 }
 
 #[test]
