@@ -27,6 +27,8 @@ MODEL = "fixture/fixture-model"
 ANSWER = "Synthetic answer received."
 PROMPT = "Use the ask tool to display the WSL fixture form, then answer."
 MODEL_SOURCE = Path(__file__).resolve().parent / "fixtures/omp/probe.py"
+ECHO_SOURCE = Path(__file__).resolve().parent / "fixtures/mcp_echo.py"
+MCP_SERVER = "wsl-fixture"
 
 MODEL_SERVER = """
 import http.server
@@ -330,6 +332,34 @@ def exercise(executable, scratch, env, data, linux, distro, fixture, selected, r
         assert Path(file).is_absolute() and Path(file).samefile(expected)
         print("PASS WSL UNC preview and editor launch with one qualified file-and-line argument", flush=True)
 
+        management = root_route + "/management"
+        def mcp_config(value):
+            assert request(management + "/config", {
+                "scope": "project", "kind": "mcp", "key": MCP_SERVER, "value": value, "confirmed": True,
+            }) == {"ok": True}
+
+        def echo_sources():
+            return [(source, server) for source in request(management)["mcp"]
+                    for server in source["servers"] if server["name"] == MCP_SERVER]
+
+        trace = fixture + "/mcp requests"
+        mcp_config({"type": "stdio", "command": "/usr/bin/python3", "args": [fixture + "/mcp echo.py", trace]})
+        (source, server), = echo_sources()
+        assert source["scope"] == "project" and source["path"] == repo + "/.omp/mcp.json"
+        assert source["editable"] and server["enabled"]
+        assert linux("/bin/sh", "-c", 'test ! -e "$1" && test ! -e "$2" && echo yes',
+                     "fixture", trace, fixture + "/agent/mcp.json").strip() == "yes"
+        resource = {"scope": "project", "kind": "template", "name": "wsl-verify.md"}
+        assert request(management + "/resource", {**resource, "content": "Synthetic WSL template\n",
+                                                   "confirmed": True}) == {"ok": True}
+        saved_resource = request(management + "?" + urlencode(resource))
+        assert saved_resource["content"] == "Synthetic WSL template\n"
+        request(management + "/resource", {**resource, "content": "Stale fixture edit",
+                                            "revision": "0" * 64, "confirmed": True}, status=409)
+        assert request(management + "?" + urlencode(resource)) == saved_resource
+        assert request(management + "/resource", {**resource, "content": None, "confirmed": True,
+                                                   "revision": saved_resource["revision"]}) == {"ok": True}
+
         session = request("/v1/sessions", {**scope, "name": "WSL prompt and resume", "model": MODEL})
         base = "/v1/sessions/" + session["id"]
         prompt = action(request, base, "prompt", {"message": PROMPT})
@@ -357,6 +387,13 @@ def exercise(executable, scratch, env, data, linux, distro, fixture, selected, r
         assert result["status"] == "completed", result
         wait_for(lambda: event(request, base, lambda item: item["type"] == "session_settled"),
                  "OMP session settlement")
+        check = action(request, base, "mcp_check", {"server": MCP_SERVER})
+        checked = wait_for(lambda: event(request, base, lambda item:
+                           item["type"] == "response" and item.get("id") == check), "guest MCP connection")
+        assert checked["success"] and checked["data"]["status"] == "connected"
+        assert checked["data"]["tools"] == ["echo"]
+        calls = [json.loads(line)["method"] for line in linux("cat", "--", trace).splitlines()]
+        assert "initialize" in calls and "tools/list" in calls
 
         def settled_history():
             row = session_row(request, session["id"])
@@ -372,6 +409,10 @@ def exercise(executable, scratch, env, data, linux, distro, fixture, selected, r
             f"OMP recorded working directory {header.get('cwd')!r}, expected {repo!r}")
         assert request(base + "/detach", {})["detached"]
         assert not request(base + "/events")["attached"]
+        mcp_config({"enabled": False})
+        (_, disabled), = echo_sources()
+        assert not disabled["enabled"]
+        disabled_trace = linux("cat", "--", trace)
         def completed_requests():
             rows = linux("cat", "--", fixture + "/model requests").splitlines()
             return rows if "tool-result" in rows else None
@@ -390,6 +431,11 @@ def exercise(executable, scratch, env, data, linux, distro, fixture, selected, r
                          "resumed OMP state")
         assert state["success"] and state["data"]["sessionId"] == header["id"]
         assert state["data"]["sessionFile"] == history
+        assert all(not tool["name"].endswith("_echo") for tool in state["data"]["dumpTools"])
+        assert linux("cat", "--", trace) == disabled_trace
+        mcp_config(None)
+        assert not echo_sources()
+        print("PASS WSL project template revisions and scoped MCP lifecycle with a real guest connection", flush=True)
         restored = wait_for(lambda: event(request, base, lambda item:
                             item["type"] == "response" and item.get("id") == "host:history"),
                             "resumed OMP transcript")
@@ -493,6 +539,7 @@ def main():
         linux("chmod", "700", selected)
         assert linux(selected, "--version").strip() == "omp/" + VERSION
         put(fixture + "/model.py", MODEL_SOURCE.read_text(encoding="utf-8"))
+        put(fixture + "/mcp echo.py", ECHO_SOURCE.read_text(encoding="utf-8"))
 
         def git(*command):
             return linux("/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "HOME=" + fixture + "/home",

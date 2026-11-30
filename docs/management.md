@@ -90,6 +90,8 @@ For a registered WSL root, the CLI probes and plugin actions run the distro's pi
 
 Use a disposable distro with OMP 19.3.0 installed on its default user's PATH for acceptance testing. Register a guest workspace in the host and run the inspection, config, resource, and plugin lifecycle on synthetic data. Verify that Windows and Linux profile paths each resolve to their own files.
 
+The live [WSL session fixture](wsl.md) covers project template revisions, a guest stdio MCP connection, disablement across host restart, and removal through the management API. The WSL plugin lifecycle and direct desktop and mobile management dialogs need separate live checks.
+
 ## Verification
 
 On Windows, point the real-engine test at the installed OMP executable and a synthetic fixture directory outside the user profile. The test creates temporary project and home directories and clears inherited credential variables from OMP child processes.
