@@ -2427,6 +2427,10 @@ async function checkEngineRelease() {
   try {
     const result = await api(`/v1/engine/releases${query}`, "GET", undefined, 30000);
     if (request !== state.releaseRead) return;
+    if (result.engine && state.engineResult) {
+      state.engineRead++;
+      renderEngine({...state.engineResult, engine: result.engine});
+    }
     const release = result.available;
     const version = (value) => value?.version || value || "Unavailable";
     const installed = version(result.installed);

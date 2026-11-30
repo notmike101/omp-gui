@@ -103,7 +103,7 @@ fn inspect_native_release(engine: &EngineInfo) -> (Option<String>, Option<String
     }
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, PartialEq, Serialize)]
 pub(super) struct EngineInfo {
     pub path: Option<PathBuf>,
     pub version: Option<String>,
@@ -370,7 +370,13 @@ pub(super) async fn releases(
                 let (version, error) = if engine.source == "app-managed" {
                     (engine.version.clone(), engine.error.clone())
                 } else {
-                    inspect_native_release(&engine)
+                    let (version, error) = inspect_native_release(&engine);
+                    let mut host = app.lock()?;
+                    if host.engine == engine {
+                        host.engine.version = version.clone();
+                        host.engine.error = error.clone();
+                    }
+                    (version, error)
                 };
                 let external = engine.path.as_deref().filter(|_| engine.source != "app-managed")
                     .map(ExternalInstallation::native);
@@ -383,7 +389,8 @@ pub(super) async fn releases(
         Ok(
             json!({"environment":environment,"installed":installed,"probe_error":probe_error,
             "source":source,"path":path,"app_version":env!("CARGO_PKG_VERSION"),"pinned":PINNED_VERSION,
-            "available":available,"release_error":release_error,"external_installation":external_installation}),
+            "available":available,"release_error":release_error,"external_installation":external_installation,
+            "engine":{"version":installed,"error":probe_error,"source":source,"path":path,"environment":environment}}),
         )
     })
     .await

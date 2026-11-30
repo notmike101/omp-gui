@@ -759,6 +759,19 @@ impl Desktop {
                     .as_mut()
                     .filter(|(request, _)| *request == id)
                 {
+                    if let Ok(release) = &result
+                        && release["environment"] == self.engine_environment
+                        && release["engine"].is_object()
+                    {
+                        if let Some(view) = &mut self.engine {
+                            view["engine"] = release["engine"].clone();
+                        }
+                        if self.engine_environment == "windows"
+                            && let Some(hello) = &mut self.hello
+                        {
+                            hello.engine = Self::decode(Ok(release["engine"].clone()))?;
+                        }
+                    }
                     *status = Some(result);
                 }
             }

@@ -52,6 +52,9 @@ cargo test --lib install::tests::official_release_installs_and_probes -- --ignor
 ```
 
 The opt-in test downloads and runs the official native asset in a temporary directory. Allow about 270 MB of temporary disk space.
+
+On Windows x64, `py -3 tests/bun_manager_e2e.py <bun.exe>` exercises an externally managed installation with Bun 1.4.4 or newer. The test isolates the global package and bin directories, cache, registry configuration and OMP profile. It installs OMP 19.2.0, upgrades all three OMP packages to 19.3.0, checks the failure path for an unavailable version, and rolls back to 19.2.0. The production clients report the owner and let you recheck after using the manager. [Bun global installation settings](https://bun.com/docs/runtime/bunfig#install-globaldir) · [OMP 19.3.0 runtime requirements](https://github.com/can1357/oh-my-pi/blob/v19.3.0/packages/coding-agent/package.json#L573)
+
 For a disposable WSL distro with the required runtime libraries installed, set `OMP_GUI_INSTALL_TEST_WSL_DISTRO` to its registered name and run:
 
     cargo test --lib install::wsl::tests::official_linux_release_installs_and_reuses -- --ignored --exact

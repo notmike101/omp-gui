@@ -198,6 +198,8 @@ def run(host_exe, root, model, rollback):
             unavailable = host.request("/v1/engine/releases")
             assert unavailable["installed"] is None and unavailable["probe_error"]
             assert unavailable["external_installation"]["resolved_path"] is None
+            for route in ("/v1/engine", "/v1/hello"):
+                assert host.request(route)["engine"] == unavailable["engine"]
             rejects(409, lambda: action("get_state"))
             rejects(409, lambda: host.request("/v1/terminals", {
                 **target, "id": str(uuid.uuid4()), "shell": "omp", "cols": 80, "rows": 24,
