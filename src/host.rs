@@ -1,0 +1,441 @@
+mod engines;
+mod operations;
+mod session;
+mod store;
+#[cfg(test)]
+mod tests;
+use engines::EngineInfo;
+use operations::{files, review, shutdown_host};
+use session::{action, detach, events};
+
+use crate::{
+    engine::{Engine, EngineEvent},
+    workspace::{self, Root},
+};
+use axum::{
+    Json, Router,
+    extract::{DefaultBodyLimit, Path, Query, State},
+    http::{StatusCode, header},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use fs2::FileExt;
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    env, fs, io,
+    io::{BufRead, BufReader, Read},
+    path::{Path as FsPath, PathBuf},
+    sync::{Arc, Mutex, MutexGuard},
+};
+use subtle::ConstantTimeEq;
+use tokio::sync::watch;
+use uuid::Uuid;
+
+const MAX_REPLAY_BYTES: usize = 8 * 1024 * 1024;
+const MAX_REPLAY_EVENTS: usize = 2048;
+const MAX_LIVE: usize = 16;
+
+type Result<T> = std::result::Result<T, ApiError>;
+
+#[derive(Debug)]
+struct ApiError(StatusCode, String);
+
+impl ApiError {
+    fn bad(message: impl Into<String>) -> Self {
+        Self(StatusCode::BAD_REQUEST, message.into())
+    }
+    fn conflict(message: impl Into<String>) -> Self {
+        Self(StatusCode::CONFLICT, message.into())
+    }
+    fn internal(message: impl Into<String>) -> Self {
+        Self(StatusCode::INTERNAL_SERVER_ERROR, message.into())
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({"error":self.1}))).into_response()
+    }
+}
+
+impl From<rusqlite::Error> for ApiError {
+    fn from(result: rusqlite::Error) -> Self {
+        match result {
+            rusqlite::Error::QueryReturnedNoRows => {
+                Self(StatusCode::NOT_FOUND, "Record not found".into())
+            }
+            rusqlite::Error::SqliteFailure(err, _)
+                if err.code == rusqlite::ErrorCode::ConstraintViolation =>
+            {
+                Self::conflict("A conflicting record already exists or the record is still in use")
+            }
+            _ => Self::internal("Could not read or update the local database"),
+        }
+    }
+}
+
+impl From<io::Error> for ApiError {
+    fn from(result: io::Error) -> Self {
+        let status = match result.kind() {
+            io::ErrorKind::NotFound => StatusCode::NOT_FOUND,
+            io::ErrorKind::PermissionDenied => StatusCode::FORBIDDEN,
+            _ => StatusCode::UNPROCESSABLE_ENTITY,
+        };
+        Self(status, result.to_string())
+    }
+}
+
+struct Host {
+    db: Connection,
+    engine: EngineInfo,
+    live: HashMap<String, Live>,
+    journal: HashMap<String, Replay>,
+    stopping: bool,
+}
+
+#[derive(Clone)]
+struct App {
+    host: Arc<Mutex<Host>>,
+    stop: watch::Sender<bool>,
+    token: String,
+    authority: String,
+    epoch: Uuid,
+    root: PathBuf,
+    engine_update: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl App {
+    fn lock(&self) -> Result<MutexGuard<'_, Host>> {
+        self.host
+            .lock()
+            .map_err(|_| ApiError::internal("Host state unavailable"))
+    }
+}
+
+#[derive(Clone, Serialize)]
+struct Event {
+    seq: u64,
+    event: Value,
+}
+
+#[derive(Default)]
+struct Replay {
+    events: VecDeque<(Event, usize)>,
+    bytes: usize,
+    cursor: u64,
+}
+
+impl Replay {
+    fn push(&mut self, event: Value) {
+        self.cursor += 1;
+        let size = event.to_string().len();
+        self.bytes += size;
+        self.events.push_back((
+            Event {
+                seq: self.cursor,
+                event,
+            },
+            size,
+        ));
+        while self.bytes > MAX_REPLAY_BYTES || self.events.len() > MAX_REPLAY_EVENTS {
+            let (_, expired) = self.events.pop_front().expect("journal contains an event");
+            self.bytes -= expired;
+        }
+    }
+
+    fn after(&self, after: u64) -> (bool, u64, Vec<Event>) {
+        let first = self
+            .events
+            .front()
+            .map_or(self.cursor + 1, |item| item.0.seq);
+        let gap = after.saturating_add(1) < first || after > self.cursor;
+        let mut bytes = 0;
+        let events: Vec<_> = self
+            .events
+            .iter()
+            .filter(|(event, _)| gap || event.seq > after)
+            .take_while(|(_, size)| {
+                let fits = bytes == 0 || bytes + *size <= 4 * 1024 * 1024;
+                bytes += *size;
+                fits
+            })
+            .map(|(event, _)| event.clone())
+            .collect();
+        let cursor = events.last().map_or(self.cursor, |event| event.seq);
+        (gap, cursor, events)
+    }
+}
+
+struct Live {
+    engine: Engine,
+    generation: Uuid,
+    pending: HashMap<String, Value>,
+    prompts: HashSet<String>,
+    settled: bool,
+    started_from: String,
+}
+
+fn api() -> Router<App> {
+    Router::new()
+        .route("/v1/hello", get(hello))
+        .route("/v1/workspaces", get(workspaces).post(add_workspace))
+        .route("/v1/sessions", get(sessions).post(add_session))
+        .route("/v1/sessions/{id}/events", get(events))
+        .route("/v1/sessions/{id}/actions", post(action))
+        .route("/v1/sessions/{id}/detach", post(detach))
+        .route("/v1/engine", get(engines::status))
+        .route("/v1/engine/install", post(engines::install_pinned))
+        .route("/v1/engine/rollback", post(engines::rollback))
+        .route(
+            "/v1/workspaces/{workspace}/roots/{root}/review",
+            get(review),
+        )
+        .route("/v1/workspaces/{workspace}/roots/{root}/files", get(files))
+        .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
+}
+
+async fn local_auth(
+    State(app): State<App>,
+    request: axum::extract::Request,
+    next: Next,
+) -> Response {
+    let headers = request.headers();
+    let token = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "));
+    if !token.is_some_and(|candidate| bool::from(candidate.as_bytes().ct_eq(app.token.as_bytes())))
+        || headers.contains_key(header::ORIGIN)
+        || headers.get(header::HOST).and_then(|v| v.to_str().ok()) != Some(app.authority.as_str())
+    {
+        return ApiError(
+            StatusCode::UNAUTHORIZED,
+            "Local host authorization required".into(),
+        )
+        .into_response();
+    }
+    uncached(next.run(request).await)
+}
+
+fn uncached(mut response: Response) -> Response {
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    response
+}
+
+pub async fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    let root = env::var_os("OMP_GUI_DATA_DIR")
+        .or_else(|| {
+            env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("OMP GUI").into_os_string())
+        })
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .ok_or("No absolute per-user data directory")?;
+    fs::create_dir_all(&root)?;
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(root.join("host.lock"))?;
+    lock.try_lock_exclusive()?;
+    let db = store::open(&root.join("workbench.db"))?;
+    let engine = EngineInfo::discover(&root, &db).map_err(|error| io::Error::other(error.1))?;
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+    let authority = listener.local_addr()?.to_string();
+    let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let (stop, mut shutdown) = watch::channel(false);
+    let app = App {
+        host: Arc::new(Mutex::new(Host {
+            db,
+            engine,
+            live: HashMap::new(),
+            journal: HashMap::new(),
+            stopping: false,
+        })),
+        stop,
+        token: token.clone(),
+        authority: authority.clone(),
+        epoch: Uuid::new_v4(),
+        root: root.clone(),
+        engine_update: Arc::default(),
+    };
+    let remote = crate::remote::Remote::from_env().map_err(io::Error::other)?;
+    let mut routes = api()
+        .route("/v1/shutdown", post(shutdown_host))
+        .route("/v1/engine/path", post(engines::choose_path))
+        .with_state(app.clone());
+    let mut remote_task = None;
+    if let Some(remote) = remote {
+        let socket = tokio::net::TcpListener::bind(remote.bind_addr()).await?;
+        routes = routes.merge(remote.local_routes());
+        let public = remote.public_routes(api().with_state(app.clone()));
+        let mut remote_shutdown = app.stop.subscribe();
+        remote_task = Some(tokio::spawn(async move {
+            axum::serve(socket, public)
+                .with_graceful_shutdown(async move {
+                    let _ = remote_shutdown.wait_for(|stop| *stop).await;
+                })
+                .await
+        }));
+    }
+    let routes = routes.route_layer(middleware::from_fn_with_state(app.clone(), local_auth));
+    let temporary = root.join("host.json.tmp");
+    fs::write(
+        &temporary,
+        serde_json::to_vec(&json!({"url": format!("http://{authority}"), "token":token}))?,
+    )?;
+    fs::rename(&temporary, root.join("host.json"))?;
+    let result = axum::serve(listener, routes)
+        .with_graceful_shutdown(async move {
+            let _ = shutdown.wait_for(|stop| *stop).await;
+        })
+        .await;
+    if let Some(task) = remote_task {
+        task.await??;
+    }
+    if let Ok(mut host) = app.host.lock() {
+        host.live.clear();
+    }
+    let _ = fs::remove_file(root.join("host.json"));
+    result?;
+    Ok(())
+}
+
+async fn hello(State(app): State<App>) -> Result<Json<Value>> {
+    let host = app.lock()?;
+    Ok(Json(json!({
+        "version": 1, "epoch":app.epoch, "engine": host.engine,
+        "capabilities":["workspaces","sessions","rpc-ui","files","review","detach"]
+    })))
+}
+
+async fn workspaces(State(app): State<App>) -> Result<Json<Vec<store::Workspace>>> {
+    Ok(Json(store::workspaces(&app.lock()?.db)?))
+}
+
+#[derive(Deserialize)]
+struct NewWorkspace {
+    project: String,
+    name: String,
+    paths: Vec<PathBuf>,
+}
+
+fn label(value: &str) -> Result<String> {
+    let value = value.trim();
+    if value.is_empty() || value.chars().count() > 120 || value.chars().any(char::is_control) {
+        return Err(ApiError::bad("Use a name of 1–120 printable characters"));
+    }
+    Ok(value.to_string())
+}
+
+async fn add_workspace(
+    State(app): State<App>,
+    Json(input): Json<NewWorkspace>,
+) -> Result<Json<store::Workspace>> {
+    let project = label(&input.project)?;
+    let name = label(&input.name)?;
+    if !(1..=32).contains(&input.paths.len()) {
+        return Err(ApiError::bad("Choose 1–32 root folders"));
+    }
+    let paths = input
+        .paths
+        .iter()
+        .map(|path| workspace::canonical_dir(path))
+        .collect::<io::Result<Vec<_>>>()?;
+    let unique: HashSet<_> = paths
+        .iter()
+        .map(|p| p.to_string_lossy().to_lowercase())
+        .collect();
+    if unique.len() != paths.len() {
+        return Err(ApiError::bad("A root can appear only once in a workspace"));
+    }
+    Ok(Json(store::add_workspace(
+        &mut app.lock()?.db,
+        project,
+        name,
+        paths,
+    )?))
+}
+
+async fn sessions(State(app): State<App>) -> Result<Json<Vec<store::Session>>> {
+    Ok(Json(store::sessions(&app.lock()?.db)?))
+}
+
+#[derive(Deserialize)]
+struct NewSession {
+    workspace_id: String,
+    root_id: String,
+    name: String,
+    resume: Option<String>,
+    #[serde(default)]
+    context_root_ids: Vec<String>,
+}
+
+fn validate_resume(path: &str, cwd: &FsPath) -> Result<String> {
+    let path = FsPath::new(path);
+    if !path.is_absolute() || path.extension().and_then(|x| x.to_str()) != Some("jsonl") {
+        return Err(ApiError::bad("Choose an absolute OMP session .jsonl file"));
+    }
+    let path = workspace::canonical(path)?;
+    let mut header = String::new();
+    BufReader::new(fs::File::open(&path)?)
+        .take(128 * 1024)
+        .read_line(&mut header)?;
+    let header: Value =
+        serde_json::from_str(&header).map_err(|_| ApiError::bad("Invalid OMP session header"))?;
+    let recorded = header["cwd"]
+        .as_str()
+        .ok_or_else(|| ApiError::bad("OMP session header has no working directory"))?;
+    if header["type"] != "session"
+        || header["id"].as_str().is_none()
+        || workspace::canonical_dir(FsPath::new(recorded))? != workspace::canonical_dir(cwd)?
+    {
+        return Err(ApiError::bad(
+            "The OMP session belongs to a different working directory",
+        ));
+    }
+    Ok(path.to_string_lossy().into())
+}
+
+async fn add_session(
+    State(app): State<App>,
+    Json(input): Json<NewSession>,
+) -> Result<Json<store::Session>> {
+    let name = label(&input.name)?;
+    let host = app.lock()?;
+    if host.stopping {
+        return Err(ApiError::conflict("Host is shutting down"));
+    }
+    let root = store::root(&host.db, &input.workspace_id, &input.root_id)?;
+    let id = Uuid::new_v4().to_string();
+    let child_roots: HashSet<_> = input.context_root_ids.iter().collect();
+    if child_roots.len() != input.context_root_ids.len()
+        || child_roots.contains(&input.root_id)
+        || child_roots.len() > 31
+    {
+        return Err(ApiError::bad(
+            "Select only distinct context roots outside the primary root",
+        ));
+    }
+    for root_id in &input.context_root_ids {
+        store::root(&host.db, &input.workspace_id, root_id)?;
+    }
+    let resume = input
+        .resume
+        .as_deref()
+        .map(|file| validate_resume(file, &root.path))
+        .transpose()?;
+    let contexts = serde_json::to_string(&input.context_root_ids)
+        .map_err(|_| ApiError::bad("Invalid roots"))?;
+    host.db.execute(
+        "INSERT INTO session (id,workspace_id,root_id,name,status,omp_file,context_ids) VALUES (?1,?2,?3,?4,'detached',?5,?6)",
+        params![id,input.workspace_id,input.root_id,name,resume,contexts],
+    )?;
+    Ok(Json(store::session(&host.db, &id)?))
+}

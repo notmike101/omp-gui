@@ -1,0 +1,28 @@
+[package]
+name = "omp-gui"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+description = "Native Windows workbench for Oh My Pi"
+
+[dependencies]
+axum = "0.8"
+fs2 = "0.4"
+rusqlite = { version = "0.40", features = ["bundled", "backup"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "time"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+ureq = { version = "2", features = ["json"] }
+sha2 = "0.10"
+subtle = "2"
+eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow", "accesskit"] }
+pulldown-cmark = { version = "0.13", default-features = false }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+tempfile = "3"
+tower = { version = "0.5", features = ["util"] }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"

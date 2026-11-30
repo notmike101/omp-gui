@@ -1,0 +1,415 @@
+use super::*;
+
+pub(super) fn ensure_live(app: &App, host: &mut Host, session: &store::Session) -> Result<()> {
+    if host.live.contains_key(&session.id) {
+        return Ok(());
+    }
+    if host.live.len() >= MAX_LIVE {
+        return Err(ApiError::conflict(
+            "Detach an idle session before opening another engine",
+        ));
+    }
+    if let Some(error) = &host.engine.error {
+        return Err(ApiError::conflict(error));
+    }
+    let path = host
+        .engine
+        .path
+        .as_ref()
+        .ok_or_else(|| ApiError::conflict("OMP executable is unavailable"))?;
+    let cwd = workspace::canonical_dir(FsPath::new(&session.cwd))?;
+    let contexts = session
+        .context_ids
+        .iter()
+        .map(|id| {
+            let root = store::root(&host.db, &session.workspace_id, id)?;
+            Ok(workspace::canonical_dir(&root.path)?)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let resume = match &session.omp_file {
+        Some(file) if FsPath::new(file).is_file() => Some(validate_resume(file, &cwd)?),
+        Some(_) if session.status == "interrupted" => {
+            return Err(ApiError::conflict(
+                "The interrupted OMP history file is missing",
+            ));
+        }
+        _ => None,
+    };
+    if let Some(file) = &resume {
+        // OMP can report a busy canonical session itself. This catches duplicate GUI attachment first.
+        let other: bool = host.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM session WHERE lower(omp_file) = lower(?1) AND id != ?2)",
+            params![file, session.id],
+            |row| row.get(0),
+        )?;
+        if other {
+            return Err(ApiError::conflict(
+                "This OMP history is already associated with a GUI session",
+            ));
+        }
+    }
+
+    let generation = Uuid::new_v4();
+    let weak = Arc::downgrade(&app.host);
+    let id = session.id.clone();
+    let mut engine = Engine::spawn(path, &cwd, resume.as_deref(), &contexts, move |event| {
+        if let Some(host) = weak.upgrade() {
+            if let Ok(mut host) = host.lock() {
+                receive(&mut host, &id, generation, event);
+            }
+        }
+    })?;
+    engine.send(&json!({"type":"get_state","id":"host:initial-state"}))?;
+    if resume.is_some() {
+        engine.send(&json!({"type":"get_messages","id":"host:history"}))?;
+    }
+    host.live.insert(
+        session.id.clone(),
+        Live {
+            engine,
+            generation,
+            pending: HashMap::new(),
+            prompts: HashSet::new(),
+            settled: false,
+            started_from: session.status.clone(),
+        },
+    );
+    store::status(&host.db, &session.id, "starting")?;
+    Ok(())
+}
+
+fn publish(host: &mut Host, id: &str, event: Value) {
+    host.journal.entry(id.into()).or_default().push(event);
+}
+
+fn receive(host: &mut Host, id: &str, generation: Uuid, event: EngineEvent) {
+    let Some(live) = host
+        .live
+        .get_mut(id)
+        .filter(|live| live.generation == generation)
+    else {
+        return;
+    };
+    let frame = match event {
+        EngineEvent::Frame(frame) => frame,
+        EngineEvent::Exited => {
+            let status = if live.settled {
+                "engine-exited"
+            } else {
+                "interrupted"
+            };
+            host.live.remove(id);
+            let _ = store::status(&host.db, id, status);
+            publish(host, id, json!({"type":"host_engine_exit","status":status}));
+            return;
+        }
+        EngineEvent::ProtocolError(_) => {
+            publish(
+                host,
+                id,
+                json!({"type":"host_protocol_error","message":"OMP emitted an unreadable protocol frame"}),
+            );
+            return;
+        }
+    };
+    let kind = frame["type"].as_str().unwrap_or_default();
+    let frame_id = frame["id"].as_str().unwrap_or_default();
+    let current = store::session(&host.db, id)
+        .ok()
+        .map(|s| s.status)
+        .unwrap_or_default();
+    let mut status = None;
+    let mut outgoing = None;
+    match kind {
+        "agent_start" => {
+            live.settled = false;
+            status = Some("working");
+        }
+        "agent_end" if frame["isTerminal"] != false && frame["yielded"] != false => {
+            if current == "working" {
+                status = Some("waiting");
+            }
+        }
+        "session_settled" => {
+            live.settled = true;
+            if live.prompts.is_empty() && current != "error" && current != "cancelled" {
+                status = Some("idle");
+            }
+            let _ = live
+                .engine
+                .send(&json!({"type":"get_state","id":"host:settled-state"}));
+        }
+        "prompt_result" => {
+            live.prompts.remove(frame_id);
+            if frame["sessionSettled"] == true {
+                live.settled = true;
+            }
+            status = Some(match frame["status"].as_str() {
+                Some("error") => "error",
+                Some("aborted") => "cancelled",
+                _ if live.settled => "idle",
+                _ => "waiting",
+            });
+            let _ = live
+                .engine
+                .send(&json!({"type":"get_state","id":"host:yield-state"}));
+        }
+        "response"
+            if frame["command"] == "prompt"
+                && (frame["success"] == false || frame["data"]["agentInvoked"] == false) =>
+        {
+            live.prompts.remove(frame_id);
+            if live.prompts.is_empty() && matches!(current.as_str(), "working" | "starting") {
+                status = Some(if frame["success"] == true {
+                    "idle"
+                } else {
+                    "error"
+                });
+                live.settled = true;
+            }
+        }
+        "response" if frame["command"] == "get_state" && frame["success"] == true => {
+            let state = &frame["data"];
+            let path = state["sessionFile"].as_str();
+            let model = state["model"]["provider"]
+                .as_str()
+                .zip(state["model"]["id"].as_str())
+                .map(|(provider, model)| format!("{provider}/{model}"));
+            let _ = host.db.execute(
+                "UPDATE session SET omp_file = COALESCE(?2,omp_file), model = ?3 WHERE id = ?1",
+                params![id, path, model],
+            );
+            if current == "starting" && live.prompts.is_empty() {
+                live.settled = state["isSettled"] != false;
+                status = Some(if live.started_from == "interrupted" {
+                    "interrupted"
+                } else {
+                    "idle"
+                });
+            }
+        }
+        "extension_ui_request" if !frame_id.is_empty() => match frame["method"].as_str() {
+            Some("cancel") => {
+                live.pending.remove(frame_id);
+            }
+            Some("select" | "confirm" | "input" | "editor" | "ask" | "form") => {
+                live.pending.insert(frame_id.into(), frame.clone());
+                if live.pending.len() > 64 {
+                    live.pending.remove(frame_id);
+                    let _ = live.engine.send(
+                        &json!({"type":"extension_ui_response","id":frame_id,"cancelled":true}),
+                    );
+                    outgoing = Some(
+                        json!({"type":"host_protocol_error","message":"OMP exceeded the pending dialog limit"}),
+                    );
+                }
+            }
+            _ => {}
+        },
+        _ => {}
+    }
+    if let Some(status) = status {
+        let _ = store::status(&host.db, id, status);
+    }
+    publish(host, id, outgoing.unwrap_or(frame));
+}
+
+#[derive(Deserialize)]
+pub(super) struct After {
+    #[serde(default)]
+    after: u64,
+    epoch: Option<Uuid>,
+}
+
+pub(super) async fn events(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    Query(query): Query<After>,
+) -> Result<Json<Value>> {
+    let host = app.lock()?;
+    let session = store::session(&host.db, &id)?;
+    let reset = query.epoch.is_some_and(|epoch| epoch != app.epoch);
+    let (gap, cursor, events) = host
+        .journal
+        .get(&id)
+        .map(|log| log.after(if reset { 0 } else { query.after }))
+        .unwrap_or((query.after != 0, 0, Vec::new()));
+    let pending: Vec<_> = host
+        .live
+        .get(&id)
+        .map(|live| live.pending.values().collect())
+        .unwrap_or_default();
+    Ok(Json(json!({
+        "events":events, "cursor":cursor, "gap":gap || reset, "status":session.status, "epoch":app.epoch,
+        "pending":pending, "attached":host.live.contains_key(&id)
+    })))
+}
+
+#[derive(Deserialize)]
+pub(super) struct Action {
+    id: Uuid,
+    action: String,
+    #[serde(default)]
+    data: Map<String, Value>,
+}
+
+fn rpc(action: &Action) -> Result<Value> {
+    let allowed: &[&str] = match action.action.as_str() {
+        "prompt" => &["message", "images", "streamingBehavior"],
+        "steer" | "follow_up" => &["message", "images"],
+        "abort"
+        | "get_state"
+        | "get_messages"
+        | "get_commands"
+        | "get_available_models"
+        | "get_session_stats"
+        | "get_thinking_levels" => &[],
+        "set_model" => &["provider", "modelId"],
+        "set_thinking_level" => &["level"],
+        "compact" => &["customInstructions"],
+        "set_session_name" => &["name"],
+        "extension_ui_response" => &["id", "value", "confirmed", "cancelled", "answers", "data"],
+        _ => return Err(ApiError::bad("Unknown or unsupported OMP action")),
+    };
+    if action
+        .data
+        .keys()
+        .any(|key| !allowed.contains(&key.as_str()))
+    {
+        return Err(ApiError::bad("Unexpected fields for OMP action"));
+    }
+    let mut data = action.data.clone();
+    data.insert("type".into(), json!(action.action));
+    if action.action == "extension_ui_response" {
+        let dialog = data.get("id").and_then(Value::as_str).unwrap_or_default();
+        if dialog.is_empty() || dialog.len() > 256 {
+            return Err(ApiError::bad("A dialog id is required"));
+        }
+    } else {
+        data.insert("id".into(), json!(action.id));
+    }
+    if matches!(action.action.as_str(), "prompt" | "steer" | "follow_up")
+        && data
+            .get("message")
+            .and_then(Value::as_str)
+            .is_none_or(|message| message.trim().is_empty())
+        && data
+            .get("images")
+            .and_then(Value::as_array)
+            .is_none_or(Vec::is_empty)
+    {
+        return Err(ApiError::bad("Enter a prompt or attach an image"));
+    }
+    Ok(Value::Object(data))
+}
+
+pub(super) async fn action(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    Json(input): Json<Action>,
+) -> Result<Json<Value>> {
+    let frame = rpc(&input)?;
+    let mut host = app.lock()?;
+    if host.stopping {
+        return Err(ApiError::conflict("Host is shutting down"));
+    }
+    let session = store::session(&host.db, &id)?;
+    let readonly = input.action.starts_with("get_");
+    let digest = Sha256::digest(if input.action == "extension_ui_response" {
+        frame["id"].as_str().unwrap_or_default().to_string()
+    } else {
+        frame.to_string()
+    });
+    let key = input.id.to_string();
+    if !readonly {
+        if let Some(prior) = host
+            .db
+            .query_row(
+                "SELECT session_id,digest FROM mutation WHERE id = ?",
+                [&key],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?)),
+            )
+            .optional()?
+        {
+            if prior.0 != id || prior.1 != digest.as_slice() {
+                return Err(ApiError::conflict("Request identifier was already used"));
+            }
+            return Ok(Json(json!({"accepted":true,"duplicate":true})));
+        }
+    }
+    let ui = input.action == "extension_ui_response";
+    let dialog = frame["id"].as_str().unwrap_or_default();
+    if ui
+        && !host
+            .live
+            .get(&id)
+            .is_some_and(|live| live.pending.contains_key(dialog))
+    {
+        return Err(ApiError::conflict("This dialog has already closed"));
+    }
+    if input.action == "abort" && !host.live.contains_key(&id) {
+        return Err(ApiError::conflict("Session is detached"));
+    }
+    ensure_live(&app, &mut host, &session)?;
+    // Persist the claim before touching stdin. A crash can make delivery uncertain, never repeat it.
+    if !readonly {
+        let started = matches!(
+            input.action.as_str(),
+            "prompt" | "steer" | "follow_up" | "compact"
+        );
+        let tx = host.db.transaction()?;
+        tx.execute(
+            "INSERT INTO mutation VALUES (?1,?2,?3)",
+            params![key, id, &digest[..]],
+        )?;
+        if started {
+            store::status(&tx, &id, "working")?;
+        }
+        tx.commit()?;
+    }
+    let live = host.live.get_mut(&id).expect("engine attached");
+    if ui {
+        live.pending.remove(dialog);
+    }
+    if input.action == "prompt" {
+        live.prompts.insert(key);
+        live.settled = false;
+    }
+    if let Err(error) = live.engine.send(&frame) {
+        store::status(&host.db, &id, "interrupted")?;
+        return Err(ApiError::conflict(format!(
+            "OMP delivery was interrupted. Inspect session history before sending again. ({:?})",
+            error.kind()
+        )));
+    }
+    if ui {
+        publish(
+            &mut host,
+            &id,
+            json!({"type":"host_dialog_resolved","id":dialog}),
+        );
+    }
+    Ok(Json(json!({"accepted":true})))
+}
+
+pub(super) async fn detach(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Value>> {
+    let mut host = app.lock()?;
+    let session = store::session(&host.db, &id)?;
+    if host
+        .live
+        .get(&id)
+        .is_some_and(|live| !live.settled || !live.pending.is_empty() || !live.prompts.is_empty())
+    {
+        return Err(ApiError::conflict(
+            "Wait for OMP to settle or abort before detaching this engine",
+        ));
+    }
+    let engine = host.live.remove(&id);
+    if session.status != "interrupted" {
+        store::status(&host.db, &id, "detached")?;
+    }
+    publish(&mut host, &id, json!({"type":"host_detached"}));
+    drop(host);
+    drop(engine);
+    Ok(Json(json!({"detached":true})))
+}

@@ -1,0 +1,7 @@
+/target/
+/dist/
+/artifacts/
+*.db
+*.db-shm
+*.db-wal
+.env

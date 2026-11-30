@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OMP GUI</title>
+  <link rel="stylesheet" href="/app.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <header class="bar">
+    <div class="brand"><span class="brand-mark" aria-hidden="true">›_</span> OMP GUI</div>
+    <div class="bar-actions">
+      <span id="connection" role="status">Connecting…</span>
+      <button id="sign-out" type="button" hidden>Sign out</button>
+    </div>
+  </header>
+
+  <main>
+    <p id="notice" role="status" hidden></p>
+
+    <section id="pair" class="pair panel" hidden>
+      <h1>Pair this device</h1>
+      <p>Enter a name for this phone. Then verify the code in OMP GUI on the host PC.</p>
+      <form id="pair-form">
+        <label for="device-name">Device name</label>
+        <input id="device-name" required maxlength="64" autocomplete="off" placeholder="My phone">
+        <button class="primary" type="submit">Request pairing</button>
+      </form>
+      <div id="challenge" hidden>
+        <p class="muted">Verification code</p>
+        <p id="pair-code" class="pair-code"></p>
+        <p id="pair-status" role="status"></p>
+      </div>
+    </section>
+
+    <div id="workbench" class="workbench" hidden>
+      <aside class="panel navigation" aria-label="Workspace navigation">
+        <div class="section-head">
+          <h2>Workspaces</h2>
+          <button id="refresh" type="button">Refresh</button>
+        </div>
+        <p id="engine" class="muted"></p>
+        <label for="workspace">Workspace</label>
+        <select id="workspace"></select>
+        <label for="root">Root</label>
+        <select id="root"></select>
+
+        <details id="new-workspace" hidden>
+          <summary>Add workspace</summary>
+          <form id="workspace-form">
+            <label for="project">Project</label>
+            <input id="project" required>
+            <label for="workspace-name">Name</label>
+            <input id="workspace-name" required>
+            <label for="workspace-paths">Host paths, one per line</label>
+            <textarea id="workspace-paths" rows="2" placeholder="D:\projects\example" required></textarea>
+            <button class="primary" type="submit">Add workspace</button>
+          </form>
+        </details>
+
+        <div class="section-head session-head">
+          <h2>Sessions</h2>
+        </div>
+        <div id="sessions" class="session-list"></div>
+
+        <details id="new-session" hidden>
+          <summary>New session</summary>
+          <form id="session-form">
+            <label for="session-name">Name</label>
+            <input id="session-name" required>
+            <label for="resume">Resume reference (optional)</label>
+            <input id="resume">
+            <label for="context-roots">Context roots (optional)</label>
+            <select id="context-roots" multiple size="3"></select>
+            <button class="primary" type="submit">Start session</button>
+          </form>
+        </details>
+      </aside>
+
+      <div class="content">
+        <nav class="view-tabs" aria-label="Workspace views">
+          <button type="button" data-view="session" aria-pressed="true">Session</button>
+          <button type="button" data-view="review" aria-pressed="false" hidden>Git review</button>
+          <button type="button" data-view="files" aria-pressed="false" hidden>Files</button>
+          <button type="button" data-view="engine" aria-pressed="false" hidden>Engine</button>
+        </nav>
+
+        <section id="view-session" class="panel view" aria-label="Session">
+          <div class="section-head session-title">
+            <h1 id="session-title">Choose a session</h1>
+            <span id="session-status" class="status"></span>
+          </div>
+          <p id="session-meta" class="muted"></p>
+          <p id="event-gap" class="warning" hidden>The host dropped some events from this stream.</p>
+          <div id="messages" class="messages" aria-label="Conversation"></div>
+
+          <div id="session-controls" hidden>
+            <section id="extensions" aria-label="Extension requests" hidden></section>
+            <form id="composer" class="composer">
+              <label for="message">Message</label>
+              <textarea id="message" rows="3" placeholder="Send a message to OMP" required></textarea>
+              <div class="actions">
+                <label class="sr-only" for="send-mode">Delivery</label>
+                <select id="send-mode">
+                  <option value="prompt">Prompt</option>
+                  <option value="steer">Steer</option>
+                  <option value="follow_up">Follow-up</option>
+                </select>
+                <button class="primary" type="submit">Send</button>
+                <button type="button" id="abort">Stop</button>
+                <button type="button" id="detach" hidden>Detach</button>
+              </div>
+            </form>
+
+            <details class="session-tools">
+              <summary>Session controls</summary>
+              <div class="actions diagnostics">
+                <button type="button" data-action="get_state">State</button>
+                <button type="button" data-action="get_messages">Load messages</button>
+                <button type="button" data-action="get_commands">Commands</button>
+                <button type="button" data-action="get_available_models">Models</button>
+                <button type="button" data-action="compact">Compact</button>
+              </div>
+              <form id="model-form" hidden>
+                <label for="models">Model</label>
+                <select id="models" required></select>
+                <button type="submit">Set model</button>
+              </form>
+              <form id="thinking-form">
+                <label for="thinking-level">Thinking level</label>
+                <select id="thinking-level">
+                  <option>off</option><option>minimal</option><option>low</option><option>medium</option>
+                  <option>high</option><option>xhigh</option><option>auto</option>
+                </select>
+                <button type="submit">Set level</button>
+              </form>
+              <form id="rename-form">
+                <label for="rename">Session name</label>
+                <input id="rename" required>
+                <button type="submit">Rename</button>
+              </form>
+              <p id="action-status" role="status" hidden></p>
+              <div id="commands" class="command-list"></div>
+            </details>
+          </div>
+
+          <details id="event-details" hidden>
+            <summary>Event log</summary>
+            <pre id="events" tabindex="0" aria-label="Raw session events"></pre>
+          </details>
+        </section>
+
+        <section id="view-review" class="panel view" aria-labelledby="review-title" hidden>
+          <div class="section-head">
+            <h1 id="review-title">Git review</h1>
+            <button type="button" id="refresh-review">Refresh</button>
+          </div>
+          <p id="branch" class="muted"></p>
+          <h2>Status</h2>
+          <pre id="git-status" tabindex="0" aria-label="Git status"></pre>
+          <h2>Diff</h2>
+          <pre id="diff" tabindex="0" aria-label="Git diff"></pre>
+          <h2>Staged diff</h2>
+          <pre id="staged" tabindex="0" aria-label="Staged diff"></pre>
+        </section>
+
+        <section id="view-files" class="panel view" aria-labelledby="files-title" hidden>
+          <div class="section-head">
+            <h1 id="files-title">Files</h1>
+            <button type="button" id="file-up" disabled>Up</button>
+          </div>
+          <p id="file-path" class="muted"></p>
+          <ul id="file-entries" class="file-list"></ul>
+          <pre id="file-text" tabindex="0" aria-label="File contents" hidden></pre>
+        </section>
+
+        <section id="view-engine" class="panel view" aria-labelledby="engine-title" hidden>
+          <div class="section-head">
+            <h1 id="engine-title">OMP engine</h1>
+            <button type="button" id="engine-refresh">Refresh</button>
+          </div>
+          <p id="engine-details"></p>
+          <div class="actions">
+            <button class="primary" type="button" id="engine-install" disabled>Install pinned release</button>
+            <button type="button" id="engine-rollback" disabled>Roll back</button>
+          </div>
+        </section>
+      </div>
+    </div>
+  </main>
+</body>
+</html>
