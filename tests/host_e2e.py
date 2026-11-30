@@ -145,21 +145,8 @@ def main():
         if args.terminal:
             extensions = agent / "extensions"
             extensions.mkdir()
-            (extensions / "fixture-tui.ts").write_text('''
-export default function (pi) {
-  pi.registerCommand("fixture-tui", {
-    description: "Open the disposable native terminal control",
-    async handler(_args, ctx) {
-      await ctx.ui.custom((_ui, _theme, _keys, done) => ({
-        render: () => ["Fixture terminal control. Press q."],
-        handleInput: (input) => { if (input === "q") done(); },
-        invalidate() {},
-      }), { overlay: true });
-      ctx.ui.notify("Fixture terminal control handled q", "info");
-    },
-  });
-}
-''', encoding="utf-8")
+            fixture = Path(__file__).resolve().parent / "fixtures/omp/fixture-tui.ts"
+            (extensions / fixture.name).write_bytes(fixture.read_bytes())
         primary, extra = root / "workspace Ω" / "repo", root / "extra" / "repo"
         loose = root / "plain folder"
         for folder in [primary, extra, loose]:

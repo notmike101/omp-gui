@@ -58,7 +58,9 @@ A successful TCP probe confirms that the AVD can reach the LAN listener. The bro
 
 ### Android provider and terminal controls
 
-The same Android 17 AVD and Chrome 145 opened the packaged workbench over trusted private-LAN HTTPS. Using a scoped Admin and Terminal lease, it created a synthetic provider, rotated the credential, ran a real OMP connection check, and removed the custom provider. The API key field cleared after each save. The browser terminal opened and resized a real PowerShell ConPTY, sent a line and displayed its output, interrupted a long-running command with Ctrl+C, then reported exit code 7 and removed the terminal. This checks the PowerShell flow. Full interactive OMP TUI use in Android Chrome remains open.
+The same Android 17 AVD and Chrome 145 opened the packaged workbench over trusted private-LAN HTTPS. Using a scoped Admin and Terminal lease, it created a synthetic provider, rotated the credential, ran a real OMP connection check, and removed the custom provider. The API key field cleared after each save. The browser terminal opened and resized a real PowerShell ConPTY, sent a line and displayed its output, interrupted a long-running command with Ctrl+C, then reported exit code 7 and removed the terminal.
+
+With Session Actions also granted, Android opened a detached saved conversation in the real OMP TUI and displayed the existing exchange. The workbench refused a second engine attachment while the terminal owned the session. Android loaded the disposable `ctx.ui.custom` extension, used **Send text** to deliver exactly `q`, and observed the extension's acknowledgement. After `/quit` and terminal removal, Android reattached the workbench to the same canonical file and observed the original transcript. Other custom TUI widgets may need separate verification.
 
 Start a fresh fixture using the instructions below. Install its disposable CA and open that fixture URL in Android Chrome before connecting the optional harness. With the pinned Playwright installation described in [verification](verification.md), run:
 

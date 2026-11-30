@@ -243,11 +243,13 @@
     });
     await open(created.id);
   });
-  onForm("terminal-line-form", () => {
-    if (!shell || shell.closed || shell.stopping || !visible()) return;
-    input(shell, {text: line.value + "\r"});
+  function sendTerminalText(suffix) {
+    if (!shell || shell.closed || shell.stopping || !visible() || !(line.value || suffix)) return;
+    input(shell, {text: line.value + suffix});
     line.value = "";
-  });
+  }
+  onForm("terminal-line-form", () => sendTerminalText("\r"));
+  $("terminal-send-text").addEventListener("click", () => sendTerminalText(""));
   select.addEventListener("change", () => run(() => connect(select.value)));
   $("terminal-refresh").addEventListener("click", () => run(load, $("terminal-refresh")));
   $("terminal-close").addEventListener("click", () => run(async () => {

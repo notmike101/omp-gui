@@ -49,6 +49,9 @@ root.mkdir()
 home, agent, workspace = root/'home', root/'home'/'agent', root/'workspace'
 agent.mkdir(parents=True, exist_ok=True)
 workspace.mkdir(exist_ok=True)
+extension = Path(__file__).resolve().parent / "fixtures/omp/fixture-tui.ts"
+(agent / "extensions").mkdir()
+(agent / "extensions" / extension.name).write_bytes(extension.read_bytes())
 
 def certificate(label, ca=None, ca_key=None):
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, label)])

@@ -1,7 +1,40 @@
 const assert = require("node:assert/strict");
 const {readFile} = require("node:fs/promises");
 const {join} = require("node:path");
+const {randomUUID} = require("node:crypto");
 const {chromium} = require("playwright");
+
+async function waitFor(read, label) {
+  for (let attempt = 0; attempt < 60; attempt++) {
+    const result = await read();
+    if (result) return result;
+    await new Promise(resolve => setTimeout(resolve, 350));
+  }
+  throw new Error(`Timed out waiting for ${label}.`);
+}
+
+async function savedSession(local) {
+  const [workspace] = await (await local("/v1/workspaces")).json();
+  const name = "Synthetic Android OMP handoff " + randomUUID().slice(0, 5);
+  const created = await local("/v1/sessions", "POST", {
+    workspace_id: workspace.id, root_id: workspace.roots[0].id, name, model: "fixture/fixture-model",
+  });
+  assert.equal(created.status, 200);
+  const session = await created.json();
+  const route = "/v1/sessions/" + session.id;
+  const events = async () => (await local(route + "/events")).json();
+  const action = (kind, data) => local(route + "/actions", "POST", {id: randomUUID(), action: kind, data});
+  assert.equal((await action("prompt", {message: "Use the ask tool in the Android handoff fixture."})).status, 200);
+  const dialog = await waitFor(async () => (await events()).pending[0], "saved session form");
+  assert.equal((await action("extension_ui_response", {
+    id: dialog.id, data: {answer: "Android handoff fixture"},
+  })).status, 200);
+  await waitFor(async () => (await events()).events.some(row => row.event.type === "session_settled"), "OMP settlement");
+  const row = async () => (await (await local("/v1/sessions")).json()).find(item => item.id === session.id);
+  const path = await waitFor(async () => (await row()).omp_file, "canonical history file");
+  assert.equal((await local(route + "/detach", "POST", {})).status, 200);
+  return {id: session.id, name, path, row, events, action};
+}
 
 async function main() {
   const [scratch, port] = process.argv.slice(2);
@@ -10,7 +43,7 @@ async function main() {
   const host = JSON.parse(await readFile(join(scratch, "gui", "host.json"), "utf8"));
   assert(Number.isInteger(fixture.model_port), "Start the LAN fixture with the current harness.");
   const name = "Synthetic Android Admin";
-  const scopes = ["view", "admin", "terminal"];
+  const scopes = ["view", "admin", "terminal", "session_actions"];
   const local = (route, method = "GET", body) => fetch(host.url + route, {
     method, headers: {Authorization: "Bearer " + host.token, "Content-Type": "application/json"},
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -92,10 +125,10 @@ async function main() {
     ]);
     assert.equal(resize.status(), 200);
     const input = page.getByRole("textbox", {name: "Terminal line"});
-    const send = async text => {
+    const send = async (text, button = "Send line") => {
       await input.fill(text);
       await input.blur();
-      await tap(page.getByRole("button", {name: "Send line", exact: true}));
+      await tap(page.getByRole("button", {name: button, exact: true}));
     };
     await send("Write-Output ('OMP_' + 'ANDROID_PTY')");
     await page.waitForFunction(() => [...document.querySelectorAll("#terminal-surface .xterm-rows > div")]
@@ -112,6 +145,39 @@ async function main() {
     await page.getByRole("button", {name: "Remove terminal", exact: true}).click();
     await terminalStatus.getByText(/Terminal removed/).waitFor();
     console.log("PASS Android Chrome resized, wrote to, read from, interrupted and removed a real PowerShell ConPTY");
+
+    const saved = await savedSession(local);
+    await page.locator("#navigation-toggle").evaluate(button => {
+      if (button.getAttribute("aria-expanded") === "false") button.click();
+    });
+    await page.locator("#refresh").click();
+    await page.getByRole("button", {name: new RegExp(saved.name)}).click();
+    await tap(page.getByRole("button", {name: "Open same saved history in OMP terminal"}));
+    await waitFor(async () => (await (await local("/v1/terminals")).json())
+      .find(row => row.session_id === saved.id), "saved session terminal registration");
+    const expectScreen = text => page.waitForFunction(expected =>
+      document.querySelector("#terminal-surface .xterm-rows")?.textContent.replace(/\s+/g, " ").includes(expected), text);
+    await expectScreen("Synthetic answer received.");
+    assert.equal((await saved.action("get_state", {})).status, 409);
+    await send("/fixture-tui");
+    await expectScreen("Fixture terminal control. Press q.");
+    const [raw] = await Promise.all([
+      page.waitForResponse(response => response.url().endsWith("/input") &&
+        response.request().postDataJSON()?.text === "q"),
+      send("q", "Send text"),
+    ]);
+    assert.equal(raw.status(), 200);
+    await expectScreen("Fixture terminal control handled q");
+    await send("/quit");
+    await terminalStatus.getByText(/Terminal exited/).waitFor();
+    await page.getByRole("button", {name: "Remove terminal", exact: true}).click();
+    await terminalStatus.getByText(/Terminal removed/).waitFor();
+    await page.getByRole("button", {name: "Session", exact: true}).click();
+    await page.getByRole("button", {name: "Attach to workbench"}).click();
+    await page.locator("#messages").getByText("Synthetic answer received.", {exact: true}).waitFor();
+    assert.equal((await saved.row()).omp_file, saved.path);
+    assert((await saved.events()).attached);
+    console.log("PASS Android Chrome resumed the same OMP history, controlled the native extension, and handed it back to the workbench");
   } finally {
     if (device) await local("/v1/remote/devices/" + device.id, "DELETE");
     await devtools.detach();
