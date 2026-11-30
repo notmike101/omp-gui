@@ -1,0 +1,60 @@
+name: Windows x64 packages
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - name: Test Rust workspace
+        run: |
+          rustup toolchain install 1.96.0 --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw 'Rust 1.96.0 installation failed.' }
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) { throw 'Formatting check failed.' }
+          cargo clippy --locked --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { throw 'Clippy failed.' }
+          cargo test --locked
+      - name: Fetch pinned packaging and test dependencies
+        run: |
+          $nsis = Join-Path $env:RUNNER_TEMP 'nsis-3.12.zip'
+          $engine = Join-Path $env:RUNNER_TEMP 'omp.exe'
+          curl.exe -fLsS --retry 3 'https://downloads.sourceforge.net/project/nsis/NSIS%203/3.12/nsis-3.12.zip' -o $nsis
+          if ($LASTEXITCODE -ne 0) { throw 'NSIS download failed.' }
+          curl.exe -fLsS --retry 3 'https://github.com/can1357/oh-my-pi/releases/download/v19.3.0/omp-windows-x64.exe' -o $engine
+          if ($LASTEXITCODE -ne 0) { throw 'OMP download failed.' }
+          if ((Get-FileHash -LiteralPath $nsis).Hash -ne '56581f90db321581c5381193d796fffcf2d24b2f8fed2160a6c6a3baa67f2c4f') {
+            throw 'NSIS 3.12 archive checksum mismatch.'
+          }
+          if ((Get-FileHash -LiteralPath $engine).Hash -ne 'b8361858a0232c01dd852e51ed2be313990b6b68cdf8253760cb9a78cd0c4931') {
+            throw 'OMP 19.3.0 executable checksum mismatch.'
+          }
+          Expand-Archive -LiteralPath $nsis -DestinationPath $env:RUNNER_TEMP
+      - name: Build installer and portable ZIP
+        run: |
+          ./scripts/package.ps1 -MakeNsis (Join-Path $env:RUNNER_TEMP 'nsis-3.12/makensis.exe')
+      - name: Verify Windows packages
+        run: |
+          ./packaging/test-package.ps1 -PackageDir dist -BinDir target/x86_64-pc-windows-msvc/release -InstallerLifecycle -EnginePath (Join-Path $env:RUNNER_TEMP 'omp.exe')
+          python tests/host_e2e.py target/x86_64-pc-windows-msvc/release/omp-host.exe (Join-Path $env:RUNNER_TEMP 'omp.exe')
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: omp-gui-windows-x64
+          path: |
+            dist/omp-gui-*-windows-x64-setup.exe
+            dist/omp-gui-*-windows-x64-portable.zip
+          if-no-files-found: error
+          compression-level: 0

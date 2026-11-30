@@ -68,7 +68,7 @@ impl WslTarget {
             && !matches!(program, "." | "..")
             && !program.contains(['/', '\\', ':'])
             && !program.chars().any(char::is_control);
-        if !bare_program && !(program != "/" && linux_absolute(program)) {
+        if !(bare_program || program != "/" && linux_absolute(program)) {
             return Err(invalid("Choose a Linux executable name or absolute path"));
         }
         let mut command = wsl()?;
@@ -247,17 +247,18 @@ fn names(bytes: &[u8]) -> io::Result<Vec<String>> {
 
 fn decode(bytes: &[u8]) -> io::Result<String> {
     let bad_encoding = || io::Error::new(io::ErrorKind::InvalidData, "Invalid WSL output encoding");
-    let (bytes, endian): (&[u8], fn([u8; 2]) -> u16) =
-        if let Some(rest) = bytes.strip_prefix(&[0xff, 0xfe]) {
-            (rest, u16::from_le_bytes)
-        } else if let Some(rest) = bytes.strip_prefix(&[0xfe, 0xff]) {
-            (rest, u16::from_be_bytes)
-        } else if bytes.contains(&0) {
-            (bytes, u16::from_le_bytes)
-        } else {
-            let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
-            return String::from_utf8(bytes.to_vec()).map_err(|_| bad_encoding());
-        };
+    type DecodeWord = fn([u8; 2]) -> u16;
+    let (bytes, endian): (&[u8], DecodeWord) = if let Some(rest) = bytes.strip_prefix(&[0xff, 0xfe])
+    {
+        (rest, u16::from_le_bytes)
+    } else if let Some(rest) = bytes.strip_prefix(&[0xfe, 0xff]) {
+        (rest, u16::from_be_bytes)
+    } else if bytes.contains(&0) {
+        (bytes, u16::from_le_bytes)
+    } else {
+        let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
+        return String::from_utf8(bytes.to_vec()).map_err(|_| bad_encoding());
+    };
     let (units, remainder) = bytes.as_chunks::<2>();
     if !remainder.is_empty() {
         return Err(bad_encoding());

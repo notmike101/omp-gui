@@ -1,6 +1,7 @@
 use crate::workspace::Root;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
@@ -65,6 +66,30 @@ pub struct Workspace {
     pub project: String,
     pub name: String,
     pub roots: Vec<Root>,
+    pub revision: String,
+}
+
+impl Workspace {
+    fn from_parts(
+        id: String,
+        project_id: String,
+        project: String,
+        name: String,
+        roots: Vec<Root>,
+    ) -> Self {
+        let revision = format!(
+            "{:x}",
+            Sha256::digest(format!("{id:?}{project_id:?}{project:?}{name:?}{roots:?}"))
+        );
+        Self {
+            id,
+            project_id,
+            project,
+            name,
+            roots,
+            revision,
+        }
+    }
 }
 
 fn read_root(row: &rusqlite::Row<'_>) -> rusqlite::Result<Root> {
@@ -95,7 +120,8 @@ pub fn workspaces(db: &Connection) -> rusqlite::Result<Vec<Workspace>> {
     db.prepare("SELECT w.id, p.id, p.name, w.name FROM workspace w JOIN project p ON p.id = w.project_id ORDER BY p.name, w.name")?
         .query_map([], |row| {
             let id: String = row.get(0)?;
-            Ok(Workspace { roots: roots(db, &id)?, id, project_id: row.get(1)?, project: row.get(2)?, name: row.get(3)? })
+            let roots = roots(db,&id)?;
+            Ok(Workspace::from_parts(id,row.get(1)?,row.get(2)?,row.get(3)?,roots))
         })?
         .collect()
 }
@@ -128,13 +154,7 @@ pub fn add_workspace(
     }
     let roots = roots(&tx, &id)?;
     tx.commit()?;
-    Ok(Workspace {
-        id,
-        project_id,
-        project,
-        name,
-        roots,
-    })
+    Ok(Workspace::from_parts(id, project_id, project, name, roots))
 }
 
 #[derive(Clone, Debug, Serialize)]

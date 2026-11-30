@@ -1,0 +1,389 @@
+use std::{
+    net::IpAddr,
+    path::PathBuf,
+    process::{Child, Command},
+    sync::mpsc::{self, Receiver, Sender},
+    thread,
+    time::{Duration, Instant},
+};
+
+use eframe::egui;
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::Value;
+
+#[derive(Clone, Deserialize)]
+pub(super) struct HostFile {
+    url: String,
+    token: String,
+}
+
+impl HostFile {
+    pub(super) fn validate_url(raw: &str) -> Option<&str> {
+        let origin = raw.strip_suffix('/').unwrap_or(raw);
+        let (host, port) = origin.strip_prefix("http://")?.rsplit_once(':')?;
+        let ip = host
+            .strip_prefix('[')
+            .and_then(|host| host.strip_suffix(']'))
+            .unwrap_or(host)
+            .parse::<IpAddr>()
+            .ok()?;
+        let port = port.parse::<u16>().ok()?;
+        (ip.is_loopback() && port != 0).then_some(origin)
+    }
+
+    fn read() -> Result<Self, String> {
+        let path = std::env::var_os("OMP_GUI_DATA_DIR")
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("LOCALAPPDATA").map(|path| PathBuf::from(path).join("OMP GUI"))
+            })
+            .ok_or("LOCALAPPDATA is unavailable")?
+            .join("host.json");
+        let bytes = std::fs::read(path).map_err(|error| format!("Reading host.json: {error}"))?;
+        let mut file: Self = serde_json::from_slice(&bytes).map_err(|_| "Invalid host.json")?;
+        file.url = Self::validate_url(&file.url)
+            .ok_or("host.json must specify a loopback HTTP origin with a port")?
+            .to_owned();
+        if file.token.is_empty() || !file.token.bytes().all(|byte| byte.is_ascii_graphic()) {
+            return Err("Invalid host token in host.json".into());
+        }
+        Ok(file)
+    }
+
+    fn request<T: DeserializeOwned>(
+        &self,
+        agent: &ureq::Agent,
+        method: &str,
+        path: &str,
+        query: &[(&'static str, String)],
+        body: Option<Value>,
+    ) -> Result<T, String> {
+        let url = format!("{}{path}", self.url);
+        let mut request = agent
+            .request(method, &url)
+            .set("Authorization", &format!("Bearer {}", self.token))
+            .set("Accept", "application/json");
+        if path.starts_with("/v1/engine/") || path.starts_with("/v1/providers") {
+            request = request.timeout(Duration::from_secs(180));
+        }
+        for (key, value) in query {
+            request = request.query(key, value);
+        }
+        let response = match body {
+            Some(body) => request.send_json(body),
+            None => request.call(),
+        };
+        match response {
+            Ok(response) if response.status() == 204 => serde_json::from_value(Value::Null)
+                .map_err(|_| "The host returned an empty response".into()),
+            Ok(response) if (200..300).contains(&response.status()) => response
+                .into_json()
+                .map_err(|_| "The host returned invalid JSON".into()),
+            Ok(response) | Err(ureq::Error::Status(_, response)) => {
+                let status = response.status();
+                Err(response
+                    .into_json::<ApiError>()
+                    .map(|body| body.error)
+                    .unwrap_or_else(|_| format!("Host returned HTTP {status}")))
+            }
+            Err(ureq::Error::Transport(error)) => {
+                Err(format!("Host connection failed ({:?})", error.kind()))
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct ApiError {
+    error: String,
+}
+
+#[derive(Deserialize)]
+pub(super) struct Hello {
+    pub version: u32,
+    pub engine: Engine,
+    pub capabilities: Vec<String>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct Engine {
+    pub path: Option<String>,
+    pub version: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Deserialize)]
+pub(super) struct Workspace {
+    pub id: String,
+    pub project: String,
+    pub name: String,
+    pub roots: Vec<Root>,
+}
+
+#[derive(Clone, Deserialize)]
+pub(super) struct Root {
+    pub id: String,
+    pub path: String,
+    pub environment: String,
+}
+
+#[derive(Clone, Deserialize)]
+pub(super) struct Session {
+    pub id: String,
+    pub workspace_id: String,
+    pub root_id: String,
+    pub name: String,
+    pub status: String,
+    pub model: Option<Value>,
+    pub cwd: String,
+}
+
+#[derive(Deserialize)]
+pub(super) struct ShutdownPreview {
+    pub affected: Vec<Session>,
+    #[serde(default)]
+    pub terminals: Vec<ShutdownTerminal>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct ShutdownTerminal {
+    pub id: String,
+    pub cwd: String,
+    pub shell: String,
+}
+
+#[derive(Deserialize)]
+pub(super) struct EventPage {
+    pub events: Vec<Event>,
+    pub cursor: u64,
+    pub gap: bool,
+    pub status: String,
+    pub epoch: String,
+    pub pending: Vec<Value>,
+    pub attached: bool,
+}
+
+#[derive(Deserialize)]
+pub(super) struct Event {
+    pub seq: u64,
+    pub event: Value,
+}
+
+#[derive(Deserialize)]
+pub(super) struct Review {
+    pub branch: Option<String>,
+    pub status: String,
+    pub diff: String,
+    pub staged: String,
+    pub token: String,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub(super) enum Files {
+    Directory { entries: Vec<FileEntry> },
+    Text { text: String, path: String },
+}
+
+#[derive(Deserialize)]
+pub(super) struct FileEntry {
+    pub name: String,
+    pub path: String,
+    pub directory: bool,
+}
+
+#[derive(Clone)]
+pub(super) enum Reply {
+    Connect,
+    Workspaces,
+    Environments,
+    Sessions,
+    WorkspaceCreated,
+    SessionCreated,
+    SessionRenamed,
+    Events(String),
+    Action { session: String, id: String },
+    Detach(String),
+    ShutdownPreview,
+    ShutdownConfirm,
+    Engine,
+    EngineChanged,
+    Providers,
+    ProviderSaved,
+    ProviderRemoved,
+    Terminals,
+    TerminalCreated,
+    TerminalEvents(String),
+    TerminalResized(String, u16, u16),
+    TerminalInput,
+    TerminalClosed(String),
+    Review(u64),
+    Files(u64),
+}
+
+pub(super) enum Request {
+    Connect,
+    Http {
+        reply: Reply,
+        path: String,
+        query: Vec<(&'static str, String)>,
+        body: Option<Value>,
+    },
+}
+
+pub(super) struct Worker {
+    pub send: Sender<Request>,
+    pub receive: Receiver<(Reply, Result<Value, String>)>,
+}
+
+impl Worker {
+    pub(super) fn start(ctx: egui::Context) -> Self {
+        let (send, requests) = mpsc::channel();
+        let (results, receive) = mpsc::channel();
+        thread::spawn(move || {
+            let agent = ureq::AgentBuilder::new()
+                .try_proxy_from_env(false)
+                .redirects(0)
+                .timeout_connect(Duration::from_millis(550))
+                .timeout(Duration::from_secs(5))
+                .build();
+            let mut host: Option<HostFile> = None;
+            let mut child: Option<Child> = None;
+            while let Ok(request) = requests.recv() {
+                let (reply, result) = match request {
+                    Request::Connect => {
+                        let result = connect(&agent, &mut child).map(|(file, hello)| {
+                            host = Some(file);
+                            hello
+                        });
+                        if result.is_err() {
+                            host = None;
+                        }
+                        (Reply::Connect, result)
+                    }
+                    Request::Http {
+                        reply,
+                        path,
+                        query,
+                        body,
+                    } => {
+                        let method =
+                            if matches!(reply, Reply::TerminalClosed(_) | Reply::ProviderRemoved) {
+                                "DELETE"
+                            } else if matches!(reply, Reply::SessionRenamed) {
+                                "PATCH"
+                            } else if body.is_some() {
+                                "POST"
+                            } else {
+                                "GET"
+                            };
+                        if matches!(
+                            reply,
+                            Reply::EngineChanged
+                                | Reply::Providers
+                                | Reply::ProviderSaved
+                                | Reply::ProviderRemoved
+                        ) {
+                            let host = host.clone();
+                            let agent = agent.clone();
+                            let results = results.clone();
+                            let ctx = ctx.clone();
+                            thread::spawn(move || {
+                                let result = host
+                                    .as_ref()
+                                    .ok_or_else(|| "Connect to the host first".to_owned())
+                                    .and_then(|file| {
+                                        file.request(&agent, method, &path, &query, body)
+                                    });
+                                let _ = results.send((reply, result));
+                                ctx.request_repaint();
+                            });
+                            continue;
+                        }
+                        let result = host
+                            .as_ref()
+                            .ok_or("Connect to the host first".into())
+                            .and_then(|file| file.request(&agent, method, &path, &query, body));
+                        (reply, result)
+                    }
+                };
+                if results.send((reply, result)).is_err() {
+                    break;
+                }
+                ctx.request_repaint();
+            }
+        });
+        Self { send, receive }
+    }
+}
+
+fn probe(agent: &ureq::Agent) -> Result<(HostFile, Value), String> {
+    let file = HostFile::read()?;
+    let hello: Value = file.request(agent, "GET", "/v1/hello", &[], None)?;
+    let envelope: Hello = serde_json::from_value(hello.clone())
+        .map_err(|_| "Host returned an invalid hello envelope")?;
+    if envelope.version != 1 {
+        return Err(format!("Unsupported host API version {}", envelope.version));
+    }
+    Ok((file, hello))
+}
+
+fn connect(agent: &ureq::Agent, child: &mut Option<Child>) -> Result<(HostFile, Value), String> {
+    let previous_error = match probe(agent) {
+        Ok(ready) => return Ok(ready),
+        Err(error) if error.starts_with("Unsupported host API version") => return Err(error),
+        Err(error) => error,
+    };
+    if let Some(process) = child
+        && process.try_wait().is_ok_and(|status| status.is_some())
+    {
+        *child = None;
+    }
+    if child.is_none() {
+        let executable = std::env::current_exe()
+            .map_err(|error| error.to_string())?
+            .with_file_name(if cfg!(windows) {
+                "omp-host.exe"
+            } else {
+                "omp-host"
+            });
+        let mut command = Command::new(executable);
+        command.arg("--host");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        match command.spawn() {
+            Ok(process) => *child = Some(process),
+            Err(error) => {
+                return Err(format!(
+                    "{previous_error}. Starting sibling omp-host: {error}"
+                ));
+            }
+        }
+    }
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        match probe(agent) {
+            Ok(ready) => return Ok(ready),
+            Err(error) if Instant::now() >= deadline => {
+                return Err(format!("Host did not become ready. {error}"));
+            }
+            Err(_) => thread::sleep(Duration::from_millis(160)),
+        }
+    }
+}
+
+pub(super) fn segment(id: &str) -> String {
+    let mut result = String::new();
+    for byte in id.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'~') {
+            result.push(char::from(byte));
+        } else {
+            use std::fmt::Write;
+            let _ = write!(result, "%{byte:02X}");
+        }
+    }
+    result
+}

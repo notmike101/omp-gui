@@ -6,6 +6,7 @@ mod store;
 mod terminals;
 #[cfg(test)]
 mod tests;
+mod workspace_edit;
 mod worktree_api;
 use engines::EngineInfo;
 use operations::{files, review, shutdown_host};
@@ -193,6 +194,7 @@ fn api() -> Router<App> {
         .route("/v1/hello", get(hello))
         .route("/v1/environments", get(environments))
         .route("/v1/workspaces", get(workspaces).post(add_workspace))
+        .route("/v1/workspaces/{id}", patch(workspace_edit::edit))
         .route("/v1/sessions", get(sessions).post(add_session))
         .route("/v1/sessions/{id}", patch(session::metadata))
         .route("/v1/sessions/{id}/events", get(events))

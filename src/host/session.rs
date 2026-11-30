@@ -106,10 +106,10 @@ pub(super) fn ensure_live(app: &App, host: &mut Host, session: &store::Session) 
             )
         },
         move |event| {
-            if let Some(host) = weak.upgrade() {
-                if let Ok(mut host) = host.lock() {
-                    receive(&mut host, &id, generation, event);
-                }
+            if let Some(host) = weak.upgrade()
+                && let Ok(mut host) = host.lock()
+            {
+                receive(&mut host, &id, generation, event);
             }
         },
     )?;
@@ -407,8 +407,8 @@ pub(super) async fn action(
         frame.to_string()
     });
     let key = input.id.to_string();
-    if !readonly {
-        if let Some(prior) = host
+    if !readonly
+        && let Some(prior) = host
             .db
             .query_row(
                 "SELECT session_id,digest FROM mutation WHERE id = ?",
@@ -416,12 +416,11 @@ pub(super) async fn action(
                 |row| Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?)),
             )
             .optional()?
-        {
-            if prior.0 != id || prior.1 != digest.as_slice() {
-                return Err(ApiError::conflict("Request identifier was already used"));
-            }
-            return Ok(Json(json!({"accepted":true,"duplicate":true})));
+    {
+        if prior.0 != id || prior.1 != digest.as_slice() {
+            return Err(ApiError::conflict("Request identifier was already used"));
         }
+        return Ok(Json(json!({"accepted":true,"duplicate":true})));
     }
     let ui = input.action == "extension_ui_response";
     let dialog = frame["id"].as_str().unwrap_or_default();

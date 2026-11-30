@@ -1,0 +1,606 @@
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
+
+use eframe::egui::{self, Color32, Event, FontId, Key, RichText, Sense, Ui};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use uuid::Uuid;
+use vt100::{Color, Parser};
+
+use super::{
+    Desktop, SideTab,
+    api::{self, Reply},
+    render::{ACCENT, BASE, MUTED, TEXT},
+};
+
+#[derive(Deserialize)]
+pub(super) struct Terminal {
+    id: String,
+    workspace_id: String,
+    root_id: String,
+    cwd: String,
+    shell: String,
+}
+
+#[derive(Deserialize)]
+struct Output {
+    bytes: Vec<u8>,
+    cursor: u64,
+    gap: bool,
+    exit_code: Option<i64>,
+    closed: bool,
+}
+
+struct Screen {
+    parser: Parser<TerminalQueries>,
+    cursor: u64,
+    gap: bool,
+    ended: bool,
+    exit: Option<i64>,
+    polling: bool,
+    resize: bool,
+}
+
+impl Default for Screen {
+    fn default() -> Self {
+        Self {
+            parser: terminal_parser(24, 80),
+            cursor: 0,
+            gap: false,
+            ended: false,
+            exit: None,
+            polling: false,
+            resize: false,
+        }
+    }
+}
+
+#[derive(Default)]
+struct TerminalQueries(Vec<u8>);
+
+impl vt100::Callbacks for TerminalQueries {
+    fn unhandled_csi(
+        &mut self,
+        screen: &mut vt100::Screen,
+        i1: Option<u8>,
+        i2: Option<u8>,
+        parameters: &[&[u16]],
+        command: char,
+    ) {
+        if command == 'n' && i1.is_none() && i2.is_none() && parameters == [&[6][..]] {
+            let (row, column) = screen.cursor_position();
+            self.0
+                .extend_from_slice(format!("\x1b[{};{}R", row + 1, column + 1).as_bytes());
+        }
+    }
+}
+
+fn terminal_parser(rows: u16, cols: u16) -> Parser<TerminalQueries> {
+    Parser::new_with_callbacks(rows, cols, 1000, TerminalQueries::default())
+}
+
+#[derive(Default)]
+pub(super) struct Terminals {
+    entries: Vec<Terminal>,
+    screens: HashMap<String, Screen>,
+    selected: Option<String>,
+    starting: bool,
+    closing: bool,
+    pub expanded: bool,
+    next_poll: Option<Instant>,
+    next_resize: Option<Instant>,
+}
+
+impl Desktop {
+    pub(super) fn terminal_poll(&mut self, now: Instant) {
+        if self.side_tab != SideTab::Terminal
+            || !self.side_open
+            || self.terminals.next_poll.is_some_and(|next| now < next)
+        {
+            return;
+        }
+        self.terminals.next_poll = Some(now + Duration::from_millis(85));
+        let Some(id) = self.terminals.selected.clone() else {
+            return;
+        };
+        let screen = self.terminals.screens.entry(id.clone()).or_default();
+        if screen.polling || (screen.ended && screen.exit.is_some()) {
+            return;
+        }
+        screen.polling = true;
+        let after = screen.cursor.to_string();
+        self.http(
+            Reply::TerminalEvents(id.clone()),
+            terminal_route(&id, ""),
+            Some(("after", after)),
+            None,
+        );
+    }
+
+    pub(super) fn terminal_reply(
+        &mut self,
+        reply: Reply,
+        result: Result<Value, String>,
+    ) -> Result<(), String> {
+        match reply {
+            Reply::Terminals => {
+                self.terminals.entries = Self::decode(result)?;
+                self.terminals
+                    .screens
+                    .retain(|id, _| self.terminals.entries.iter().any(|entry| &entry.id == id));
+                if self
+                    .terminals
+                    .selected
+                    .as_ref()
+                    .is_some_and(|id| !self.terminals.screens.contains_key(id))
+                {
+                    self.terminals.selected = None;
+                }
+            }
+            Reply::TerminalCreated => {
+                self.terminals.starting = false;
+                let terminal: Terminal = Self::decode(result)?;
+                self.terminals.selected = Some(terminal.id.clone());
+                self.terminals
+                    .screens
+                    .entry(terminal.id.clone())
+                    .or_default();
+                self.terminals
+                    .entries
+                    .retain(|entry| entry.id != terminal.id);
+                self.terminals.entries.push(terminal);
+            }
+            Reply::TerminalEvents(id) => {
+                let Some(screen) = self.terminals.screens.get_mut(&id) else {
+                    return Ok(());
+                };
+                screen.polling = false;
+                let output: Output = Self::decode(result)?;
+                if output.gap {
+                    let (rows, cols) = screen.parser.screen().size();
+                    screen.parser = terminal_parser(rows, cols);
+                }
+                screen.parser.process(&output.bytes);
+                let response = std::mem::take(&mut screen.parser.callbacks_mut().0);
+                // A replay already includes the output produced after an earlier cursor reply.
+                let answer = !output.closed
+                    && !response.is_empty()
+                    && (screen.cursor != 0 && !output.gap || output.bytes.ends_with(b"\x1b[6n"));
+                screen.cursor = output.cursor;
+                screen.gap |= output.gap;
+                screen.ended = output.closed;
+                screen.exit = output.exit_code;
+                if answer {
+                    self.http(
+                        Reply::TerminalInput,
+                        terminal_route(&id, "/input"),
+                        None,
+                        Some(json!({"bytes": response})),
+                    );
+                }
+            }
+            Reply::TerminalResized(id, cols, rows) => {
+                if let Some(screen) = self.terminals.screens.get_mut(&id) {
+                    screen.resize = false;
+                    result?;
+                    screen.parser.screen_mut().set_size(rows, cols);
+                }
+            }
+            Reply::TerminalClosed(id) => {
+                self.terminals.closing = false;
+                result?;
+                self.terminals.entries.retain(|entry| entry.id != id);
+                self.terminals.screens.remove(&id);
+                if self.terminals.selected.as_deref() == Some(&id) {
+                    self.terminals.selected = None;
+                }
+            }
+            Reply::TerminalInput => {
+                result?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    pub(super) fn terminal_ui(&mut self, ui: &mut Ui) {
+        let selected_root = &self.selected;
+        let entries = &self.terminals.entries;
+        let selected = &mut self.terminals.selected;
+        if !entries.iter().any(|entry| {
+            Some(&entry.id) == selected.as_ref()
+                && entry.workspace_id == selected_root.workspace
+                && entry.root_id == selected_root.root
+        }) {
+            *selected = entries
+                .iter()
+                .find(|entry| {
+                    entry.workspace_id == selected_root.workspace
+                        && entry.root_id == selected_root.root
+                })
+                .map(|entry| entry.id.clone());
+        }
+        let mut start = None;
+        let mut refresh = false;
+        ui.horizontal_wrapped(|ui| {
+            let can_start =
+                self.hello.is_some() && !self.terminals.starting && !selected_root.root.is_empty();
+            if ui
+                .add_enabled(can_start, egui::Button::new("+ PowerShell"))
+                .clicked()
+            {
+                start = Some("powershell");
+            }
+            if ui
+                .add_enabled(can_start, egui::Button::new("+ OMP CLI"))
+                .on_hover_text("Separate OMP session for /login and model catalog")
+                .clicked()
+            {
+                start = Some("omp");
+            }
+            if ui
+                .button(if self.terminals.expanded {
+                    "Dock"
+                } else {
+                    "Expand"
+                })
+                .clicked()
+            {
+                self.terminals.expanded = !self.terminals.expanded;
+            }
+            refresh = ui.small_button("Refresh").clicked();
+        });
+        ui.horizontal_wrapped(|ui| {
+            for entry in entries.iter().filter(|entry| {
+                entry.workspace_id == selected_root.workspace && entry.root_id == selected_root.root
+            }) {
+                let name = if entry.shell == "omp" {
+                    "OMP CLI"
+                } else {
+                    "PowerShell"
+                };
+                ui.selectable_value(
+                    selected,
+                    Some(entry.id.clone()),
+                    format!("{name} · {}", &entry.id[..entry.id.len().min(4)]),
+                )
+                .on_hover_text(&entry.cwd);
+            }
+        });
+        if refresh {
+            self.http(Reply::Terminals, "/v1/terminals", None, None);
+        }
+        if let Some(shell) = start {
+            self.terminals.starting = self.http(Reply::TerminalCreated, "/v1/terminals", None, Some(json!({
+                "id": Uuid::new_v4(), "workspace_id": self.selected.workspace, "root_id": self.selected.root,
+                "shell": shell, "cols": 80, "rows": 24,
+            })));
+        }
+        let Some(id) = self.terminals.selected.clone() else {
+            ui.label(RichText::new("Open a shell for this workspace root.").color(MUTED));
+            return;
+        };
+        let screen = self.terminals.screens.entry(id.clone()).or_default();
+        let mut close = false;
+        let mut interrupt = false;
+        ui.horizontal_wrapped(|ui| {
+            if ui.small_button("Copy screen").clicked() {
+                ui.ctx().copy_text(screen.parser.screen().contents());
+            }
+            if screen.ended {
+                let status = screen
+                    .exit
+                    .map_or_else(|| "Closing…".into(), |code| format!("Exited ({code})"));
+                ui.label(RichText::new(status).color(MUTED));
+                close = ui
+                    .add_enabled(
+                        screen.exit.is_some() && !self.terminals.closing,
+                        egui::Button::new("Remove"),
+                    )
+                    .clicked();
+            } else {
+                interrupt = ui.small_button("Ctrl+C").clicked();
+                ui.label(RichText::new("Click screen to type").small().color(MUTED));
+            }
+        });
+        if screen.gap {
+            ui.label(
+                RichText::new("Older terminal output expired.")
+                    .small()
+                    .color(MUTED),
+            );
+        }
+        let (mut bytes, size) = draw_screen(ui, &id, screen);
+        if interrupt {
+            bytes.push(3);
+        }
+        let next_resize = &mut self.terminals.next_resize;
+        let (rows, cols) = screen.parser.screen().size();
+        let now = Instant::now();
+        let resizing = !screen.ended
+            && !screen.resize
+            && size != (cols, rows)
+            && next_resize.is_none_or(|next| now >= next);
+        if resizing {
+            screen.resize = true;
+            *next_resize = Some(now + Duration::from_millis(220));
+        }
+        if !screen.ended && !bytes.is_empty() {
+            for chunk in bytes.chunks(16_384) {
+                self.http(
+                    Reply::TerminalInput,
+                    terminal_route(&id, "/input"),
+                    None,
+                    Some(json!({"bytes": chunk})),
+                );
+            }
+        }
+        if resizing {
+            self.http(
+                Reply::TerminalResized(id.clone(), size.0, size.1),
+                terminal_route(&id, "/resize"),
+                None,
+                Some(json!({"cols": size.0, "rows": size.1})),
+            );
+        }
+        if close {
+            self.terminals.closing = self.http(
+                Reply::TerminalClosed(id.clone()),
+                terminal_route(&id, ""),
+                None,
+                None,
+            );
+        }
+    }
+}
+
+fn terminal_route(id: &str, suffix: &str) -> String {
+    format!("/v1/terminals/{}{suffix}", api::segment(id))
+}
+
+fn draw_screen(ui: &mut Ui, id: &str, state: &mut Screen) -> (Vec<u8>, (u16, u16)) {
+    let font = FontId::monospace(13.0);
+    let size = ui.fonts_mut(|fonts| {
+        egui::vec2(
+            fonts.glyph_width(&font, 'M').ceil(),
+            fonts.row_height(&font).ceil() + 1.0,
+        )
+    });
+    let view = ui.available_size().max(egui::vec2(80.0, 65.0));
+    let (rect, response) = ui.allocate_exact_size(view, Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::Text);
+    if response.clicked() && !state.ended {
+        response.request_focus();
+    }
+    let origin = rect.min + egui::vec2(6.0, 5.0);
+    let (cols, rows) = (
+        ((view.x - 12.0) / size.x) as u16,
+        ((view.y - 10.0) / size.y) as u16,
+    );
+    let desired = (cols.clamp(12, 300), rows.clamp(4, 120));
+    if response.hovered() {
+        let scroll = ui.input(|input| input.smooth_scroll_delta.y);
+        if scroll != 0.0 {
+            let screen = state.parser.screen_mut();
+            let lines = ((scroll / size.y).abs().ceil() as usize).max(1);
+            let offset = if scroll > 0.0 {
+                screen.scrollback().saturating_add(lines)
+            } else {
+                screen.scrollback().saturating_sub(lines)
+            };
+            screen.set_scrollback(offset);
+        }
+    }
+    let screen = state.parser.screen();
+    let focused = response.has_focus();
+    let bytes = if focused && !state.ended {
+        ui.input(|input| {
+            terminal_bytes(
+                &input.events,
+                screen.application_cursor(),
+                screen.bracketed_paste(),
+            )
+        })
+    } else {
+        Vec::new()
+    };
+    let painter = ui.painter().with_clip_rect(rect);
+    painter.rect_filled(rect, 5.0, BASE);
+    let (rows, cols) = screen.size();
+    for row in 0..rows.min(desired.1) {
+        for col in 0..cols.min(desired.0) {
+            let Some(cell) = screen.cell(row, col) else {
+                continue;
+            };
+            if cell.is_wide_continuation() {
+                continue;
+            }
+            let pos = origin + egui::vec2(f32::from(col) * size.x, f32::from(row) * size.y);
+            let width = if cell.is_wide() { size.x * 2.0 } else { size.x };
+            let mut bg = palette(cell.bgcolor(), BASE);
+            let mut fg = palette(cell.fgcolor(), TEXT);
+            if cell.inverse() {
+                std::mem::swap(&mut bg, &mut fg);
+            }
+            if bg != BASE {
+                painter.rect_filled(
+                    egui::Rect::from_min_size(pos, egui::vec2(width, size.y)),
+                    0.0,
+                    bg,
+                );
+            }
+            if cell.has_contents() {
+                painter.text(
+                    pos,
+                    egui::Align2::LEFT_TOP,
+                    cell.contents(),
+                    font.clone(),
+                    fg,
+                );
+                if cell.underline() {
+                    let y = pos.y + size.y - 2.0;
+                    painter.hline(pos.x..=pos.x + width, y, egui::Stroke::new(1.0, fg));
+                }
+            }
+        }
+    }
+    if !state.ended && !screen.hide_cursor() && screen.scrollback() == 0 {
+        let (row, col) = screen.cursor_position();
+        let pos = origin + egui::vec2(f32::from(col) * size.x, f32::from(row) * size.y);
+        painter.vline(
+            pos.x,
+            pos.y..=pos.y + size.y,
+            egui::Stroke::new(if focused { 2.0 } else { 1.0 }, ACCENT),
+        );
+    }
+    if !bytes.is_empty() {
+        state.parser.screen_mut().set_scrollback(0);
+    }
+    response.on_hover_text(format!("Terminal {}", &id[..id.len().min(8)]));
+    (bytes, desired)
+}
+
+fn palette(color: Color, default: Color32) -> Color32 {
+    const ANSI: [(u8, u8, u8); 16] = [
+        (17, 17, 21),
+        (220, 104, 117),
+        (125, 204, 158),
+        (227, 194, 118),
+        (130, 165, 242),
+        (192, 142, 230),
+        (115, 198, 205),
+        (219, 218, 227),
+        (125, 123, 139),
+        (249, 145, 154),
+        (154, 226, 177),
+        (248, 222, 162),
+        (164, 190, 255),
+        (220, 174, 253),
+        (152, 224, 228),
+        (245, 244, 250),
+    ];
+    let (r, g, b) = match color {
+        Color::Default => return default,
+        Color::Rgb(r, g, b) => (r, g, b),
+        Color::Idx(index @ 0..=15) => ANSI[usize::from(index)],
+        Color::Idx(index @ 16..=231) => {
+            let n = index - 16;
+            let rgb = [0, 95, 135, 175, 215, 255];
+            (
+                rgb[usize::from(n / 36)],
+                rgb[usize::from(n / 6 % 6)],
+                rgb[usize::from(n % 6)],
+            )
+        }
+        Color::Idx(index) => {
+            let x = 8 + 10 * (index - 232);
+            (x, x, x)
+        }
+    };
+    Color32::from_rgb(r, g, b)
+}
+
+fn terminal_bytes(events: &[Event], application_cursor: bool, bracketed_paste: bool) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for event in events {
+        match event {
+            Event::Text(text) => bytes.extend_from_slice(text.as_bytes()),
+            Event::Paste(text) => {
+                if bracketed_paste {
+                    bytes.extend_from_slice(b"\x1b[200~");
+                }
+                bytes.extend_from_slice(text.as_bytes());
+                if bracketed_paste {
+                    bytes.extend_from_slice(b"\x1b[201~");
+                }
+            }
+            Event::Copy => bytes.push(3),
+            Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } => {
+                let cursor = match key {
+                    Key::ArrowUp => Some(b'A'),
+                    Key::ArrowDown => Some(b'B'),
+                    Key::ArrowRight => Some(b'C'),
+                    Key::ArrowLeft => Some(b'D'),
+                    Key::Home => Some(b'H'),
+                    Key::End => Some(b'F'),
+                    _ => None,
+                };
+                if let Some(final_byte) = cursor {
+                    bytes.extend_from_slice(if application_cursor {
+                        b"\x1bO"
+                    } else {
+                        b"\x1b["
+                    });
+                    bytes.push(final_byte);
+                    continue;
+                }
+                let sequence: &[u8] = match key {
+                    Key::Enter => b"\r",
+                    Key::Backspace => b"\x7f",
+                    Key::Escape => b"\x1b",
+                    Key::Tab if modifiers.shift => b"\x1b[Z",
+                    Key::Tab => b"\t",
+                    Key::Delete => b"\x1b[3~",
+                    Key::Insert => b"\x1b[2~",
+                    Key::PageUp => b"\x1b[5~",
+                    Key::PageDown => b"\x1b[6~",
+                    Key::F1 => b"\x1bOP",
+                    Key::F2 => b"\x1bOQ",
+                    Key::F3 => b"\x1bOR",
+                    Key::F4 => b"\x1bOS",
+                    Key::F5 => b"\x1b[15~",
+                    Key::F6 => b"\x1b[17~",
+                    Key::F7 => b"\x1b[18~",
+                    Key::F8 => b"\x1b[19~",
+                    Key::F9 => b"\x1b[20~",
+                    Key::F10 => b"\x1b[21~",
+                    Key::F11 => b"\x1b[23~",
+                    Key::F12 => b"\x1b[24~",
+                    Key::V if modifiers.ctrl => b"",
+                    key if modifiers.ctrl && !modifiers.alt => {
+                        if let [letter @ b'A'..=b'Z'] = key.name().as_bytes() {
+                            bytes.push(*letter - b'A' + 1);
+                        }
+                        b""
+                    }
+                    _ => b"",
+                };
+                bytes.extend_from_slice(sequence);
+            }
+            _ => {}
+        }
+    }
+    bytes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terminal_applies_cursor_movement_across_output_chunks() {
+        let mut terminal = Screen::default();
+        terminal.parser.process(b"alpha\r\x1b[");
+        terminal.parser.process(b"2K\x1b[32mbeta");
+        assert_eq!(terminal.parser.screen().contents(), "beta");
+        assert_eq!(
+            terminal.parser.screen().cell(0, 0).unwrap().fgcolor(),
+            Color::Idx(2)
+        );
+    }
+
+    #[test]
+    fn terminal_answers_the_conpty_cursor_query() {
+        let mut parser = terminal_parser(24, 80);
+        parser.process(b"123\x1b[");
+        parser.process(b"6n");
+        assert_eq!(parser.callbacks().0, b"\x1b[1;4R");
+    }
+}

@@ -5,7 +5,7 @@ use crate::terminal::{SpawnRequest, TerminalId, TerminalShell};
 pub(super) struct Terminal {
     id: Uuid,
     workspace_id: String,
-    root_id: String,
+    pub(super) root_id: String,
     pub(super) cwd: PathBuf,
     shell: String,
     #[serde(skip)]
