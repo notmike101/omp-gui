@@ -64,7 +64,7 @@ Windows 11 Pro x64 build 26300, Rust 1.96.0, OMP 19.3.0 and NSIS 3.12. All works
 
 | Scenario | Observed result |
 | --- | --- |
-| Windows first run | The host started with no OMP in its isolated profile. It fetched the official pin, verified its SHA-256 and size, configured a custom local provider, ran an actual OMP form tool and prompt, and reopened the same canonical history after restart. The fixture switched to a disposable external copy, reactivated the managed pin, and rolled back to the external copy. |
+| Windows first run | The current installer registered a fresh copy and the installed host started with no OMP in its isolated profile. Running the managed onboarding check from that installed host fetched the official pin, verified its SHA-256 and size, configured a custom local provider, ran an actual OMP form tool and prompt, and reopened the same canonical history after restart. The canonical transcript survived the installer lifecycle byte for byte. The separate rollback fixture switched to a disposable external copy, reactivated the managed pin, and rolled back to the copy. |
 | Canonical session continuity | Direct CLI created a saved transcript, the host discovered and imported it, and an actual OMP turn continued that history. After detaching, direct CLI wrote a further turn to the same file. The Windows TUI handoff also used the original file, enforced exclusive attachment, and exercised a real custom extension widget. |
 | Workspace isolation | The host fixture used two workspaces in one durable project, two Git roots named `repo`, and a plain folder. Concurrent turns used independent roots and pending requests. The separate checkout fixture checked per-repo diffs, isolated worktree cleanup and the exact editor argument boundary. |
 | MCP connection and runtime fallback | The real OMP fixture added, checked and removed a namespaced server. It opened one temporary connection, reported its tools, rejected an unknown name and called the stdio tool through the session connection. The native Windows controls showed the selected root, tool list and missing-server result against real OMP. Compact Chrome touch controls displayed the same result shapes from a browser fixture. The same-history OMP terminal listed configured servers, reconnected the fixture, reported a missing server, and reloaded. Disabling and removing the server stopped it from launching after restart. |
@@ -81,7 +81,14 @@ py -3 -B tests/host_e2e.py "$bins/omp-host.exe" $engine --terminal
 py -3 -B tests/wsl_session_e2e.py --check
 ```
 
-The workbench keeps `interrupted` as the turn status and records a durable reason for confirmed host shutdown, unexpected host exit, Windows restart, or OMP exit. The recovery harnesses cover a forced host exit and confirmed shutdown. A simulated change to the stored Windows boot marker exercises reboot classification without restarting the test machine. A managed install can be changed and rolled back from either client. Externally owned OMP installs are updated through their original manager, with the executable and upstream check arguments shown in the engine view. Production provider OAuth, a live Windows reboot, in-place WSL package-manager updates, live Windows screen-reader and CJK IME behavior, and per-monitor DPI still need acceptance.
+To join the first-install, managed-onboarding, and uninstall checks, run the package harness below from a Windows account with no OMP GUI registration or app data. Python 3 and access to the official OMP release are required for `-ManagedOnboarding`. Add `-PreviousInstaller` with a synthetic prior-version installer to exercise upgrade in the same run. The package harness keeps the isolated onboarding profile long enough to compare the transcript hash after uninstall, then removes the fixture.
+
+```powershell
+./packaging/test-package.ps1 -PackageDir dist -BinDir $bins `
+    -InstallerLifecycle -ManagedOnboarding -EnginePath $engine -DesktopAutoStart
+```
+
+The workbench keeps `interrupted` as the turn status and records a durable reason for confirmed host shutdown, unexpected host exit, Windows restart, or OMP exit. The recovery harnesses cover a forced host exit and confirmed shutdown. A simulated change to the stored Windows boot marker exercises reboot classification without restarting the test machine. A managed install can be changed and rolled back from either client. The confirmed Bun update passed on glibc x64 WSL. Production provider OAuth, a live Windows reboot, live Windows screen-reader and CJK IME behavior, and per-monitor DPI still need acceptance. [WSL Bun acceptance](wsl.md#november-30-2026-acceptance)
 
 ## Mobile transcript selection and responsiveness
 

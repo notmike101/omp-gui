@@ -3,6 +3,7 @@ param(
     [Parameter(Mandatory)][string]$PackageDir,
     [Parameter(Mandatory)][string]$BinDir,
     [switch]$InstallerLifecycle,
+    [switch]$ManagedOnboarding,
     [string]$PreviousInstaller,
     [string]$EnginePath,
     [switch]$DesktopAutoStart
@@ -10,6 +11,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 if ($DesktopAutoStart -and !$EnginePath) { throw '-DesktopAutoStart requires -EnginePath.' }
+if ($ManagedOnboarding -and !$InstallerLifecycle) { throw '-ManagedOnboarding requires -InstallerLifecycle.' }
 if ($EnginePath) { $EnginePath = (Resolve-Path -LiteralPath $EnginePath).Path }
 $PackageDir = (Resolve-Path -LiteralPath $PackageDir).Path
 $BinDir = (Resolve-Path -LiteralPath $BinDir).Path
@@ -49,7 +51,7 @@ function Invoke-Installer([string]$Exe, [string]$Arguments) {
     if ($process.ExitCode -ne 0) { throw "$Exe exited with code $($process.ExitCode)." }
 }
 
-function Test-Host([string]$Name, [string]$Exe, [string]$Arguments, [switch]$ExpectChild) {
+function Test-Host([string]$Name, [string]$Exe, [string]$Arguments, [switch]$ExpectChild, [switch]$WithoutEngine) {
     $profile = Join-Path $scratch $Name
     $localData = Join-Path $profile 'Local'
     $roaming = Join-Path $profile 'Roaming'
@@ -68,7 +70,7 @@ function Test-Host([string]$Name, [string]$Exe, [string]$Arguments, [switch]$Exp
     $start.EnvironmentVariables['WINDIR'] = $env:WINDIR
     $start.EnvironmentVariables['ComSpec'] = "$env:SystemRoot\System32\cmd.exe"
     $start.EnvironmentVariables['PATH'] = "$env:SystemRoot\System32"
-    $start.EnvironmentVariables['OMP_GUI_OMP'] = $EnginePath
+    if (!$WithoutEngine) { $start.EnvironmentVariables['OMP_GUI_OMP'] = $EnginePath }
     $start.EnvironmentVariables['USERPROFILE'] = $profile
     $start.EnvironmentVariables['HOME'] = $profile
     $start.EnvironmentVariables['LOCALAPPDATA'] = $localData
@@ -108,7 +110,12 @@ function Test-Host([string]$Name, [string]$Exe, [string]$Arguments, [switch]$Exp
         $base = $url.AbsoluteUri.TrimEnd('/')
         $hello = Invoke-RestMethod "$base/v1/hello" -Headers $headers -TimeoutSec 15
         $readyTimer.Stop()
-        if ($hello.version -ne 1 -or $hello.engine.version -ne '19.3.0' -or $hello.engine.error) {
+        if ($hello.version -ne 1) { throw "$Name did not report API v1." }
+        if ($WithoutEngine) {
+            if ($hello.engine.source -ne 'none' -or $hello.engine.path -or $hello.engine.version) {
+                throw "$Name detected an unexpected engine in its clean profile."
+            }
+        } elseif ($hello.engine.version -ne '19.3.0' -or $hello.engine.error) {
             throw "$Name did not report API v1 and OMP 19.3.0."
         }
         try {
@@ -155,6 +162,20 @@ function Test-Host([string]$Name, [string]$Exe, [string]$Arguments, [switch]$Exp
     }
 }
 
+function Assert-Registration([string]$Directory, [string]$Key, [string]$Shortcut) {
+    Assert-Payload $Directory
+    $registration = Get-ItemProperty -LiteralPath $Key
+    if ($registration.InstallLocation -ne $Directory -or $registration.DisplayVersion -ne $version -or !(Test-Path -LiteralPath $Shortcut)) {
+        throw 'Missing or incorrect installer registration or Start Menu shortcut.'
+    }
+}
+
+function Assert-Uninstalled([string]$Directory, [string]$Key, [string]$Shortcut) {
+    foreach ($path in (@($appFiles + 'uninstall.exe' | ForEach-Object { Join-Path $Directory $_ }) + $Shortcut + $Key)) {
+        if (Test-Path -LiteralPath $path) { throw "Uninstall left an installer-owned item: $path" }
+    }
+}
+
 try {
     if (!(Test-Path -LiteralPath $setup -PathType Leaf)) { throw "Missing installer: $setup" }
     Expand-Archive -LiteralPath $archive -DestinationPath $portable
@@ -174,11 +195,37 @@ try {
         }
         $installDir = Join-Path $scratch 'Installed OMP GUI'
         $uninstaller = Join-Path $installDir 'uninstall.exe'
+        $installedHost = Join-Path $installDir 'omp-host.exe'
         $dataFile = Join-Path $dataDir 'workspace.txt'
-        New-Item -ItemType Directory -Path $dataDir | Out-Null
+        $onboardingProfile = Join-Path $dataDir 'Installed clean onboarding'
+        $transcript = $null
         try {
-            Set-Content -LiteralPath $dataFile -Value 'synthetic app data'
+            Invoke-Installer $setup "/S /D=$installDir"
+            Assert-Registration $installDir $uninstallKey $shortcut
+            if (Test-Path -LiteralPath $dataDir) { throw 'Fresh installation created unexpected app data.' }
+            Test-Host 'Fresh installed host without OMP' $installedHost '' -WithoutEngine
+            if ($DesktopAutoStart) {
+                Test-Host 'Fresh installed desktop without OMP' (Join-Path $installDir 'omp-gui.exe') '' -ExpectChild -WithoutEngine
+            }
+            if ($ManagedOnboarding) {
+                New-Item -ItemType Directory -Path $dataDir | Out-Null
+                $fixture = Join-Path $PSScriptRoot '../tests/managed_onboarding_e2e.py'
+                $launcher = Get-Command py.exe -CommandType Application -ErrorAction SilentlyContinue
+                if ($launcher) {
+                    & $launcher.Source -3 -B $fixture $installedHost --fixture-root $onboardingProfile
+                } else {
+                    & python -B $fixture $installedHost --fixture-root $onboardingProfile
+                }
+                if ($LASTEXITCODE -ne 0) { throw 'Fresh installed host failed managed engine onboarding.' }
+                $transcript = Get-ChildItem -LiteralPath (Join-Path $onboardingProfile 'home') -Recurse -File -Filter '*.jsonl' |
+                    Where-Object { Select-String -LiteralPath $_.FullName -SimpleMatch 'Managed onboarding fixture answer' -Quiet } |
+                    Select-Object -First 1
+                if (!$transcript) { throw 'Fresh onboarding left no canonical fixture transcript.' }
+                $transcriptHash = (Get-FileHash -LiteralPath $transcript.FullName).Hash
+            }
             if ($PreviousInstaller) {
+                Invoke-Installer $uninstaller '/S'
+                Assert-Uninstalled $installDir $uninstallKey $shortcut
                 $previous = (Resolve-Path -LiteralPath $PreviousInstaller).Path
                 Invoke-Installer $previous "/S /D=$installDir"
                 $old = Get-ItemProperty -LiteralPath $uninstallKey
@@ -186,15 +233,15 @@ try {
                     throw 'The upgrade fixture did not register a different version.'
                 }
             }
-            Invoke-Installer $setup "/S /D=$installDir"
-            Assert-Payload $installDir
-            $registration = Get-ItemProperty -LiteralPath $uninstallKey
-            if ($registration.InstallLocation -ne $installDir -or $registration.DisplayVersion -ne $version -or !(Test-Path -LiteralPath $shortcut)) {
-                throw 'Missing or incorrect installer registration or Start Menu shortcut.'
+            if (!(Test-Path -LiteralPath $dataDir)) { New-Item -ItemType Directory -Path $dataDir | Out-Null }
+            Set-Content -LiteralPath $dataFile -Value 'synthetic app data'
+            if ($PreviousInstaller) {
+                Invoke-Installer $setup "/S /D=$installDir"
+                Assert-Registration $installDir $uninstallKey $shortcut
+                if ((Get-Content -LiteralPath $dataFile) -ne 'synthetic app data') { throw 'Installation changed user data.' }
+                Write-Host 'Upgrade replaced the registered version and preserved synthetic app data.'
             }
-            if ((Get-Content -LiteralPath $dataFile) -ne 'synthetic app data') { throw 'Installation changed user data.' }
-            if ($PreviousInstaller) { Write-Host 'Upgrade replaced the registered version and preserved synthetic app data.' }
-            if ($EnginePath) { Test-Host 'Installed host' (Join-Path $installDir 'omp-host.exe') '' }
+            if ($EnginePath) { Test-Host 'Installed host' $installedHost '' }
             if ($DesktopAutoStart) { Test-Host 'Installed desktop auto-start' (Join-Path $installDir 'omp-gui.exe') '' -ExpectChild }
             $keepFile = Join-Path $installDir 'keep.txt'
             Set-Content -LiteralPath $keepFile -Value 'synthetic user file'
@@ -211,16 +258,28 @@ try {
                 $lockedHost.Dispose()
             }
             Invoke-Installer $uninstaller '/S'
-            foreach ($path in (@($appFiles + 'uninstall.exe' | ForEach-Object { Join-Path $installDir $_ }) + $shortcut + $uninstallKey)) {
-                if (Test-Path -LiteralPath $path) { throw "Uninstall left an installer-owned item: $path" }
-            }
+            Assert-Uninstalled $installDir $uninstallKey $shortcut
             if ((Get-Content -LiteralPath $keepFile) -ne 'synthetic user file' -or (Get-Content -LiteralPath $dataFile) -ne 'synthetic app data') {
                 throw 'Uninstall changed user data.'
+            }
+            if ($transcript) {
+                if ((Get-FileHash -LiteralPath $transcript.FullName).Hash -ne $transcriptHash) {
+                    throw 'Installer lifecycle changed the canonical onboarding transcript.'
+                }
+                Write-Host 'Managed onboarding transcript survived the installer lifecycle byte for byte.'
             }
             Write-Host 'Installer and uninstaller preserved synthetic user data.'
         } finally {
             if (Test-Path -LiteralPath $uninstaller) { Invoke-Installer $uninstaller '/S' }
             if (Test-Path -LiteralPath $dataFile) { Remove-Item -LiteralPath $dataFile }
+            if ($ManagedOnboarding -and (Test-Path -LiteralPath $onboardingProfile)) {
+                $profileDirectory = Get-Item -LiteralPath $onboardingProfile
+                if ($profileDirectory.FullName -ne $onboardingProfile -or $profileDirectory.LinkType -or
+                    $profileDirectory.Parent.FullName -ne $dataDir -or $profileDirectory.Parent.LinkType) {
+                    throw "Unexpected onboarding fixture directory: $($profileDirectory.FullName)"
+                }
+                Remove-Item -LiteralPath $profileDirectory.FullName -Recurse -Force
+            }
             if ((Test-Path -LiteralPath $dataDir) -and !(Get-ChildItem -LiteralPath $dataDir -Force)) {
                 [IO.Directory]::Delete($dataDir)
             }

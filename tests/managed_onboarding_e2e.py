@@ -213,15 +213,22 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("host", type=Path, help="sealed Windows omp-host.exe")
     parser.add_argument("--rollback", action="store_true", help="also verify rollback to a disposable external copy")
-    parser.add_argument("--fixture-parent", type=Path, default=Path(r"C:\Users\Public"))
+    location = parser.add_mutually_exclusive_group()
+    location.add_argument("--fixture-parent", type=Path, default=Path(r"C:\Users\Public"))
+    location.add_argument("--fixture-root", type=Path, help="A new directory retained for an enclosing installer test to verify and remove")
     args = parser.parse_args()
     host_exe = args.host.resolve(strict=True)
-    with tempfile.TemporaryDirectory(prefix="omp-onboarding-", dir=args.fixture_parent) as scratch, \
-            http.server.ThreadingHTTPServer(("127.0.0.1", 0), SyntheticModel) as model:
+    with ExitStack() as fixtures:
+        if args.fixture_root:
+            scratch = args.fixture_root
+            scratch.mkdir()
+        else:
+            scratch = Path(fixtures.enter_context(tempfile.TemporaryDirectory(prefix="omp-onboarding-", dir=args.fixture_parent)))
+        model = fixtures.enter_context(http.server.ThreadingHTTPServer(("127.0.0.1", 0), SyntheticModel))
         worker = threading.Thread(target=model.serve_forever, daemon=True)
         worker.start()
         try:
-            run(host_exe, Path(scratch), model, args.rollback)
+            run(host_exe, scratch, model, args.rollback)
         finally:
             model.shutdown()
             worker.join()
