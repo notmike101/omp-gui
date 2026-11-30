@@ -1272,18 +1272,27 @@ impl Desktop {
                         }
                     }
                     Form::Session { name, resume, model, context } => {
+                        let selected = self.selected_root();
+                        if let Some(root) = selected {
+                            ui.label(format!("{} · {}", root.environment, root.path));
+                            ui.label("Starting OMP can load executable extensions, hooks, and project configuration. Use a root you trust.");
+                        }
                         input(ui, "Session name", name);
                         input(ui, "OMP session path to resume (optional)", resume);
                         input(ui, "Model selector (optional, provider/id)", model);
-                        if let Some(ws) = self.workspaces.iter().find(|ws| ws.id == self.local.view.selected.workspace) {
-                            for root in ws.roots.iter().filter(|root| root.id != self.local.view.selected.root) {
+                        if let Some(root) = selected
+                            && let Some(ws) = self.workspaces.iter().find(|ws| ws.id == self.local.view.selected.workspace)
+                        {
+                            let compatible = |other: &&api::Root| other.id != root.id && other.environment == root.environment;
+                            context.retain(|id| ws.roots.iter().filter(compatible).any(|other| &other.id == id));
+                            for root in ws.roots.iter().filter(compatible) {
                                 let mut include = context.contains(&root.id);
                                 if ui.checkbox(&mut include, &root.path).changed() {
                                     if include { context.insert(root.id.clone()); } else { context.remove(&root.id); }
                                 }
                             }
                         }
-                        if ui.add_enabled(!name.trim().is_empty() && !self.local.view.selected.root.is_empty(), Button::new("Create session")).clicked() {
+                        if ui.add_enabled(!name.trim().is_empty() && selected.is_some(), Button::new("Create session")).clicked() {
                             let mut data = json!({
                                 "workspace_id": self.local.view.selected.workspace, "root_id": self.local.view.selected.root,
                                 "name": name.trim(), "context_root_ids": context,

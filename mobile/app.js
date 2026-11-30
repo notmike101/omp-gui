@@ -123,7 +123,7 @@ function showPair(message = "") {
   terminalView?.reset();
   $("workbench").hidden = $("sign-out").hidden = true;
   for (const id of ["messages", "events", "extensions", "commands", "models", "sessions",
-    "workspace", "root", "context-roots", "file-entries", "file-text", "file-path",
+    "workspace", "root", "context-roots", "new-session-target", "file-entries", "file-text", "file-path",
     "branch", "git-status", "diff", "staged", "engine-details", "worktree-list"]) $(id).replaceChildren();
   for (const id of ["session-form", "workspace-form", "composer", "rename-form", "model-form",
     "thinking-form", "metadata-form"]) $(id).reset();
@@ -289,14 +289,19 @@ function renderNavigation() {
   options($("root"), roots.map((row) =>
     [row.id, row.environment && row.environment !== "windows" ? `${row.path} · ${row.environment}` : row.path]),
   state.root, "No roots");
-  options($("context-roots"), roots.filter((row) => row.id !== state.root)
-    .map((row) => [row.id, row.path]), "", "");
+  const source = root();
+  const context = $("context-roots");
+  const selectedContext = new Set([...context.selectedOptions].map(({value}) => value));
+  const compatible = roots.filter((row) => source && row.id !== source.id &&
+    (row.environment || "windows") === (source.environment || "windows"));
+  context.replaceChildren(...compatible.map(({id, path}) => new Option(path, id, false, selectedContext.has(id))));
+  context.disabled = !compatible.length;
+  $("new-session-target").textContent = source ? `${source.environment || "windows"} · ${source.path}` : "";
   $("new-workspace").hidden = !(has("create_workspaces") && supports("workspaces"));
   $("edit-workspace").hidden = !(workspace() && has("create_workspaces") && supports("workspaces"));
   $("session-search-field").hidden = !(has("view") && supports("sessions"));
   $("root-history").hidden = !(root() && has("view") && supports("sessions"));
   $("new-session").hidden = !(root() && has("create_sessions") && supports("sessions"));
-  const source = root();
   $("create-worktree").hidden = !(has("review_write") && source);
   $("create-worktree").textContent = source ? `Create worktree · ${source.environment || "windows"}` : "Create worktree";
   $("refresh").hidden = !has("view");
