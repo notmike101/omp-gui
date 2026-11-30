@@ -20,6 +20,7 @@ const messages = Array.from({length: 3000}, (_, index) => ({
   content: `Synthetic row #${index} with selectable output`,
 }));
 const historyRequests = [];
+let branchMessages = messages;
 let revoked = false;
 let viewing = false;
 let detached = false;
@@ -75,8 +76,8 @@ const server = http.createServer(async (request, response) => {
         const offset = Number(data.cursor || 0);
         const next = offset + data.limit;
         emit({type: "response", id, command: action, success: true, data: {
-          messages: messages.slice(offset, next), totalMessages: messages.length,
-          ...(next < messages.length ? {nextCursor: String(next)} : {}),
+          messages: branchMessages.slice(offset, next), totalMessages: branchMessages.length,
+          ...(next < branchMessages.length ? {nextCursor: String(next)} : {}),
         }});
       }
     }
@@ -221,6 +222,12 @@ async function main() {
       return selection.toString();
     }), "MCP commands");
     assert(await transcript.getByText("MCP commands").count() === 0);
+    branchMessages = [{role: "assistant", content: "Branch selected from desktop"}];
+    emit({type: "response", id: "desktop-navigation", command: "navigate_tree", success: true,
+      data: {cancelled: false, editorText: "Desktop draft only"}});
+    await transcript.getByText("Branch selected from desktop", {exact: true}).waitFor();
+    assert.equal(await transcript.locator("article").count(), 1);
+    assert.equal(await page.locator("#message").inputValue(), "");
     revoked = true;
     await page.locator("#workbench").waitFor({state: "hidden"});
     assert.equal(await transcript.locator("article").count(), 0);
@@ -234,6 +241,7 @@ async function main() {
     await page.close();
     viewing = true;
     revoked = false;
+    branchMessages = messages;
     events.length = historyRequests.length = 0;
     const viewer = await browser.newPage({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true});
     viewer.setDefaultTimeout(8000);
@@ -250,8 +258,15 @@ async function main() {
     await viewer.locator("#history-transcript").getByText(/Synthetic row #49 /).waitFor();
     await viewer.getByRole("button", {name: "Next page"}).tap();
     await viewer.locator("#history-transcript").getByText(/Synthetic row #50 /).waitFor();
+    branchMessages = [{role: "assistant", content: "Updated branch for View device"}];
+    emit({type: "response", id: "other-navigation", command: "navigate_tree", success: true,
+      data: {cancelled: false}});
+    await viewer.locator("#messages").getByText("Updated branch for View device", {exact: true}).waitFor();
+    assert(await viewer.locator("#history-transcript").isHidden());
+    assert.equal(await viewer.locator("#messages article").count(), 1);
     assert.deepEqual(errors, []);
     console.log("PASS View device restored and browsed history without session controls");
+    console.log("PASS writable and View-only browsers followed another client's OMP branch change");
     await viewer.close();
     detached = true;
     events.length = 0;

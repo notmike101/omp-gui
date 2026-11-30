@@ -87,6 +87,8 @@ The workbench keeps `interrupted` as the turn status and records a durable reaso
 
 The browser fixture restores 3,000 synthetic messages through 128-message pages after one simulated stale cursor. At 390 × 844 with touch enabled, Chrome 158.0.8127.37 mounted the last 150 messages. It retained selected text in an existing row when a new row arrived and in the active row when a streamed delta appended text. Revocation cleared the visible transcript. On Windows 11 Pro x64 build 26300, an i9-12900KF and 32 GiB RAM, one run observed the paged snapshot after 3,863 ms and the next row after 1,330 ms. These are loopback fixture publish-to-visible timings that include polling. The fixture uses installed desktop Chrome.
 
+The compact Chrome fixture also changed branches from a simulated peer. Both writable and View-only tabs replaced the old transcript, and the writable observer's composer stayed empty when the navigation response included editor text. In the native long-history fixture, a second client used real OMP 19.3.0 to move from the end of an 8,192-message history to its second message. The running desktop automatically requested the resulting two-message transcript. The real host fixture separately verified that navigating to a user entry returns its prompt text and moves the leaf before that entry.
+
 ```powershell
 $fixtureTools = Join-Path $env:TEMP 'omp-gui-browser-tools'
 npm install --prefix $fixtureTools --ignore-scripts --no-audit --no-fund playwright@1.66.0-alpha-2026-11-18

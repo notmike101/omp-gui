@@ -315,15 +315,17 @@ impl Desktop {
                         }
                     }
                 }
-                if let Some((owner, expected)) = self.history.pending.remove(id)
-                    && owner == session
-                    && expected == command
-                {
-                    if command == "navigate_tree" {
-                        if event["success"] == true
-                            && event["data"]["cancelled"] != true
-                            && event["data"]["aborted"] != true
-                        {
+                let requested_here = self
+                    .history
+                    .pending
+                    .remove(id)
+                    .is_some_and(|(owner, expected)| owner == session && expected == command);
+                if command == "navigate_tree" {
+                    if event["success"] == true
+                        && event["data"]["cancelled"] != true
+                        && event["data"]["aborted"] != true
+                    {
+                        if requested_here {
                             let draft = self.local.drafts.entry(session.into()).or_default();
                             if draft.text.is_empty()
                                 && !field(&event["data"], "editorText").is_empty()
@@ -331,19 +333,37 @@ impl Desktop {
                                 draft.text = field(&event["data"], "editorText").into();
                                 self.drafts_dirty = true;
                             }
+                        }
+                        if self
+                            .history
+                            .entries
+                            .as_ref()
+                            .is_some_and(|view| view.session == session)
+                        {
                             self.history.entries = None;
-                            self.local.view.scroll.remove(session);
+                        }
+                        self.local.view.scroll.remove(session);
+                        if self.local.view.session.as_deref() == Some(session) {
                             self.transcript_view.reset_scroll();
+                        }
+                        if self.initialized.contains(session)
+                            && self
+                                .transcripts
+                                .get(session)
+                                .is_some_and(|transcript| transcript.attached)
+                        {
                             self.begin_history(session);
                         }
-                    } else if let Some(view) = self.history.entries.as_mut().filter(|view| {
+                    }
+                } else if requested_here
+                    && let Some(view) = self.history.entries.as_mut().filter(|view| {
                         view.session == session && view.show_tree == (command == "get_tree")
-                    }) {
-                        if event["success"] == true {
-                            view.data = Some(event["data"].clone());
-                        } else {
-                            view.error = Some(field(event, "error").to_owned());
-                        }
+                    })
+                {
+                    if event["success"] == true {
+                        view.data = Some(event["data"].clone());
+                    } else {
+                        view.error = Some(field(event, "error").to_owned());
                     }
                 }
             }

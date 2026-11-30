@@ -12,7 +12,7 @@ import threading
 import time
 import uuid
 
-from host_e2e import Host, SyntheticModel
+from host_e2e import Host, SyntheticModel, wait_for
 
 
 TURNS = 4096
@@ -81,9 +81,34 @@ def observe(launcher, host, url):
                 assert attach_page and received == TURNS * 2
                 print(f"PASS automatic attach loaded {received} messages in {pages} pages, "
                       f"{restarts} stale cursors, observed in {time.monotonic() - started:.2f} s", flush=True)
-                return
+                return cursor
         time.sleep(0.075)
     raise AssertionError("The native app did not load the complete paged transcript automatically")
+
+
+def observe_branch_change(host, route, cursor):
+    request_id = str(uuid.uuid4())
+    assert host.request(route + "/actions", {
+        "id": request_id, "action": "navigate_tree", "data": {"entryId": "00000002"},
+    })["accepted"]
+    moved = False
+
+    def snapshot():
+        nonlocal cursor, moved
+        page = host.request(f"{route}/events?after={cursor}")
+        assert not page["gap"], "Branch observer fell behind host retention"
+        cursor = page["cursor"]
+        for row in page["events"]:
+            frame = row["event"]
+            if frame.get("id") == request_id and frame["type"] == "response":
+                assert frame["success"] and frame["data"]["cancelled"] is False, frame
+                moved = True
+            if moved and frame.get("command") == "get_messages_page" and frame["success"]:
+                return frame["data"]
+
+    result = wait_for(snapshot, "native app's automatic snapshot after another client moved the branch")
+    assert result["totalMessages"] == 2 and len(result["messages"]) == 2
+    print("PASS native desktop requested the canonical two-message branch after a peer moved it", flush=True)
 
 
 def main():
@@ -131,7 +156,8 @@ def main():
             })["accepted"]
             process = subprocess.Popen([desktop], env=env, cwd=base)
             try:
-                observe(process, host, route + "/events")
+                cursor = observe(process, host, route + "/events")
+                observe_branch_change(host, route, cursor)
             finally:
                 if process.poll() is None:
                     process.terminate()

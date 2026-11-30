@@ -668,6 +668,7 @@ async function poll(active) {
       resetSessionHistory();
       active.recovering = null;
       active.historyAfterSettle = false;
+      active.historyBranchChanged = false;
       $("extensions").replaceChildren();
     }
     if (active.draft.submission?.epoch && page.epoch !== active.draft.submission.epoch) {
@@ -685,6 +686,7 @@ async function poll(active) {
     if (wasAttached !== undefined && wasAttached !== active.attached) resetSessionHistory();
     if (!page.attached && wasAttached) {
       active.contextUsage = null;
+      active.historyBranchChanged = false;
       resetSubagentPanel();
     }
     if (!page.attached && active.queue) {
@@ -744,9 +746,11 @@ async function poll(active) {
     }
     const firstView = active.initialState && canViewHistory(active);
     if ((has("session_actions") || canViewHistory(active)) && !active.archived && !active.metadataBusy &&
-        !savedDetached && !active.recovering && (firstView || page.gap || active.historyAfterSettle && active.status === "idle")) {
+        page.attached && !active.recovering &&
+        (firstView || page.gap || active.historyBranchChanged || active.historyAfterSettle && active.status === "idle")) {
       active.initialState = false;
       active.historyAfterSettle = false;
+      active.historyBranchChanged = false;
       restoreConversation(active);
     }
     if (state.active === active) $("connection").textContent = `${state.device.name} · ${location.host}`;
@@ -919,6 +923,16 @@ function handleResponse(active, event) {
       (event.success === false || event.data === false || event.data?.cancelled)) {
     state.forks.delete(active.id);
     setStatus("history-status", event.error || "Fork cancelled.");
+  }
+  if (event.command === "navigate_tree" && event.success === true && !event.data?.cancelled && !event.data?.aborted) {
+    if (active.historyRequest) active.pendingActions.delete(active.historyRequest);
+    active.historyRequest = null;
+    active.historyIndex = 0;
+    active.pageCursors = [null];
+    active.recovering = null;
+    active.live.clear();
+    active.historyBranchChanged = active.attached;
+    resetSessionHistory();
   }
   if (event.success === false) {
     if (queueActions.includes(event.command)) setStatus("queue-status", event.error || "OMP rejected the queue action.");
@@ -1969,9 +1983,6 @@ function handleHistoryResponse(active, request, event) {
       setStatus("history-status", "Navigation cancelled.");
     } else {
       if (data?.editorText && !active.draft.text) setDraftText(active, data.editorText, false);
-      active.messages = [];
-      active.live.clear();
-      run(() => requestHistory("get_messages_page", {limit: 50}));
     }
   } else if (event.command === "fork") {
     if (data === false || data?.cancelled) {

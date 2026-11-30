@@ -296,7 +296,34 @@ export default function (pi) {
             assert not os.path.samefile(forked["omp_file"], original)
             assert not host.request(independent_route + "/events")["attached"]
             assert host.request(independent_route + "/actions", request)["duplicate"]
-            assert host.request("/v1/sessions/" + fork_id + "/detach", {})["detached"]
+            fork_route = "/v1/sessions/" + fork_id
+
+            def fork_action(command, data):
+                request_id = str(uuid.uuid4())
+                assert host.request(fork_route + "/actions",
+                                    {"id": request_id, "action": command, "data": data})["accepted"]
+                frame = wait_for(lambda: next((
+                    row["event"] for row in host.request(fork_route + "/events")["events"]
+                    if row["event"].get("id") == request_id and row["event"]["type"] == "response"
+                ), None), command)
+                assert frame["success"], frame
+                return frame["data"]
+
+            tree = fork_action("get_tree", {})
+            nodes = list(tree["tree"])
+            while nodes:
+                node = nodes.pop()
+                if node["entry"].get("message", {}).get("role") == "user":
+                    break
+                nodes.extend(node["children"])
+            else:
+                raise AssertionError("Forked OMP tree has no user entry")
+            moved = fork_action("navigate_tree", {"entryId": node["entry"]["id"]})
+            assert moved["cancelled"] is False and moved["editorText"] == prompt["message"]
+            assert fork_action("get_tree", {})["leafId"] != tree["leafId"]
+            assert fork_action("get_messages_page", {"limit": 16})["totalMessages"] == 0
+            assert host.request(fork_route + "/detach", {})["detached"]
+            print("PASS: pinned OMP branch navigation returned an editor draft and rewound the canonical transcript")
 
             def answer(value):
                 try:
