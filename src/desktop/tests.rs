@@ -173,6 +173,22 @@ fn a_stale_history_cursor_discards_partial_pages_and_restarts_once() {
 }
 
 #[test]
+fn tool_outcomes_use_the_same_omp_fields_in_stream_and_saved_history() {
+    use super::transcript::{Message, Transcript};
+    let message = json!({"role":"toolResult","toolName":"read","toolCallId":"fixture",
+        "isError":true,"content":[{"type":"text","text":"File unavailable"}]});
+    let saved = Message::from_wire(&message);
+    assert_eq!(saved.tool_result, Some(("read".into(), Some(true))));
+    let mut transcript = Transcript::default();
+    transcript.apply(
+        1,
+        json!({"type":"message_end","messageId":"result","message":message}),
+    );
+    assert_eq!(transcript.messages[0].tool_result, saved.tool_result);
+    assert_eq!(transcript.messages[0].text, saved.text);
+}
+
+#[test]
 fn attachments_use_image_signatures_instead_of_file_names() {
     use super::native::image_mime;
     assert_eq!(image_mime(b"\x89PNG\r\n\x1a\n"), Some("image/png"));

@@ -656,6 +656,9 @@ impl Desktop {
                 if epoch_changed || page.gap {
                     self.subagents.lost_events(&session, epoch_changed);
                 }
+                if page.gap || !page.attached {
+                    transcript.running_tools.clear();
+                }
                 transcript.epoch = page.epoch;
                 transcript.attached = page.attached;
                 transcript.detached =

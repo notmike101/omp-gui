@@ -20,6 +20,7 @@ pub(super) struct Transcript {
     pub editor_text: Option<String>,
     pub notice: Option<String>,
     pub mcp_result: Option<String>,
+    pub running_tools: BTreeMap<String, String>,
     pub gap: bool,
     pub snapshot_ready: bool,
     pub heights: RowHeights,
@@ -32,6 +33,7 @@ pub(super) struct Message {
     pub role: String,
     pub text: String,
     pub details: Vec<(String, String)>,
+    pub tool_result: Option<(String, Option<bool>)>,
     blocks: BTreeMap<u64, String>,
 }
 
@@ -44,6 +46,7 @@ impl Transcript {
         self.snapshot_ready = false;
         self.context_usage = None;
         self.mcp_result = None;
+        self.running_tools.clear();
         self.detached = false;
     }
 
@@ -59,6 +62,14 @@ impl Transcript {
             "response" if event["command"] != "get_messages_page" => self.response(&event),
             "available_commands_update" => self.load_commands(&event),
             "queue_update" => self.load_queue(&event),
+            "tool_execution_start" if let Some(id) = event["toolCallId"].as_str() => {
+                self.running_tools
+                    .insert(id.into(), field(&event, "toolName").into());
+            }
+            "tool_execution_end" => {
+                self.running_tools.remove(field(&event, "toolCallId"));
+            }
+            "session_settled" | "host_engine_exit" | "host_detached" => self.running_tools.clear(),
             "prompt_result" if event["status"] == "error" => {
                 self.notice = Some(
                     event["error"]["message"]
@@ -125,6 +136,7 @@ impl Transcript {
         {
             if let Some(content) = snapshot {
                 *row = Message::from_content(role, content);
+                row.set_tool_result(message);
             }
         } else {
             match field(update, "type") {
@@ -173,7 +185,10 @@ impl Transcript {
             .iter()
             .zip(&rows)
             .take_while(|(old, new)| {
-                old.role == new.role && old.text == new.text && old.details == new.details
+                old.role == new.role
+                    && old.text == new.text
+                    && old.details == new.details
+                    && old.tool_result == new.tool_result
             })
             .count();
         self.heights.invalidate_from(common);
@@ -276,7 +291,18 @@ impl Transcript {
 
 impl Message {
     pub fn from_wire(message: &Value) -> Self {
-        Self::from_content(field(message, "role"), &message["content"])
+        let mut row = Self::from_content(field(message, "role"), &message["content"]);
+        row.set_tool_result(message);
+        row
+    }
+
+    fn set_tool_result(&mut self, message: &Value) {
+        if self.role == "toolResult" {
+            self.tool_result = Some((
+                field(message, "toolName").into(),
+                message["isError"].as_bool(),
+            ));
+        }
     }
 
     fn from_content(role: &str, content: &Value) -> Self {

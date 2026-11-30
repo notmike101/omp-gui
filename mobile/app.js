@@ -608,7 +608,7 @@ function selectSession(session) {
   if (state.active?.id === session.id) return;
   resetSubagentPanel();
   const active = {
-    ...session, cursor: 0, epoch: null, messages: [], live: new Map(), dialogs: new Map(),
+    ...session, cursor: 0, epoch: null, messages: [], live: new Map(), dialogs: new Map(), runningTools: new Map(),
     events: [], pendingActions: new Map(), attached: undefined, gap: false, actionStatus: "",
     models: [], commands: [], initialState: true, recovering: false,
     historyRequest: null, pageCursors: [null], historyIndex: 0,
@@ -687,6 +687,7 @@ async function poll(active) {
       active.live.clear();
       active.recovering = null;
     }
+    if (epochChanged || page.gap || !page.attached) active.runningTools.clear();
     let changed = Boolean(epochChanged || page.gap);
     for (const row of page.events) {
       if (row.seq > active.cursor) {
@@ -744,10 +745,18 @@ function contentBlocks(content) {
   if (typeof content === "string") return new Map([[0, content]]);
   return new Map((Array.isArray(content) ? content : []).flatMap((block, index) => {
     if (block.type === "text") return [[index, block.text]];
-    if (block.type === "toolCall") return [[index, `Tool: ${block.name}`]];
     if (block.type === "image") return [[index, "[Image]"]];
     return [];
   }));
+}
+
+function wireMessage(message) {
+  const {role, content} = message;
+  return {
+    role, blocks: contentBlocks(content),
+    tools: Array.isArray(content) ? content.filter(({type}) => type === "toolCall") : [],
+    result: role === "toolResult" ? [message.toolName, message.isError] : null,
+  };
 }
 
 function messageEvent(active, event) {
@@ -761,8 +770,8 @@ function messageEvent(active, event) {
     active.messages.push(row);
   }
   const row = active.live.get(key);
-  if (typeof message.content === "string" || message.content?.length) {
-    row.blocks = contentBlocks(message.content);
+  if (typeof message.content === "string" || message.content?.length || role === "toolResult") {
+    Object.assign(row, wireMessage({...message, role}));
   } else {
     const index = update.contentIndex ?? 0;
     if (update.type === "text_delta") row.blocks.set(index, (row.blocks.get(index) || "") + update.delta);
@@ -795,6 +804,12 @@ function applyEvent(active, event) {
   } else if (event.type === "queue_update") {
     active.queue = event;
     renderQueue(active);
+  } else if (event.type === "tool_execution_start" && event.toolCallId && event.toolName) {
+    active.runningTools.set(event.toolCallId, event.toolName);
+  } else if (event.type === "tool_execution_end") {
+    active.runningTools.delete(event.toolCallId);
+  } else if (["session_settled", "host_engine_exit", "host_detached"].includes(event.type)) {
+    active.runningTools.clear();
   } else if (event.type === "prompt_result") {
     active.actionStatus = event.status === "error" ? event.error?.message || "Prompt failed." :
       event.status === "aborted" ? "Prompt stopped." : "Prompt completed.";
@@ -942,7 +957,7 @@ function handleResponse(active, event) {
 }
 
 function replaceConversation(active, messages) {
-  const incoming = messages.map((message) => ({role: message.role, blocks: contentBlocks(message.content)}));
+  const incoming = messages.map(wireMessage);
   for (const [key, row] of active.live) {
     const match = incoming.findLast((message) => message.role === row.role &&
       blockText(message).startsWith(blockText(row)));
@@ -1055,6 +1070,9 @@ function renderSession(changed = true) {
   }
   setStatus("event-gap", active?.recovering ? "Loading saved conversation…" :
     active?.gap ? "Some live events expired. Refresh the transcript to recover saved messages." : "");
+  const tools = active?.attached ? [...active.runningTools.values()] : [];
+  const running = tools.length ? `Running tools · ${tools.slice(0, 8).join(", ")}${tools.length > 8 ? ` and ${tools.length - 8} more` : ""}` : "";
+  if ($("running-tools").textContent !== running) setStatus("running-tools", running);
   $("event-details").hidden = !active;
   $("abort").disabled = active?.attached === false;
   $("detach").hidden = !(active?.attached && supports("detach"));
@@ -1187,7 +1205,7 @@ function handleSubagentResponse(active, request, event) {
     if (panel.status === "Waiting for OMP…") panel.status = panel.rows.size ? "" : "No subagents reported by OMP.";
   } else if (action === "get_subagent_messages") {
     if (panel.transcript === transcript) {
-      const rows = (data?.messages || []).map(({role, content}) => ({role, blocks: contentBlocks(content)}));
+      const rows = (data?.messages || []).map(wireMessage);
       transcript.rows = (data?.reset ? rows : transcript.rows.concat(rows)).slice(-150);
       transcript.nextByte = data?.nextByte ?? transcript.nextByte;
       panel.status = transcript.rows.length ? "" : "No subagent messages available.";
@@ -1517,24 +1535,51 @@ function finishPrompt(active, submission, response) {
 }
 
 const renderedMessages = new WeakMap();
+const renderedToolCalls = new WeakMap();
 
 function renderMessages(list, rows) {
   const previous = renderedMessages.get(list) || new Map();
   const current = new Map();
   for (const row of rows) {
     const content = blockText(row);
-    if (!content) continue;
+    if (!content && !row.tools?.length && !row.result) continue;
     let article = previous.get(row);
-    if (article) {
-      const text = article.lastChild.firstChild;
-      if (content !== text.data) {
-        if (content.startsWith(text.data)) text.appendData(content.slice(text.length));
-        else text.data = content;
-      }
-    } else {
+    if (!article) {
       article = elem("article");
       article.className = row.role === "user" ? "message user" : "message";
-      article.append(elem("strong", row.role === "assistant" ? "OMP" : row.role || "Message"), elem("p", content));
+      const output = elem(row.result ? "pre" : "p");
+      output.append(document.createTextNode(""));
+      const body = row.result ? elem("details") : output;
+      if (row.result) body.append(elem("summary", "Output"), output);
+      article.append(elem("strong"), body, elem("div"));
+    }
+    const [name, failed] = row.result || [];
+    const title = row.result ? [name || "Tool result", typeof failed === "boolean" ? failed ? "Failed" : "Completed" : ""].filter(Boolean).join(" · ") :
+      row.role === "assistant" ? "OMP" : row.role === "user" ? "You" : row.role || "Message";
+    const [header, body, calls] = article.children;
+    if (header.textContent !== title) header.textContent = title;
+    body.hidden = !content;
+    const output = row.result ? body.lastChild : body;
+    const text = output.firstChild;
+    if (content !== text.data) {
+      if (content.startsWith(text.data)) text.appendData(content.slice(text.length));
+      else text.data = content;
+    }
+    if (row.tools !== renderedToolCalls.get(article)) {
+      for (const [index, tool] of (row.tools || []).entries()) {
+        let detail = calls.children[index];
+        if (!detail) {
+          detail = elem("details");
+          detail.append(elem("summary"), elem("pre"));
+          calls.append(detail);
+        }
+        const title = tool.name ? `Tool call · ${tool.name}` : "Tool call";
+        const args = JSON.stringify(tool.arguments ?? {}, null, 2);
+        if (detail.firstChild.textContent !== title) detail.firstChild.textContent = title;
+        if (detail.lastChild.textContent !== args) detail.lastChild.textContent = args;
+      }
+      while (calls.children.length > (row.tools?.length || 0)) calls.lastChild.remove();
+      renderedToolCalls.set(article, row.tools);
     }
     current.set(row, article);
   }
@@ -1708,7 +1753,8 @@ function changeHistoryPage(offset) {
 }
 
 function historyEntryLabel(entry, label) {
-  const preview = blockText({blocks: contentBlocks(entry.message?.content)})
+  const row = wireMessage(entry.message || {});
+  const preview = (blockText(row) || row.tools.map(({name}) => name).join(", "))
     .replace(/\s+/g, " ").trim().slice(0, 120);
   return [label, entry.message?.role || entry.type, preview].filter(Boolean).join(" · ");
 }
@@ -1761,7 +1807,7 @@ function handleHistoryResponse(active, request, event) {
     active.historyIndex = index;
     active.pageCursors.length = index + 1;
     if (data?.nextCursor) active.pageCursors[index + 1] = data.nextCursor;
-    renderMessages($("history-transcript"), messages.map(({role, content}) => ({role, blocks: contentBlocks(content)})));
+    renderMessages($("history-transcript"), messages.map(wireMessage));
     $("history-transcript").hidden = false;
     $("history-transcript").scrollTop = 0;
     $("history-pages").hidden = !paged || !(index || data?.nextCursor);

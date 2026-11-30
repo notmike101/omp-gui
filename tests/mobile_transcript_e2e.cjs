@@ -113,12 +113,30 @@ async function main() {
       assistantMessageEvent: {type: "text_delta", delta: " appended"}});
     await transcript.getByText("A streamed reply appended", {exact: true}).waitFor();
     assert(await selected());
+    emit({type: "message_end", messageId: "call", message: {role: "assistant", content: [
+      {type: "toolCall", id: "fixture-read", name: "read", arguments: {path: "synthetic.txt"}},
+    ]}});
+    emit({type: "tool_execution_start", toolCallId: "fixture-read", toolName: "read"});
+    await page.getByText("Running tools · read", {exact: true}).waitFor();
+    emit({type: "tool_execution_end", toolCallId: "fixture-read", toolName: "read", isError: true});
+    emit({type: "message_end", messageId: "result", message: {role: "toolResult", toolName: "read",
+      toolCallId: "fixture-read", isError: true, content: [{type: "text", text: "File unavailable"}]}});
+    const call = transcript.locator("details", {has: page.getByText("Tool call · read", {exact: true})});
+    const result = transcript.locator("article", {has: page.getByText("read · Failed", {exact: true})});
+    await result.waitFor();
+    assert(await page.locator("#running-tools").isHidden());
+    assert(await selected());
+    await call.locator("summary").tap();
+    assert.match(await call.locator("pre").innerText(), /"path": "synthetic.txt"/);
+    await result.locator("summary").tap();
+    assert.equal(await result.locator("pre").innerText(), "File unavailable");
     revoked = true;
     await page.locator("#workbench").waitFor({state: "hidden"});
     assert.equal(await transcript.locator("article").count(), 0);
     assert.deepEqual(errors, []);
     console.log(`PASS Chrome ${browser.version()}, 3,000 rows with 150 mounted. Selection survived append and streaming delta.`);
     console.log(`Visible fixture snapshot ${Math.round(firstMs)} ms, next update ${Math.round(updateMs)} ms. Includes polling.`);
+    console.log("PASS tool arguments and failed output expand in the conversation");
   } finally {
     await browser.close();
   }

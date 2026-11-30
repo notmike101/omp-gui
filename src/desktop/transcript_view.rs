@@ -100,6 +100,21 @@ impl Desktop {
         if let Some(notice) = &transcript.notice {
             ui.label(RichText::new(notice).color(render::tint(ui, ACCENT)));
         }
+        if transcript.attached && !transcript.running_tools.is_empty() {
+            let names: Vec<_> = transcript
+                .running_tools
+                .values()
+                .map(String::as_str)
+                .take(8)
+                .collect();
+            let extra = transcript.running_tools.len() - names.len();
+            let suffix = if extra > 0 {
+                format!(" and {extra} more")
+            } else {
+                String::new()
+            };
+            ui.label(format!("Running tools · {}{suffix}", names.join(", ")));
+        }
         if let Some(result) = &transcript.mcp_result {
             egui::CollapsingHeader::new("MCP connection check")
                 .id_salt(session)
@@ -330,7 +345,7 @@ fn save_position<T>(positions: &mut HashMap<String, T>, session: &str, position:
 }
 
 pub(super) fn show_message(ui: &mut Ui, message: &Message, found: bool) {
-    if message.text.is_empty() && message.details.is_empty() {
+    if message.text.is_empty() && message.details.is_empty() && message.tool_result.is_none() {
         return;
     }
     let (role, color) = match message.role.as_str() {
@@ -347,6 +362,14 @@ pub(super) fn show_message(ui: &mut Ui, message: &Message, found: bool) {
                 .strong()
                 .color(render::tint(ui, color)),
         );
+        if let Some((name, failed)) = &message.tool_result {
+            if !name.is_empty() {
+                ui.label(RichText::new(name).small());
+            }
+            if let Some(failed) = failed {
+                ui.label(RichText::new(if *failed { "Failed" } else { "Completed" }).small());
+            }
+        }
         if found {
             ui.label(
                 RichText::new("Search result")
@@ -361,7 +384,9 @@ pub(super) fn show_message(ui: &mut Ui, message: &Message, found: bool) {
             render::text(ui, &message.text);
         });
     } else if message.role == "toolResult" {
-        detail(ui, "Output", &message.text);
+        if !message.text.is_empty() {
+            detail(ui, "Output", &message.text);
+        }
     } else {
         render::markdown(ui, &message.text);
     }

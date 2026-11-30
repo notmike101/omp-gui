@@ -227,6 +227,19 @@ def run(host_exe, omp, root, model):
                                              and event.get("id") == prompt_id), "MCP prompt completes")
         assert result["status"] == "completed"
         wait_for(lambda: host.request(base + "/events")["status"] == "idle", "session settles")
+        reply = find_event(lambda event: event.get("type") == "message_end"
+                           and event.get("message", {}).get("role") == "toolResult")["message"]
+        request = find_event(lambda event: event.get("type") == "message_end"
+                             and any(block.get("id") == reply["toolCallId"]
+                                     for block in event.get("message", {}).get("content", [])
+                                     if isinstance(block, dict)))["message"]
+        call, = [block for block in request["content"] if block.get("id") == reply["toolCallId"]]
+        assert call["type"] == "toolCall" and isinstance(call["arguments"], dict)
+        assert call["name"] == reply["toolName"] and reply["isError"] is False
+        for kind in ("tool_execution_start", "tool_execution_end"):
+            execution = find_event(lambda event: event.get("type") == kind
+                                   and event.get("toolCallId") == call["id"])
+            assert execution["toolName"] == call["name"]
         print("One real tools/call completed and the synthetic model verified the echo", flush=True)
         assert host.request(base + "/detach", {})["detached"]
         terminal_lifecycle(host, session, trace)
