@@ -1611,6 +1611,18 @@ impl Desktop {
                                         ui.label(remediation);
                                     }
                                 }
+                                let bun = &release["bun_update"];
+                                if bun.is_object()
+                                    && ui
+                                        .add_enabled(
+                                            self.engine_request.is_none()
+                                                && self.engine_confirm.is_none(),
+                                            Button::new("Update through Bun…"),
+                                        )
+                                        .clicked()
+                                {
+                                    self.engine_confirm = Some(("bun-update", bun.clone()));
+                                }
                             }
                         }
                     }
@@ -1690,14 +1702,27 @@ impl Desktop {
                     ui.label(match operation {
                         "install" => "Install the pinned OMP release?",
                         "rollback" => "Restore the previous OMP release?",
+                        "bun-update" => "Update the selected Bun-managed OMP installation?",
                         _ => "Use this OMP executable?",
                     });
                     if operation == "path" {
                         render::text(ui, field(&data, "path"));
                     }
+                    if operation == "bun-update" {
+                        ui.label(format!("OMP {} to {}", field(&data, "installed"), field(&data, "target")));
+                        ui.label(format!("Bun {}", field(&data, "manager_version")));
+                        for key in ["launcher", "manager", "registry"] {
+                            render::text(ui, field(&data, key));
+                        }
+                        ui.label("This changes the shared Bun installation. Close OMP in other clients before confirming.");
+                    }
                     confirm = ui.button("Confirm").clicked();
                 });
             if confirm {
+                if operation == "bun-update" {
+                    data = json!({"confirmed": true, "confirmation": data["confirmation"]});
+                    self.release_check = None;
+                }
                 if let Some(scope) = &self.engine_scope {
                     data["workspace_id"] = json!(scope.workspace);
                     data["root_id"] = json!(scope.root);

@@ -75,6 +75,7 @@ pub(super) fn same_root(header: &Header, root: &Root) -> io::Result<bool> {
 }
 
 pub(super) fn selected_program(host: &Host, root: &Root) -> Result<Command> {
+    host.bun_update.require_available(&root.environment)?;
     if let Some(target) = root.wsl()? {
         let selection = engines::wsl_selection(&host.db, root)?;
         return Ok(target.command(selection.executable())?);

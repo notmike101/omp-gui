@@ -265,13 +265,22 @@ pub(crate) fn probe(omp: &impl Fn() -> Command, args: &[&str]) -> io::Result<(Ve
 }
 
 fn probe_command(command: Command, args: &[&str]) -> io::Result<(Vec<u8>, Vec<u8>)> {
-    probe_input(command, args, None)
+    probe_input(command, args, None, PROBE_TIMEOUT)
+}
+
+pub(crate) fn probe_with_timeout(
+    command: Command,
+    args: &[&str],
+    timeout: Duration,
+) -> io::Result<(Vec<u8>, Vec<u8>)> {
+    probe_input(command, args, None, timeout)
 }
 
 fn probe_input(
     mut command: Command,
     args: &[&str],
     input: Option<&[u8]>,
+    timeout: Duration,
 ) -> io::Result<(Vec<u8>, Vec<u8>)> {
     crate::workspace::hidden(&mut command);
     let mut child = command
@@ -295,7 +304,7 @@ fn probe_input(
     });
     let stdout = capture(child.stdout.take().expect("piped stdout"));
     let stderr = capture(child.stderr.take().expect("piped stderr"));
-    let deadline = Instant::now() + PROBE_TIMEOUT;
+    let deadline = Instant::now() + timeout;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -864,7 +873,7 @@ done
     fn script(&self, script: &str, args: &[&str], input: Option<&[u8]>) -> io::Result<Vec<u8>> {
         let mut command = self.target.command("/bin/sh")?;
         command.args(["-c", script, "omp-gui"]).args(args);
-        let (out, _) = probe_input(command, &[], input).map_err(|error| {
+        let (out, _) = probe_input(command, &[], input, PROBE_TIMEOUT).map_err(|error| {
             io::Error::new(
                 error.kind(),
                 "WSL could not safely access the selected configuration",

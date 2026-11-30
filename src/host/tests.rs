@@ -37,6 +37,7 @@ async fn local_router_checks_token_host_and_browser_origin() {
             live: HashMap::new(),
             journal: HashMap::new(),
             stopping: false,
+            bun_update: Default::default(),
             worktree_previews: HashMap::new(),
         })),
         stop: watch::channel(false).0,

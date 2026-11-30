@@ -6,6 +6,7 @@ pub(super) async fn shutdown_host(
 ) -> Result<Json<Value>> {
     let terminals = app.terminal_records.lock().await;
     let mut host = app.lock()?;
+    host.bun_update.require_available("windows")?;
     let ids: Vec<_> = host.live.keys().cloned().collect();
     let affected: Vec<_> = ids
         .iter()

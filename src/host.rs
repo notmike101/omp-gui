@@ -103,6 +103,7 @@ struct Host {
     live: HashMap<String, Live>,
     journal: HashMap<String, Replay>,
     stopping: bool,
+    bun_update: engines::BunUpdate,
     worktree_previews: worktree_api::Previews,
 }
 
@@ -246,6 +247,7 @@ fn api() -> Router<App> {
         .route("/v1/sessions/{id}/detach", post(detach))
         .route("/v1/engine", get(engines::status))
         .route("/v1/engine/releases", get(engines::releases))
+        .route("/v1/engine/bun-update", post(engines::update_bun))
         .route("/v1/engine/install", post(engines::install_pinned))
         .route("/v1/engine/rollback", post(engines::rollback))
         .route("/v1/engine/path", post(engines::choose_path))
@@ -392,6 +394,7 @@ pub async fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             live: HashMap::new(),
             journal: HashMap::new(),
             stopping: false,
+            bun_update: Default::default(),
             worktree_previews: HashMap::new(),
         })),
         stop,

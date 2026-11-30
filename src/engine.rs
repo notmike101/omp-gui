@@ -531,7 +531,7 @@ fn child_stderr_is_drained_without_reporting_its_contents() {
 mod chunk_tests;
 
 #[cfg(windows)]
-mod windows_job {
+pub(crate) mod windows_job {
     use std::io;
     use std::mem::{size_of_val, zeroed};
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -543,10 +543,10 @@ mod windows_job {
         SetInformationJobObject,
     };
 
-    pub(super) struct Job(OwnedHandle);
+    pub(crate) struct Job(OwnedHandle);
 
     impl Job {
-        pub(super) fn new() -> io::Result<Self> {
+        pub(crate) fn new() -> io::Result<Self> {
             // SAFETY: null security attributes and name create a private non-inheritable job.
             let raw = unsafe { CreateJobObjectW(null(), null()) };
             if raw.is_null() {
@@ -571,7 +571,7 @@ mod windows_job {
             Ok(Self(handle))
         }
 
-        pub(super) fn assign(&self, child: &Child) -> io::Result<()> {
+        pub(crate) fn assign(&self, child: &Child) -> io::Result<()> {
             // SAFETY: both arguments are borrowed live handles of the required types.
             if unsafe { AssignProcessToJobObject(self.0.as_raw_handle(), child.as_raw_handle()) }
                 == 0

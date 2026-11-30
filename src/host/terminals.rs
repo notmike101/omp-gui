@@ -65,6 +65,10 @@ pub(super) fn require_unbound(app: &App, id: &str) -> Result<()> {
 }
 
 impl Terminal {
+    pub(super) fn uses_native_omp(&self) -> bool {
+        self.environment == "windows" && matches!(self.shell.as_str(), "omp" | "omp-login")
+    }
+
     fn visible_to(&self, browser: &BrowserAccess) -> bool {
         self.shell != "omp-login" || browser.as_ref().is_none_or(|access| access.admin)
     }
@@ -161,6 +165,9 @@ fn launch_locked(
             return Err(ApiError::conflict("Host is shutting down"));
         }
         let root = store::root(&host.db, &input.workspace_id, &input.root_id)?;
+        if matches!(input.shell.as_str(), "omp" | "omp-login") {
+            host.bun_update.require_available(&root.environment)?;
+        }
         let mut context_ids = Vec::new();
         let resume = session_id
             .as_ref()

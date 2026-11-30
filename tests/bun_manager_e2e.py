@@ -1,6 +1,7 @@
 """Exercise exact-pin updates in a disposable Windows x64 Bun installation."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -9,10 +10,17 @@ import platform
 import subprocess
 import sys
 import tempfile
+import threading
+import urllib.error
+import urllib.request
+
+from host_e2e import Host, rejects
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("bun", type=Path, help="Windows x64 bun.exe, version 1.4.4 or newer")
-bun = parser.parse_args().bun.resolve(strict=True)
+parser.add_argument("--host", type=Path, help="also exercise the real host's confirmed Bun update")
+args = parser.parse_args()
+bun = args.bun.resolve(strict=True)
 if sys.platform != "win32" or platform.machine().lower() not in {"amd64", "x86_64"}:
     raise SystemExit("This fixture requires Windows x64")
 
@@ -62,11 +70,57 @@ with tempfile.TemporaryDirectory(prefix="omp-bun-manager-fixture-") as scratch:
             package = packages / "node_modules" / "@oh-my-pi" / name / "package.json"
             assert json.loads(package.read_text(encoding="utf-8"))["version"] == version
 
-    for version in ("19.2.0", "19.3.0"):
+    for version in (("19.2.0",) if args.host else ("19.2.0", "19.3.0")):
         result = install(version)
         assert result.returncode == 0, result.stderr[-1600:]
         check(version)
         print(f"PASS isolated Bun-managed launcher reports omp/{version} with a Bun sidecar.", flush=True)
+    if args.host:
+        env.update(OMP_GUI_DATA_DIR=str(root / "app data"), OMP_GUI_OMP=str(launcher))
+        host = Host(args.host.resolve(strict=True), env, root)
+        update = "/v1/engine/bun-update"
+        try:
+            preview = host.request("/v1/engine/releases")["bun_update"]
+            assert preview["installed"] == "19.2.0" and preview["target"] == "19.3.0"
+            assert Path(preview["launcher"]).samefile(launcher) and Path(preview["manager"]).samefile(bun)
+            request = {"confirmation": preview["confirmation"], "confirmed": True}
+            rejects(400, lambda: host.request(update, {**request, "confirmed": False}))
+            # Changing the sidecar invalidates the one-time preview. A separate
+            # recheck is required even if the original launcher is restored.
+            original = sidecar.read_bytes()
+            sidecar.write_bytes(original + b"\0")
+            try:
+                rejects(409, lambda: host.request(update, request))
+            finally:
+                sidecar.write_bytes(original)
+            check("19.2.0")
+            rejects(409, lambda: host.request(update, request))
+            preview = host.request("/v1/engine/releases")["bun_update"]
+            request["confirmation"] = preview["confirmation"]
+            payload = json.dumps(request).encode()
+            url = host.endpoint["url"] + update
+            headers = {"Authorization": "Bearer " + host.endpoint["token"], "Content-Type": "application/json"}
+            ready = threading.Barrier(2, timeout=10)
+
+            def confirm_update():
+                ready.wait()
+                try:
+                    with urllib.request.urlopen(urllib.request.Request(url, payload, headers), timeout=180) as response:
+                        assert json.load(response)["engine"]["version"] == "19.3.0"
+                        return response.status
+                except urllib.error.HTTPError as error:
+                    return error.code
+
+            with ThreadPoolExecutor(max_workers=2) as clients:
+                results = list(clients.map(lambda _: confirm_update(), range(2)))
+            assert sorted(results) == [200, 409], results
+            check("19.3.0")
+            rejects(409, lambda: host.request(update, request))
+            assert host.request("/v1/engine/releases")["bun_update"] is None
+            print("PASS real host reviewed the exact Bun launcher, rejected stale and repeated confirmations, and upgraded to 19.3.0.", flush=True)
+            host.close()
+        finally:
+            host.kill()
     failed = install("0.0.0-omp-gui-absent-fixture")
     assert failed.returncode != 0
     check("19.3.0")

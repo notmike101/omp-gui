@@ -1,4 +1,6 @@
+mod bun;
 mod wsl;
+pub(super) use bun::{BunUpdate, update_bun};
 pub(super) use wsl::{WslSelection, probe_wsl_selection, wsl_selection};
 
 use super::*;
@@ -349,6 +351,8 @@ pub(super) async fn releases(
     let (root, selection, engine) = {
         let host = app.lock()?;
         let root = target.root(&host.db)?;
+        host.bun_update
+            .require_available(root.as_ref().map_or("windows", |root| &root.environment))?;
         let selection = root
             .as_ref()
             .filter(|root| root.environment.starts_with("wsl:"))
@@ -386,10 +390,13 @@ pub(super) async fn releases(
             Ok(release) => (Some(release), None),
             Err(error) => (None, Some(error)),
         };
+        let bun_update = if environment == "windows" && source != "app-managed" {
+            bun::preview(&app, path.as_deref(), installed.as_deref())?
+        } else { None };
         Ok(
             json!({"environment":environment,"installed":installed,"probe_error":probe_error,
             "source":source,"path":path,"app_version":env!("CARGO_PKG_VERSION"),"pinned":PINNED_VERSION,
-            "available":available,"release_error":release_error,"external_installation":external_installation,
+            "available":available,"release_error":release_error,"external_installation":external_installation,"bun_update":bun_update,
             "engine":{"version":installed,"error":probe_error,"source":source,"path":path,"environment":environment}}),
         )
     })

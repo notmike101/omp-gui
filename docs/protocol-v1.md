@@ -40,6 +40,7 @@ Reference implementation is the Rust host. Desktop reads `%LOCALAPPDATA%\OMP GUI
 | POST `/v1/workspaces/{id}/roots/{id}/management/config`, `/resource`, `/plugin` | Confirmed scoped mutations using the management contract |
 | GET `/v1/engine` | Current engine, pinned release metadata and rollback availability. Optional `workspace_id` and `root_id` select a WSL distro. |
 | GET `/v1/engine/releases` | Report the selected path, observed installed version, exact compatibility pin and latest stable upstream release. `engine` carries the observed health for the client summary, and `external_installation` carries optional resolved path and ownership evidence, plus remediation. Optional `workspace_id` and `root_id` target a named distro. |
+| POST `/v1/engine/bun-update` | Use `{confirmed:true,confirmation}` from the preceding response's optional `bun_update` preview. Admin scope. The host revalidates the selected Windows x64 Bun launcher and upgrades its packages to the pin. Previews expire after three minutes and can be consumed once. |
 | POST `/v1/engine/install`, `/v1/engine/rollback` | Explicit `{confirmed:true}` with optional `workspace_id` and `root_id`. Affects new processes. |
 | POST `/v1/engine/path` | Trusted executable selection with `path`, `confirmed`, and optional root IDs. Paired devices need Admin and Terminal. |
 | POST `/v1/shutdown` | Call with `{}` for current affected engines and terminals, then `{confirmed:true,sessions:[ids],terminals:[ids]}`. Paired devices need Admin and Terminal. |

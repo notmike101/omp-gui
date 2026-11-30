@@ -52,6 +52,7 @@ pub(super) fn ensure_live(app: &App, host: &mut Host, session: &store::Session) 
         ));
     }
     let root = store::root(&host.db, &session.workspace_id, &session.root_id)?;
+    host.bun_update.require_available(&root.environment)?;
     if session.omp_file.is_some() && session.omp_environment != session.environment {
         return Err(ApiError::conflict(
             "This saved OMP history belongs to the root's previous environment",

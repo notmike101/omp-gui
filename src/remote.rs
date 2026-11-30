@@ -321,7 +321,14 @@ fn api_scope(method: &Method, path: &str) -> Option<Scope> {
         (&Method::GET, ["v1", "engine"])
         | (&Method::GET, ["v1", "engine", "releases"])
         | (&Method::POST, ["v1", "workspaces", _, "roots", _, "editor"])
-        | (&Method::POST, ["v1", "engine", "install" | "rollback" | "path"])
+        | (
+            &Method::POST,
+            [
+                "v1",
+                "engine",
+                "install" | "rollback" | "path" | "bun-update",
+            ],
+        )
         | (&Method::POST, ["v1", "shutdown"]) => Some(Scope::Admin),
         (&Method::GET, ["v1", "workspaces", _, "roots", _, "management"])
         | (
@@ -756,6 +763,10 @@ mod tests {
         assert_eq!(api_scope(&Method::GET, "/v1/engine"), Some(Scope::Admin));
         assert_eq!(
             api_scope(&Method::POST, "/v1/engine/install"),
+            Some(Scope::Admin)
+        );
+        assert_eq!(
+            api_scope(&Method::POST, "/v1/engine/bun-update"),
             Some(Scope::Admin)
         );
         assert_eq!(

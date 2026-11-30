@@ -2456,6 +2456,9 @@ async function checkEngineRelease() {
       status.append(elem("p", `Installation owner · ${external.owner || "Unconfirmed"}`));
       if (external.remediation) status.append(elem("p", external.remediation));
     }
+    if (result.bun_update) {
+      status.append(button("Update through Bun…", () => changeEngine("bun-update", result.bun_update)));
+    }
   } catch (error) {
     if (request === state.releaseRead && error.status !== 401) status.textContent = error.message;
     else if (error.status === 401) throw error;
@@ -2534,7 +2537,7 @@ async function loadEngine() {
   }
 }
 
-async function changeEngine(operation) {
+async function changeEngine(operation, bun) {
   const choose = operation === "path";
   if (!has("admin") || state.engineBusy || choose && !has("terminal")) return;
   const path = choose ? $("engine-path").value.trim() : "";
@@ -2542,15 +2545,19 @@ async function changeEngine(operation) {
   if (choose && root()?.environment?.startsWith("wsl:") && (!path.startsWith("/") || path === "/")) {
     throw new Error("Enter an absolute Linux path to the OMP executable.");
   }
-  const verb = choose ? `Use “${path}” for new OMP processes` :
+  const verb = bun ? `Update the shared Bun installation from OMP ${bun.installed} to ${bun.target}` :
+    choose ? `Use “${path}” for new OMP processes` :
     operation === "install" ? "Install the pinned OMP release" : "Roll back the OMP engine";
-  if (!window.confirm(`${verb} in ${engineTargetText()}?`)) return;
+  const details = bun ? `\n\n${bun.launcher}\nBun ${bun.manager_version} · ${bun.manager}\n${bun.registry}\n\nClose OMP in other clients before confirming.` : "";
+  if (!window.confirm(`${verb} in ${engineTargetText()}?${details}`)) return;
   const target = engineTarget();
   const epoch = state.adminEpoch;
   state.engineBusy = true;
+  if (bun) resetRelease();
   if (state.engineResult) renderEngine(state.engineResult);
   try {
-    await api(`/v1/engine/${operation}`, "POST", {...target, confirmed: true, ...(choose ? {path} : {})}, 180000);
+    await api(`/v1/engine/${operation}`, "POST", {...target, confirmed: true, ...(choose ? {path} : {}),
+      ...(bun ? {confirmation:bun.confirmation} : {})}, 180000);
     const selected = engineTarget();
     if (choose && state.adminEpoch === epoch && selected.workspace_id === target.workspace_id && selected.root_id === target.root_id) {
       $("engine-path-form").reset();
