@@ -417,7 +417,14 @@ impl Management {
     pub fn edit_config(&self, edit: ConfigEdit) -> io::Result<()> {
         let _guard = write_guard(edit.confirmed)?;
         let dir = self.directory(edit.scope)?;
-        if !identifier(&edit.key) && !matches!(edit.kind, ConfigKind::Setting) {
+        let valid_key = match edit.kind {
+            ConfigKind::Setting => true,
+            ConfigKind::Mcp | ConfigKind::McpDisabled | ConfigKind::McpEnabled => {
+                valid_mcp_server_name(&edit.key)
+            }
+            _ => identifier(&edit.key),
+        };
+        if !valid_key {
             return Err(invalid("Invalid OMP entry name"));
         }
         match edit.kind {
@@ -608,6 +615,17 @@ fn identifier(text: &str) -> bool {
         && text
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
+}
+
+// OMP's config writer accepts colon-delimited namespaces and single spaces in names.
+pub(crate) fn valid_mcp_server_name(text: &str) -> bool {
+    text.len() <= 100
+        && text.split(' ').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"_.:-".contains(&byte))
+        })
 }
 
 fn extension(text: &str) -> Option<&str> {
@@ -832,7 +850,7 @@ fn change_mcp(
 }
 
 fn edit_mcp(dir: &Path, key: &str, value: Option<Value>, linux: Option<&WslOmp>) -> io::Result<()> {
-    if !identifier(key) {
+    if !valid_mcp_server_name(key) {
         return Err(invalid("Invalid MCP server name"));
     }
     change_mcp(dir, linux, |config| {
@@ -950,7 +968,7 @@ fn mcp_inventory(
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
-            .filter(|name| identifier(name))
+            .filter(|name| valid_mcp_server_name(name))
             .collect::<Vec<_>>()
     };
     Ok(Some(json!({
@@ -1136,11 +1154,29 @@ mod tests {
         fs::write(&path, original).unwrap();
         assert!(edit_mcp(&project, "demo", Some(json!({"type":"stdio"})), None).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
-        edit_mcp(&project, "demo", Some(json!({"command":"fixture"})), None).unwrap();
+        assert!(
+            edit_mcp(
+                &project,
+                "demo  alias",
+                Some(json!({"command":"fixture"})),
+                None
+            )
+            .is_err()
+        );
+        edit_mcp(
+            &project,
+            "demo:server alias",
+            Some(json!({"command":"fixture"})),
+            None,
+        )
+        .unwrap();
         let config: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
         assert_eq!(config["unknown"], 1);
         assert_eq!(config["mcpServers"]["other"]["command"], "fixture");
-        assert_eq!(config["mcpServers"]["demo"]["command"], "fixture");
+        assert_eq!(
+            config["mcpServers"]["demo:server alias"]["command"],
+            "fixture"
+        );
     }
 }
 

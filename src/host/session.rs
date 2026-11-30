@@ -1,4 +1,5 @@
 use super::*;
+use crate::management::valid_mcp_server_name;
 use base64::Engine as _;
 
 pub(super) struct Fork {
@@ -13,12 +14,12 @@ pub(super) struct McpCheck {
     result: Option<Value>,
 }
 
-fn mcp_name(name: &str) -> bool {
+fn safe_mcp_tool_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 128
         && name
             .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c))
+            .all(|c| c.is_ascii_alphanumeric() || b"_.:-".contains(&c))
 }
 
 fn mcp_result(server: &str, output: &str) -> Option<Value> {
@@ -30,7 +31,10 @@ fn mcp_result(server: &str, output: &str) -> Option<Value> {
         .and_then(|count| count.parse::<u64>().ok())
     {
         let tools: Vec<_> = lines
-            .filter_map(|line| line.strip_prefix("  - ").filter(|name| mcp_name(name)))
+            .filter_map(|line| {
+                line.strip_prefix("  - ")
+                    .filter(|name| safe_mcp_tool_name(name))
+            })
             .take(50)
             .collect();
         return Some(json!({"status":"connected","tool_count":count,"tools":tools}));
@@ -59,7 +63,8 @@ fn mcp_result_only_exposes_recognized_status_and_tool_names() {
         mcp_result("echo", success),
         Some(json!({"status":"connected","tool_count":2,"tools":["fixture_echo"]}))
     );
-    assert!(!mcp_name("echo\n/exit"));
+    assert!(!safe_mcp_tool_name("echo\n/exit"));
+    assert!(safe_mcp_tool_name("fixture:echo"));
 }
 
 pub(super) fn context_paths(host: &Host, session: &store::Session) -> Result<Vec<PathBuf>> {
@@ -623,8 +628,8 @@ fn rpc(action: &Action) -> Result<Value> {
         return Err(ApiError::bad("Unexpected fields for OMP action"));
     }
     if action.action == "mcp_check" {
-        let server = action.data.get("server").and_then(Value::as_str).filter(|name| mcp_name(name))
-            .ok_or_else(|| ApiError::bad("Enter an MCP server name using letters, digits, periods, underscores or hyphens"))?;
+        let server = action.data.get("server").and_then(Value::as_str).filter(|name| valid_mcp_server_name(name) && !name.contains(' '))
+            .ok_or_else(|| ApiError::bad("Enter an MCP server name without spaces, using letters, digits, periods, underscores, colons or hyphens"))?;
         return Ok(json!({"type":"prompt","id":action.id,"message":format!("/mcp test {server}")}));
     }
     let mut data = action.data.clone();

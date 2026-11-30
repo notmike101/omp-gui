@@ -14,7 +14,8 @@ import uuid
 from host_e2e import Host, wait_for
 
 
-SERVER = "disposable-echo-fixture"
+SERVER = "disposable:echo-fixture"
+TOOL_PREFIX = SERVER.replace(":", "_").replace("-", "_")
 MARKER = "fixture echo payload"
 PROMPT = "Ask the disposable echo tool to echo the fixture payload."
 
@@ -85,7 +86,7 @@ class EchoModel(http.server.BaseHTTPRequestHandler):
             delta, reason = {"role": "assistant", "content": "Fixture echo verified."}, "stop"
         else:
             name, = [tool["function"]["name"] for tool in body.get("tools", [])
-                     if SERVER.replace("-", "_") in tool["function"]["name"]]
+                     if TOOL_PREFIX in tool["function"]["name"]]
             delta = {"role": "assistant", "tool_calls": [{
                 "index": 0, "id": "fixture_echo_call", "type": "function",
                 "function": {"name": name, "arguments": json.dumps({"message": MARKER})},
@@ -191,7 +192,7 @@ def run(host_exe, omp, root, model):
 
         def echo_tools(state_data):
             return [tool["name"] for tool in state_data["dumpTools"]
-                    if SERVER.replace("-", "_") in tool["name"]]
+                    if TOOL_PREFIX in tool["name"]]
 
         state()
         wait_for(lambda: "tools/list" in methods(trace), "MCP tools/list", timeout=15)

@@ -39,7 +39,7 @@ The execution tool rejected the combined Android CA transfer, Settings launch, a
 
 A separate Windows client reached the actual LAN listener with full chain and IP name verification using only the disposable CA for that request. The proxy returned the mobile page with `Cache-Control: no-store` and rejected an unpaired API request with 401. Android Chrome validation still needs the manual certificate step.
 
-The manual handoff run started the visible AVD and a fresh fixture. The emulator reported a completed boot, the dedicated desktop opened, the proxy and host listeners bound to the LAN IPv4 address and IPv4 loopback respectively, and the fresh certificate passed the offline CA signature and IP name checks. The run is awaiting Android user CA installation and the Chrome security-panel check.
+The manual handoff fixture started the visible AVD, opened the dedicated desktop and verified the disposable certificate’s signature and IP name. The fixture listeners have stopped. A new run still needs Android user CA installation and the Chrome security-panel check.
 
 ### Read-only check for an existing Android-trusted LAN certificate
 
