@@ -206,7 +206,7 @@ impl Desktop {
                     }
                 }
                 Command::NewSession => {
-                    self.form = Some(Form::Session {
+                    self.open_form(Form::Session {
                         name: String::new(),
                         resume: String::new(),
                         model: String::new(),

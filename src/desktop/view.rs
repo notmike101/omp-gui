@@ -265,7 +265,7 @@ impl Desktop {
                     .add_enabled(self.hello.is_some(), Button::new("+ Add"))
                     .clicked()
                 {
-                    self.form = Some(Form::Workspace {
+                    self.open_form(Form::Workspace {
                         project: String::new(),
                         name: String::new(),
                         paths: String::new(),
@@ -283,7 +283,7 @@ impl Desktop {
             )
             .clicked()
         {
-            self.form = Some(Form::Session {
+            self.open_form(Form::Session {
                 name: String::new(),
                 resume: String::new(),
                 model: String::new(),
@@ -396,7 +396,7 @@ impl Desktop {
             self.choose_session(&session);
         }
         if let Some(workspace) = edit_workspace {
-            self.form = Some(Form::EditWorkspace(workspace));
+            self.open_form(Form::EditWorkspace(workspace));
         }
     }
 
@@ -460,7 +460,7 @@ impl Desktop {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.menu_button("Session", |ui| {
                             if ui.button("Rename session…").clicked() {
-                                self.form = Some(Form::Rename {
+                                self.open_form(Form::Rename {
                                     session: session.id.clone(),
                                     name: session.name.clone(),
                                 });
@@ -543,7 +543,7 @@ impl Desktop {
                                 if self.hello.as_ref().is_some_and(|hello| hello.capabilities.iter().any(|item| item == "mcp-check"))
                                     && ui.add_enabled(attached && !busy(&session.status), Button::new("Test MCP connection…")).clicked()
                                 {
-                                    self.form = Some(Form::McpCheck { session: session.id.clone(), server: String::new() });
+                                    self.open_form(Form::McpCheck { session: session.id.clone(), server: String::new() });
                                     ui.close();
                                 }
                                 if ui.button("Session tree…").clicked() {
@@ -1247,6 +1247,11 @@ impl Desktop {
         }
     }
 
+    pub(super) fn open_form(&mut self, form: Form) {
+        self.form = Some(form);
+        self.form_focus = true;
+    }
+
     fn forms(&mut self, ctx: &egui::Context) {
         let Some(mut form) = self.form.take() else {
             return;
@@ -1265,9 +1270,14 @@ impl Desktop {
         };
         egui::Window::new(title).open(&mut open).collapsible(false).resizable(false)
             .default_width(420.0).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                let focus_first = |response: egui::Response| {
+                    if !self.form_pending && self.form_focus {
+                        response.request_focus();
+                    }
+                };
                 ui.add_enabled_ui(!self.form_pending, |ui| match &mut form {
                     Form::Workspace { project, name, paths, environment } => {
-                        input(ui, "Project", project);
+                        focus_first(input(ui, "Project", project));
                         input(ui, "Workspace name", name);
                         egui::ComboBox::from_label("Environment")
                             .selected_text(if environment == "windows" { "Windows" } else { environment.as_str() })
@@ -1306,7 +1316,7 @@ impl Desktop {
                             }
                             ui.label("Starting OMP can load executable extensions, hooks, and project configuration. Use a root you trust.");
                         }
-                        input(ui, "Session name", name);
+                        focus_first(input(ui, "Session name", name));
                         input(ui, "OMP session path to resume (optional)", resume);
                         input(ui, "Model selector (optional, provider/id)", model);
                         if let Some(root) = selected
@@ -1332,7 +1342,7 @@ impl Desktop {
                         }
                     }
                     Form::Rename { session, name } => {
-                        input(ui, "Session name", name);
+                        focus_first(input(ui, "Session name", name));
                         if ui.add_enabled(!name.trim().is_empty(), Button::new("Rename session")).clicked() {
                             rename = Some((session.clone(), name.trim().to_owned()));
                         }
@@ -1342,13 +1352,13 @@ impl Desktop {
                             ui.label(format!("{} · {} · {}", row.name, row.environment, row.cwd));
                         }
                         ui.label("OMP opens a temporary connection and lists the available tools.");
-                        input(ui, "Configured MCP server name", server);
+                        focus_first(input(ui, "Configured MCP server name", server));
                         if ui.add_enabled(!server.trim().is_empty(), Button::new("Test connection")).clicked() {
                             mcp_check = Some((session.clone(), server.trim().to_owned()));
                         }
                     }
                     Form::EditWorkspace(workspace) => {
-                        input(ui, "Project name (renames the collection)", &mut workspace.project);
+                        focus_first(input(ui, "Project name (renames the collection)", &mut workspace.project));
                         input(ui, "Workspace name", &mut workspace.name);
                         ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
                             let mut shift = None;
@@ -1387,6 +1397,7 @@ impl Desktop {
                         }
                     }
                 });
+                self.form_focus = false;
                 if self.form_pending { ui.label("Waiting for host…"); }
             });
         if let Some((reply, route, data)) = submission {
@@ -1788,10 +1799,10 @@ fn review_diff<'a>(
     }
 }
 
-fn input(ui: &mut Ui, label: &str, value: &mut String) {
+fn input(ui: &mut Ui, label: &str, value: &mut String) -> egui::Response {
     let label = ui.label(label);
     ui.add(TextEdit::singleline(value).desired_width(380.0))
-        .labelled_by(label.id);
+        .labelled_by(label.id)
 }
 
 fn row(ui: &mut Ui, selected: bool, label: &str) -> egui::Response {
