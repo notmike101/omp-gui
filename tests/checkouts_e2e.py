@@ -24,9 +24,10 @@ def connect(process, data):
     endpoint = json.loads(location.read_text(encoding="utf-8"))
     opener = build_opener(ProxyHandler({}))
 
-    def request(route, body=None, status=200):
+    def request(route, body=None, status=200, method=None):
         query = Request(endpoint["url"] + route,
                         data=None if body is None else json.dumps(body).encode(),
+                        method=method,
                         headers={"Authorization": "Bearer " + endpoint["token"],
                                  "Content-Type": "application/json"})
         try:
@@ -124,6 +125,33 @@ def folder_smoke(request, route, normal):
     print("PASS ordinary folder browsing, missing subfolder and missing registered folder", flush=True)
 
 
+def editor_fixture(root):
+    source = root / "editor.rs"
+    binary = root / "fixture editor.exe"
+    source.write_text("""
+fn main() {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    std::fs::write(std::env::var_os("OMP_GUI_EDITOR_RESULT").unwrap(), args.join("\\n")).unwrap();
+}
+""", encoding="utf-8")
+    subprocess.run(["rustc", "--crate-name", "fixture_editor", source, "-o", binary],
+                   cwd=root, timeout=30, check=True)
+    return binary
+
+
+def editor_smoke(request, route, normal, result):
+    assert request(route + "/editor", {"path": "nested folder/marker.txt", "line": 7})["opened"]
+    deadline = time.monotonic() + 10
+    while not result.is_file():
+        assert time.monotonic() < deadline, "Editor did not record its arguments"
+        time.sleep(0.05)
+    assert result.read_text(encoding="utf-8").splitlines() == [
+        "--goto", f"{normal / 'nested folder' / 'marker.txt'}:7",
+    ]
+    request(route + "/editor", {"path": "../outside.txt", "line": 1}, status=403)
+    print("PASS editor argument boundary for a spaced path and qualified line", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("host", nargs="?", type=Path,
@@ -145,6 +173,8 @@ def main():
         home.mkdir()
         env.update({key: str(home) for key in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA")})
         env.update(TEMP=str(root), TMP=str(root), OMP_GUI_DATA_DIR=str(data), GIT_CONFIG_NOSYSTEM="1")
+        editor_result = root / "editor-args.txt"
+        env.update(OMP_GUI_EDITOR=str(editor_fixture(root)), OMP_GUI_EDITOR_RESULT=str(editor_result))
 
         def git(repo, *args):
             result = subprocess.run([git_exe, *args], cwd=repo, env=env, timeout=15,
@@ -176,7 +206,19 @@ def main():
             routes = [f"/v1/workspaces/{workspace['id']}/roots/{item['id']}" for item in workspace["roots"]]
             worktree_smoke(request, git, left, data, routes)
             review_smoke(request, git, left, right, routes, relative)
+            editor_smoke(request, routes[2], normal, editor_result)
             folder_smoke(request, routes[2], normal)
+            current = request("/v1/workspaces")[0]
+            relocated = current["roots"][2] | {"path": str(normal.with_name("moved folder"))}
+            workspace_route = "/v1/workspaces/" + current["id"]
+            changed = request(workspace_route, {"expected": current["revision"], "name": "Relocated",
+                              "roots": [relocated, current["roots"][1]]}, method="PATCH")
+            assert [item["id"] for item in changed["roots"]] == [relocated["id"], current["roots"][1]["id"]]
+            assert left.is_dir(), "Removing a root reference touched files"
+            request(workspace_route, {"expected": current["revision"], "name": "Stale"}, status=409, method="PATCH")
+            nested = "?" + urlencode({"path": "nested folder/marker.txt"})
+            assert request(routes[2] + "/files" + nested)["text"] == "plain folder fixture\n"
+            print("PASS workspace relocation, reorder, remove reference, and stale revision rejection", flush=True)
             assert request("/v1/shutdown", {"confirmed": True})["stopping"]
             assert process.wait(timeout=15) == 0
         finally:

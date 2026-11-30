@@ -89,6 +89,7 @@
         <nav class="view-tabs" aria-label="Workspace views">
           <button type="button" data-view="session" aria-pressed="true">Session</button>
           <button type="button" data-view="review" aria-pressed="false" hidden>Git review</button>
+          <button type="button" data-view="worktrees" aria-pressed="false" hidden>Worktrees</button>
           <button type="button" data-view="files" aria-pressed="false" hidden>Files</button>
           <button type="button" data-view="engine" aria-pressed="false" hidden>Engine</button>
           <button type="button" data-view="terminal" aria-pressed="false" hidden>Terminal</button>
@@ -100,6 +101,18 @@
             <span id="session-status" class="status"></span>
           </div>
           <p id="session-meta" class="muted"></p>
+          <details id="session-metadata" hidden>
+            <summary>Manage session</summary>
+            <form id="metadata-form">
+              <label for="metadata-name">Session name</label>
+              <input id="metadata-name" required>
+              <button type="submit" id="save-session-name">Rename session</button>
+            </form>
+            <div class="actions">
+              <button type="button" id="pin-session">Pin</button>
+              <button type="button" id="archive-session">Archive</button>
+            </div>
+          </details>
           <p id="event-gap" class="warning" hidden>The host dropped some events from this stream.</p>
           <div id="messages" class="messages" aria-label="Conversation"></div>
 
@@ -144,9 +157,9 @@
                 <button type="submit">Set level</button>
               </form>
               <form id="rename-form">
-                <label for="rename">Session name</label>
+                <label for="rename">OMP session name</label>
                 <input id="rename" required>
-                <button type="submit">Rename</button>
+                <button type="submit">Rename in OMP</button>
               </form>
               <p id="action-status" role="status" hidden></p>
               <div id="commands" class="command-list"></div>
@@ -179,6 +192,15 @@
           <pre id="diff" tabindex="0" aria-label="Git diff"></pre>
           <h2>Staged diff</h2>
           <pre id="staged" tabindex="0" aria-label="Staged diff"></pre>
+        </section>
+
+        <section id="view-worktrees" class="panel view" aria-labelledby="worktrees-title" hidden>
+          <h1 id="worktrees-title">Worktrees</h1>
+          <div class="actions">
+            <button type="button" id="create-worktree" hidden>Create worktree from selected root</button>
+            <button type="button" id="refresh-worktrees">Refresh</button>
+          </div>
+          <ul id="worktree-list" class="file-list" aria-label="Workspace worktrees"></ul>
         </section>
 
         <section id="view-files" class="panel view" aria-labelledby="files-title" hidden>

@@ -83,10 +83,10 @@ impl Desktop {
         egui::Window::new("Providers").open(&mut open).default_width(480.0)
             .collapsible(false).anchor(egui::Align2::CENTER_CENTER, [4.0, 0.0]).show(ctx, |ui| {
                 if view.loading { ui.spinner(); }
-                if let Some(error) = &view.error { ui.label(RichText::new(error).color(RED)); }
+                if let Some(error) = &view.error { ui.label(RichText::new(error).color(super::render::tint(ui, RED))); }
                 if let Some(catalog) = &view.catalog {
                     render::text(ui, &catalog.agent_dir);
-                    ui.label(RichText::new("Available model selectors").color(MUTED));
+                    ui.label(RichText::new("Available model selectors").color(super::render::tint(ui, MUTED)));
                     ScrollArea::vertical().max_height(150.0).show(ui, |ui| {
                         for model in &catalog.models {
                             ui.label(format!("{} / {}", model.provider, model.id)).on_hover_text(&model.selector);
@@ -96,7 +96,7 @@ impl Desktop {
                 ui.separator();
                 ui.heading("Custom OpenAI-compatible provider");
                 if let Some(catalog) = &view.catalog {
-                    ui.label(RichText::new(&catalog.custom_provider_id).small().color(MUTED));
+                    ui.label(RichText::new(&catalog.custom_provider_id).small().color(super::render::tint(ui, MUTED)));
                 }
                 ui.add_enabled_ui(!view.loading && view.catalog.is_some(), |ui| {
                     field(ui, "Base URL", &mut view.url, false);

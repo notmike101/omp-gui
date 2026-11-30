@@ -8,7 +8,7 @@ use std::{
 };
 
 use eframe::egui;
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
 #[derive(Clone, Deserialize)]
@@ -118,10 +118,12 @@ pub(super) struct Workspace {
     pub project: String,
     pub name: String,
     pub roots: Vec<Root>,
+    pub revision: String,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub(super) struct Root {
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub id: String,
     pub path: String,
     pub environment: String,
@@ -136,6 +138,8 @@ pub(super) struct Session {
     pub status: String,
     pub model: Option<Value>,
     pub cwd: String,
+    pub archived: bool,
+    pub pinned: bool,
 }
 
 #[derive(Deserialize)]
@@ -199,6 +203,7 @@ pub(super) enum Reply {
     Environments,
     Sessions,
     WorkspaceCreated,
+    WorkspaceEdited,
     SessionCreated,
     SessionRenamed,
     Events(String),
@@ -211,6 +216,8 @@ pub(super) enum Reply {
     Providers,
     ProviderSaved,
     ProviderRemoved,
+    Remote { method: &'static str },
+    Worktrees(super::worktrees::Operation),
     Terminals,
     TerminalCreated,
     TerminalEvents(String),
@@ -219,6 +226,7 @@ pub(super) enum Reply {
     TerminalClosed(String),
     Review(u64),
     Files(u64),
+    EditorOpened,
 }
 
 pub(super) enum Request {
@@ -267,16 +275,18 @@ impl Worker {
                         query,
                         body,
                     } => {
-                        let method =
-                            if matches!(reply, Reply::TerminalClosed(_) | Reply::ProviderRemoved) {
-                                "DELETE"
-                            } else if matches!(reply, Reply::SessionRenamed) {
-                                "PATCH"
-                            } else if body.is_some() {
-                                "POST"
-                            } else {
-                                "GET"
-                            };
+                        let method = if let Reply::Remote { method } = &reply {
+                            *method
+                        } else if matches!(reply, Reply::TerminalClosed(_) | Reply::ProviderRemoved)
+                        {
+                            "DELETE"
+                        } else if matches!(reply, Reply::SessionRenamed | Reply::WorkspaceEdited) {
+                            "PATCH"
+                        } else if body.is_some() {
+                            "POST"
+                        } else {
+                            "GET"
+                        };
                         if matches!(
                             reply,
                             Reply::EngineChanged

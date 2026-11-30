@@ -93,7 +93,7 @@ pub fn canonical(path: &Path) -> io::Result<PathBuf> {
     Ok(resolved)
 }
 
-pub fn files(root: &Path, relative: &str) -> io::Result<Files> {
+pub fn under_root(root: &Path, relative: &str) -> io::Result<PathBuf> {
     let relative_path = Path::new(relative);
     if relative_path
         .components()
@@ -113,6 +113,12 @@ pub fn files(root: &Path, relative: &str) -> io::Result<Files> {
             "Path escapes the selected root",
         ));
     }
+    Ok(candidate)
+}
+
+pub fn files(root: &Path, relative: &str) -> io::Result<Files> {
+    let relative_path = Path::new(relative);
+    let candidate = under_root(root, relative)?;
     if candidate.is_dir() {
         let mut entries = Vec::new();
         for entry in fs::read_dir(candidate)?.take(2000) {

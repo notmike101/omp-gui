@@ -3,6 +3,7 @@ param(
     [Parameter(Mandatory)][string]$PackageDir,
     [Parameter(Mandatory)][string]$BinDir,
     [switch]$InstallerLifecycle,
+    [string]$PreviousInstaller,
     [string]$EnginePath,
     [switch]$DesktopAutoStart
 )
@@ -158,12 +159,22 @@ try {
         New-Item -ItemType Directory -Path $dataDir | Out-Null
         try {
             Set-Content -LiteralPath $dataFile -Value 'synthetic app data'
+            if ($PreviousInstaller) {
+                $previous = (Resolve-Path -LiteralPath $PreviousInstaller).Path
+                Invoke-Installer $previous "/S /D=$installDir"
+                $old = Get-ItemProperty -LiteralPath $uninstallKey
+                if ($old.DisplayVersion -eq '0.1.0' -or $old.InstallLocation -ne $installDir) {
+                    throw 'The upgrade fixture did not register a different version.'
+                }
+            }
             Invoke-Installer $setup "/S /D=$installDir"
             Assert-Payload $installDir
             $registration = Get-ItemProperty -LiteralPath $uninstallKey
             if ($registration.InstallLocation -ne $installDir -or $registration.DisplayVersion -ne '0.1.0' -or !(Test-Path -LiteralPath $shortcut)) {
                 throw 'Missing or incorrect installer registration or Start Menu shortcut.'
             }
+            if ((Get-Content -LiteralPath $dataFile) -ne 'synthetic app data') { throw 'Installation changed user data.' }
+            if ($PreviousInstaller) { Write-Host 'Upgrade replaced the registered version and preserved synthetic app data.' }
             $keepFile = Join-Path $installDir 'keep.txt'
             Set-Content -LiteralPath $keepFile -Value 'synthetic user file'
             $lockedHost = [IO.File]::Open((Join-Path $installDir 'omp-host.exe'), 'Open', 'Read', 'Read')

@@ -296,7 +296,10 @@ fn api_scope(method: &Method, path: &str) -> Option<Scope> {
         | (&Method::GET, ["v1", "sessions", _, "events"]) => Some(Scope::View),
         (&Method::POST, ["v1", "workspaces"]) => Some(Scope::CreateWorkspaces),
         (&Method::POST, ["v1", "sessions"]) => Some(Scope::CreateSessions),
-        (&Method::POST, ["v1", "sessions", _, "actions" | "detach"]) => Some(Scope::SessionActions),
+        (&Method::PATCH, ["v1", "sessions", _])
+        | (&Method::POST, ["v1", "sessions", _, "actions" | "detach"]) => {
+            Some(Scope::SessionActions)
+        }
         (&Method::GET, ["v1", "engine"])
         | (&Method::POST, ["v1", "engine", "install" | "rollback"]) => Some(Scope::Admin),
         (&Method::GET | &Method::POST | &Method::DELETE, ["v1", "providers"])
@@ -306,8 +309,12 @@ fn api_scope(method: &Method, path: &str) -> Option<Scope> {
         (&Method::GET | &Method::POST, ["v1", "terminals"])
         | (&Method::GET | &Method::DELETE, ["v1", "terminals", _])
         | (&Method::POST, ["v1", "terminals", _, "input" | "resize"]) => Some(Scope::Terminal),
-        (&Method::GET, ["v1", "workspaces", _, "roots", _, "review"]) => Some(Scope::Review),
-        (&Method::POST, ["v1", "workspaces", _, "roots", _, "review"]) => Some(Scope::ReviewWrite),
+        (&Method::GET, ["v1", "worktrees"])
+        | (&Method::GET, ["v1", "workspaces", _, "roots", _, "review"]) => Some(Scope::Review),
+        (&Method::POST, ["v1", "worktrees", _, "cleanup"])
+        | (&Method::POST, ["v1", "workspaces", _, "roots", _, "review" | "worktrees"]) => {
+            Some(Scope::ReviewWrite)
+        }
         (&Method::GET, ["v1", "workspaces", _, "roots", _, "files"]) => Some(Scope::Files),
         _ => None,
     }
@@ -572,13 +579,13 @@ async fn start_pairing(
             "Too many pairing requests. Try again after they expire",
         ));
     }
-    if let Some(challenge) = body.challenge {
-        if access.invites.remove(&challenge).is_none() {
-            return Err(error(
-                StatusCode::GONE,
-                "Pairing invitation expired or was already used",
-            ));
-        }
+    if let Some(challenge) = body.challenge
+        && access.invites.remove(&challenge).is_none()
+    {
+        return Err(error(
+            StatusCode::GONE,
+            "Pairing invitation expired or was already used",
+        ));
     }
     if let Some(id) = existing {
         access.pairings.remove(&id);

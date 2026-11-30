@@ -1,9 +1,12 @@
 mod api;
+mod dialogs;
+mod pairing;
 mod providers;
 mod render;
 mod terminal;
 mod transcript;
 mod view;
+mod worktrees;
 
 #[cfg(test)]
 mod tests;
@@ -68,6 +71,7 @@ enum Form {
         session: String,
         name: String,
     },
+    EditWorkspace(api::Workspace),
 }
 
 struct Desktop {
@@ -99,6 +103,7 @@ struct Desktop {
     review_path: String,
     files: Option<Files>,
     file_path: String,
+    editor_line: u32,
     review_error: Option<String>,
     loading_side: bool,
     event_log: bool,
@@ -109,7 +114,10 @@ struct Desktop {
     engine_path: String,
     engine_confirm: Option<(&'static str, Value)>,
     providers: Option<providers::ProviderWindow>,
+    pairing: pairing::PairingPanel,
+    worktrees: Option<worktrees::WorktreeWindow>,
     dialog_value: (String, String),
+    dialog_form: dialogs::DialogForm,
 }
 
 impl Desktop {
@@ -143,6 +151,7 @@ impl Desktop {
             review_path: String::new(),
             files: None,
             file_path: String::new(),
+            editor_line: 1,
             review_error: None,
             loading_side: false,
             event_log: false,
@@ -153,7 +162,10 @@ impl Desktop {
             engine_path: String::new(),
             engine_confirm: None,
             providers: None,
+            pairing: pairing::PairingPanel::default(),
+            worktrees: None,
             dialog_value: (String::new(), String::new()),
+            dialog_form: dialogs::DialogForm::default(),
         };
         app.connect();
         app
@@ -229,6 +241,7 @@ impl Desktop {
         if self.selected != selection {
             self.selected = selection;
             self.file_path.clear();
+            self.editor_line = 1;
             self.review_path.clear();
             self.review = None;
             self.files = None;
@@ -336,25 +349,38 @@ impl Desktop {
                     self.auto_select = false;
                 }
             }
-            Reply::WorkspaceCreated => {
+            Reply::WorkspaceCreated | Reply::WorkspaceEdited => {
                 self.form_pending = false;
                 let workspace: Workspace = Self::decode(result)?;
                 self.form = None;
-                self.session = None;
                 self.auto_select = false;
-                if let Some(root) = workspace.roots.first() {
+                let retain = workspace.id == self.selected.workspace
+                    && workspace
+                        .roots
+                        .iter()
+                        .any(|root| root.id == self.selected.root);
+                if !retain {
+                    self.session = None;
                     self.choose_root(Selection {
                         workspace: workspace.id.clone(),
-                        root: root.id.clone(),
+                        root: workspace
+                            .roots
+                            .first()
+                            .map(|root| root.id.clone())
+                            .unwrap_or_default(),
                     });
                 }
                 self.workspaces.retain(|item| item.id != workspace.id);
                 self.workspaces.push(workspace);
+                self.refresh_side();
             }
             Reply::SessionCreated => {
                 self.form_pending = false;
                 let session: Session = Self::decode(result)?;
                 self.form = None;
+                if !session.archived {
+                    self.initialized.remove(&session.id);
+                }
                 self.choose_session(&session);
                 self.sessions.retain(|item| item.id != session.id);
                 self.sessions.push(session);
@@ -447,6 +473,8 @@ impl Desktop {
                     providers.apply(result);
                 }
             }
+            Reply::Remote { .. } => self.pairing.on_reply(result),
+            Reply::Worktrees(operation) => self.apply_worktrees(operation, result),
             reply @ (Reply::Terminals
             | Reply::TerminalCreated
             | Reply::TerminalEvents(_)
@@ -466,6 +494,9 @@ impl Desktop {
                     Ok(files) => self.files = Some(files),
                     Err(error) => self.review_error = Some(error),
                 }
+            }
+            Reply::EditorOpened => {
+                result?;
             }
             _ => {}
         }
@@ -491,6 +522,10 @@ impl eframe::App for Desktop {
         if now >= self.next_poll
             && let Some(id) = self.session.clone()
             && !self.fetching.contains(&id)
+            && !self
+                .sessions
+                .iter()
+                .any(|session| session.id == id && session.archived)
         {
             let cursor = self.transcripts.get(&id).map_or(0, |item| item.cursor);
             let mut query = vec![("after", cursor.to_string())];
@@ -521,5 +556,7 @@ impl eframe::App for Desktop {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.draw(ui);
+        self.pairing.show(ui.ctx(), &self.worker);
+        self.worktree_window(ui.ctx());
     }
 }

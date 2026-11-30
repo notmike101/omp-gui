@@ -279,7 +279,10 @@ impl Desktop {
             })));
         }
         let Some(id) = self.terminals.selected.clone() else {
-            ui.label(RichText::new("Open a shell for this workspace root.").color(MUTED));
+            ui.label(
+                RichText::new("Open a shell for this workspace root.")
+                    .color(super::render::tint(ui, MUTED)),
+            );
             return;
         };
         let screen = self.terminals.screens.entry(id.clone()).or_default();
@@ -293,7 +296,7 @@ impl Desktop {
                 let status = screen
                     .exit
                     .map_or_else(|| "Closing…".into(), |code| format!("Exited ({code})"));
-                ui.label(RichText::new(status).color(MUTED));
+                ui.label(RichText::new(status).color(super::render::tint(ui, MUTED)));
                 close = ui
                     .add_enabled(
                         screen.exit.is_some() && !self.terminals.closing,
@@ -302,14 +305,18 @@ impl Desktop {
                     .clicked();
             } else {
                 interrupt = ui.small_button("Ctrl+C").clicked();
-                ui.label(RichText::new("Click screen to type").small().color(MUTED));
+                ui.label(
+                    RichText::new("Click screen to type")
+                        .small()
+                        .color(super::render::tint(ui, MUTED)),
+                );
             }
         });
         if screen.gap {
             ui.label(
                 RichText::new("Older terminal output expired.")
                     .small()
-                    .color(MUTED),
+                    .color(super::render::tint(ui, MUTED)),
             );
         }
         let (mut bytes, size) = draw_screen(ui, &id, screen);

@@ -29,3 +29,17 @@ Use `target.unc_path()?` as the selected root for the existing Windows file brow
 Run `rustc --edition 2024 --test src/wsl.rs -o <temporary-path>\wsl-tests.exe` from the repository and run the binary. To test WSL without using an existing distro, import a verified root filesystem under a unique disposable name with `wsl --import <name> <directory> <tar> --version 2`. Give the disposable distro a non-root default user to test both identities. Verify that a root command prints `0` with `id -u`, a default command reports the non-root user, a missing directory fails, and Linux OMP reports its version under both users. Translate a Windows overlay with spaces in its name and open it from Linux. Point the target at a symlink and verify that `real_directory` returns the directory the symlink resolves to. Clean up the disposable distro by its exact name with `wsl --unregister <name>`.
 
 [Microsoft WSL commands](https://learn.microsoft.com/en-us/windows/wsl/basic-commands) · [Microsoft WSL file permissions](https://learn.microsoft.com/en-us/windows/wsl/file-permissions)
+
+### Release host acceptance test, 2026-11-29
+
+Tested a copy of `target/release/omp-host.exe` with SHA-256 `BB548F0338447ECB742655510A5C56F05B7B0793FCD0BB974A406C6523C399B6`. The host used a fresh `OMP_GUI_DATA_DIR` and a temporary Windows profile. The selected distro was a disposable Alpine 3.23.8 WSL2 import with the verified x64 musl OMP 19.3.0 release, Git 2.52.1, and `libstdc++`. The only Git writes were to seed the disposable guest checkout.
+
+| Host operation | Verified result |
+| --- | --- |
+| `GET /v1/environments` and `POST /v1/workspaces` | Discovery returned the test distro. Posting a root with environment `wsl:<test-distro>` preserved the Linux directory `/opt/omp-host-e2e/work tree`. |
+| Root `/files?path=marker.txt` and `/review` | UNC preview returned the changed text. Linux Git reported branch `fixture`, an unstaged change to `marker.txt`, and a diff replacing `baseline fixture` with `changed fixture`. The staged diff was empty. |
+| `POST /v1/sessions`, session `/actions` and `/events` | A fresh session with model `fixture/fixture-model` returned a successful, correlated real OMP `get_state` response, followed by successful detach. The model was declared in the guest's `~/.omp/agent/models.yml` with a fixture API key and a loopback URL. This test sent no model prompt. |
+| `POST /v1/terminals`, terminal `/input`, poll and delete | A WSL terminal accepted input and printed the selected Linux working directory. The headless client answered ConPTY's `ESC [ 6 n` cursor query with `ESC [ 1 ; 1 R` before sending shell input. The shell returned exit code 0, output drained, and the terminal record was removed. |
+| `POST /v1/shutdown` | The isolated host exited with code 0 after a shutdown preview and confirmation. |
+
+The disposable distro was unregistered after the test. Both Rancher distributions stayed stopped.

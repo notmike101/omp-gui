@@ -18,7 +18,7 @@ impl Desktop {
         let navigator_visible = self.navigator_open && !(compact && self.side_open);
         Panel::top("app-bar")
             .exact_size(48.0)
-            .frame(render::frame(SIDEBAR, 10))
+            .frame(render::frame(ui, SIDEBAR, 10))
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
                     if ui.selectable_label(navigator_visible, "Projects").clicked() {
@@ -42,6 +42,13 @@ impl Desktop {
                                 ui.close();
                             }
                             if ui
+                                .add_enabled(self.hello.is_some(), Button::new("Pair a device"))
+                                .clicked()
+                            {
+                                self.pairing.open = true;
+                                ui.close();
+                            }
+                            if ui
                                 .add_enabled(
                                     self.hello.is_some() && !self.selected.root.is_empty(),
                                     Button::new("Providers"),
@@ -59,6 +66,16 @@ impl Desktop {
                                 ui.close();
                             }
                             if ui
+                                .add_enabled(
+                                    !self.selected.root.is_empty(),
+                                    Button::new("Worktrees"),
+                                )
+                                .clicked()
+                            {
+                                self.open_worktrees();
+                                ui.close();
+                            }
+                            if ui
                                 .add_enabled(self.hello.is_some(), Button::new("Shut down host…"))
                                 .clicked()
                             {
@@ -71,6 +88,18 @@ impl Desktop {
                                 ui.close();
                             }
                         });
+                        ui.menu_button("Theme", |ui| {
+                            for (label, theme) in [
+                                ("System", egui::ThemePreference::System),
+                                ("Light", egui::ThemePreference::Light),
+                                ("Dark", egui::ThemePreference::Dark),
+                            ] {
+                                if ui.button(label).clicked() {
+                                    ui.ctx().set_theme(theme);
+                                    ui.close();
+                                }
+                            }
+                        });
                         if let Some(hello) = &self.hello {
                             let healthy = hello.engine.error.is_none();
                             let caption = if healthy {
@@ -78,11 +107,11 @@ impl Desktop {
                             } else {
                                 "OMP unavailable"
                             };
-                            ui.label(RichText::new(caption).small().color(if healthy {
-                                GREEN
-                            } else {
-                                RED
-                            }))
+                            ui.label(
+                                RichText::new(caption)
+                                    .small()
+                                    .color(render::tint(ui, if healthy { GREEN } else { RED })),
+                            )
                             .on_hover_text(
                                 format!(
                                     "{}\n{}\n{}",
@@ -100,7 +129,7 @@ impl Desktop {
                                     "Disconnected"
                                 })
                                 .small()
-                                .color(MUTED),
+                                .color(super::render::tint(ui, MUTED)),
                             );
                         }
                     });
@@ -109,11 +138,11 @@ impl Desktop {
         if let Some(error) = &self.error {
             let mut dismiss = false;
             Panel::top("host-error")
-                .frame(render::frame(CARD, 8))
+                .frame(render::frame(ui, CARD, 8))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         dismiss = ui.small_button("Dismiss").clicked();
-                        ui.label(RichText::new(error).color(RED));
+                        ui.label(RichText::new(error).color(super::render::tint(ui, RED)));
                     });
                 });
             if dismiss {
@@ -127,7 +156,7 @@ impl Desktop {
                 .default_size(230.0)
                 .size_range(175.0..=295.0)
                 .resizable(true)
-                .frame(render::frame(SIDEBAR, 12))
+                .frame(render::frame(ui, SIDEBAR, 12))
                 .show(ui, |ui| self.navigator(ui));
         }
         if self.side_open && !terminal_expanded {
@@ -135,14 +164,14 @@ impl Desktop {
                 .default_size(370.0)
                 .size_range(260.0..=(ui.available_width() - 400.0).clamp(260.0, 510.0))
                 .resizable(true)
-                .frame(render::frame(SIDEBAR, 12))
+                .frame(render::frame(ui, SIDEBAR, 12))
                 .show(ui, |ui| self.side(ui));
         }
         egui::CentralPanel::default()
-            .frame(render::frame(BASE, 0))
+            .frame(render::frame(ui, BASE, 0))
             .show(ui, |ui| {
                 if terminal_expanded {
-                    render::frame(SIDEBAR, 12).show(ui, |ui| self.terminal_ui(ui));
+                    render::frame(ui, SIDEBAR, 12).show(ui, |ui| self.terminal_ui(ui));
                 } else {
                     self.conversation(ui);
                 }
@@ -173,7 +202,7 @@ impl Desktop {
         if ui
             .add_enabled(
                 self.hello.is_some() && !self.selected.root.is_empty(),
-                Button::new(RichText::new("+ New session").color(ACCENT))
+                Button::new(RichText::new("+ New session").color(super::render::tint(ui, ACCENT)))
                     .min_size(egui::vec2(ui.available_width(), 32.0)),
             )
             .clicked()
@@ -188,9 +217,13 @@ impl Desktop {
         ui.add_space(5.0);
         let mut root_selection = None;
         let mut session_selection = None;
+        let mut edit_workspace = None;
         ScrollArea::vertical().show(ui, |ui| {
             if self.workspaces.is_empty() {
-                ui.label(RichText::new("Add a workspace to get started.").color(MUTED));
+                ui.label(
+                    RichText::new("Add a workspace to get started.")
+                        .color(super::render::tint(ui, MUTED)),
+                );
             }
             for workspace in &self.workspaces {
                 ui.push_id(&workspace.id, |ui| {
@@ -198,7 +231,14 @@ impl Desktop {
                         .default_open(true)
                         .show(ui, |ui| {
                             if workspace.project != workspace.name {
-                                ui.label(RichText::new(&workspace.project).small().color(MUTED));
+                                ui.label(
+                                    RichText::new(&workspace.project)
+                                        .small()
+                                        .color(super::render::tint(ui, MUTED)),
+                                );
+                            }
+                            if ui.small_button("Edit workspace").clicked() {
+                                edit_workspace = Some(workspace.clone());
                             }
                             for root in &workspace.roots {
                                 ui.push_id(&root.id, |ui| {
@@ -228,9 +268,16 @@ impl Desktop {
                                             let selected = self.session.as_deref()
                                                 == Some(session.id.as_str());
                                             let label = format!(
-                                                "{}  {}",
-                                                if busy(&session.status) { "●" } else { "·" },
-                                                session.name
+                                                "{}  {}{}",
+                                                if session.pinned {
+                                                    "★"
+                                                } else if busy(&session.status) {
+                                                    "●"
+                                                } else {
+                                                    "·"
+                                                },
+                                                session.name,
+                                                if session.archived { " (archived)" } else { "" }
                                             );
                                             if row(ui, selected, &label)
                                                 .on_hover_text(&session.cwd)
@@ -255,6 +302,9 @@ impl Desktop {
         if let Some(session) = session_selection {
             self.choose_session(&session);
         }
+        if let Some(workspace) = edit_workspace {
+            self.form = Some(Form::EditWorkspace(workspace));
+        }
     }
 
     fn conversation(&mut self, ui: &mut Ui) {
@@ -274,7 +324,7 @@ impl Desktop {
                         "Choose a session or start a new one"
                     })
                     .size(19.0)
-                    .color(MUTED),
+                    .color(super::render::tint(ui, MUTED)),
                 );
             });
             return;
@@ -283,9 +333,10 @@ impl Desktop {
             .transcripts
             .get(&session.id)
             .is_some_and(|item| item.attached);
+        let session_route = format!("/v1/sessions/{}", api::segment(&session.id));
         Panel::top("session-header")
             .exact_size(70.0)
-            .frame(render::frame(BASE, 14))
+            .frame(render::frame(ui, BASE, 14))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let available = ui.available_width();
@@ -298,8 +349,12 @@ impl Desktop {
                                     .truncate(),
                             );
                             ui.add(
-                                Label::new(RichText::new(&session.cwd).small().color(MUTED))
-                                    .truncate(),
+                                Label::new(
+                                    RichText::new(&session.cwd)
+                                        .small()
+                                        .color(super::render::tint(ui, MUTED)),
+                                )
+                                .truncate(),
                             );
                         },
                     );
@@ -310,6 +365,41 @@ impl Desktop {
                                     session: session.id.clone(),
                                     name: session.name.clone(),
                                 });
+                                ui.close();
+                            }
+                            if ui
+                                .button(if session.pinned {
+                                    "Unpin session"
+                                } else {
+                                    "Pin session"
+                                })
+                                .clicked()
+                            {
+                                self.http(
+                                    Reply::SessionRenamed,
+                                    &session_route,
+                                    None,
+                                    Some(json!({"pinned":!session.pinned})),
+                                );
+                                ui.close();
+                            }
+                            if ui
+                                .add_enabled(
+                                    !attached,
+                                    Button::new(if session.archived {
+                                        "Restore session"
+                                    } else {
+                                        "Archive session"
+                                    }),
+                                )
+                                .clicked()
+                            {
+                                self.http(
+                                    Reply::SessionRenamed,
+                                    &session_route,
+                                    None,
+                                    Some(json!({"archived":!session.archived})),
+                                );
                                 ui.close();
                             }
                             if ui.button("Refresh transcript").clicked() {
@@ -342,8 +432,14 @@ impl Desktop {
                     });
                 });
             });
+        if session.archived {
+            render::frame(ui, BASE, 18).show(ui, |ui| {
+                ui.label("This session is archived. Restore it from the Session menu to continue.");
+            });
+            return;
+        }
         Panel::bottom("composer")
-            .frame(render::frame(BASE, 14))
+            .frame(render::frame(ui, BASE, 14))
             .show(ui, |ui| {
                 self.composer(
                     ui,
@@ -353,7 +449,7 @@ impl Desktop {
                     attached,
                 );
             });
-        render::frame(BASE, 18).show(ui, |ui| {
+        render::frame(ui, BASE, 18).show(ui, |ui| {
             let Some(transcript) = self.transcripts.get(&session.id) else {
                 return;
             };
@@ -361,11 +457,11 @@ impl Desktop {
                 ui.label(
                     RichText::new("Some events expired. Recovering history from OMP.")
                         .small()
-                        .color(MUTED),
+                        .color(super::render::tint(ui, MUTED)),
                 );
             }
             if let Some(notice) = &transcript.notice {
-                ui.label(RichText::new(notice).color(ACCENT));
+                ui.label(RichText::new(notice).color(super::render::tint(ui, ACCENT)));
             }
             ScrollArea::vertical()
                 .id_salt((&session.id, self.event_log))
@@ -388,7 +484,10 @@ impl Desktop {
                         }
                     } else {
                         if transcript.messages.is_empty() {
-                            ui.label(RichText::new("Send a prompt to begin.").color(MUTED));
+                            ui.label(
+                                RichText::new("Send a prompt to begin.")
+                                    .color(super::render::tint(ui, MUTED)),
+                            );
                         }
                         for (index, message) in transcript.messages.iter().enumerate() {
                             if message.text.is_empty() && message.details.is_empty() {
@@ -402,9 +501,14 @@ impl Desktop {
                                     "" => ("Message", MUTED),
                                     other => (other, MUTED),
                                 };
-                                ui.label(RichText::new(role).small().strong().color(color));
+                                ui.label(
+                                    RichText::new(role)
+                                        .small()
+                                        .strong()
+                                        .color(render::tint(ui, color)),
+                                );
                                 if message.role == "user" {
-                                    render::card(CARD, 12).show(ui, |ui| {
+                                    render::card(ui, CARD, 12).show(ui, |ui| {
                                         ui.set_min_width(ui.available_width());
                                         render::text(ui, &message.text);
                                     });
@@ -444,7 +548,7 @@ impl Desktop {
             .or(model)
             .map(model_name)
             .unwrap_or("Model");
-        render::card(CARD, 12).show(ui, |ui| {
+        render::card(ui, CARD, 12).show(ui, |ui| {
             let draft = self.drafts.entry(session.to_owned()).or_default();
             let response = ui.add(
                 TextEdit::multiline(draft)
@@ -538,9 +642,9 @@ impl Desktop {
                 let send = Button::new(
                     RichText::new(if pending { "Sending…" } else { "Send" })
                         .strong()
-                        .color(BASE),
+                        .color(super::render::tint(ui, BASE)),
                 )
-                .fill(ACCENT);
+                .fill(render::tint(ui, ACCENT));
                 submit = ui
                     .add_enabled(enabled, send)
                     .on_hover_text("Ctrl+Enter")
@@ -584,13 +688,20 @@ impl Desktop {
         }
         ui.separator();
         if let Some(error) = &self.review_error {
-            ui.label(RichText::new(error).color(RED));
+            ui.label(RichText::new(error).color(super::render::tint(ui, RED)));
         }
         if self.loading_side {
-            ui.label(RichText::new("Loading…").small().color(MUTED));
+            ui.label(
+                RichText::new("Loading…")
+                    .small()
+                    .color(super::render::tint(ui, MUTED)),
+            );
         }
         if self.selected.root.is_empty() {
-            ui.label(RichText::new("Select a root to inspect its files and changes.").color(MUTED));
+            ui.label(
+                RichText::new("Select a root to inspect its files and changes.")
+                    .color(super::render::tint(ui, MUTED)),
+            );
             return;
         }
         let mut index_change = None;
@@ -609,7 +720,7 @@ impl Desktop {
                         .size(16.0),
                     );
                     if !review.status.trim().is_empty() {
-                        render::card(CARD, 8).show(ui, |ui| {
+                        render::card(ui, CARD, 8).show(ui, |ui| {
                             ScrollArea::both()
                                 .id_salt("git-status")
                                 .max_height(95.0)
@@ -657,7 +768,10 @@ impl Desktop {
                         &review.diff
                     };
                     if diff.trim().is_empty() {
-                        ui.label(RichText::new("No changes in this view.").color(MUTED));
+                        ui.label(
+                            RichText::new("No changes in this view.")
+                                .color(super::render::tint(ui, MUTED)),
+                        );
                     } else {
                         ScrollArea::both()
                             .id_salt(("git-diff", self.staged))
@@ -687,6 +801,7 @@ impl Desktop {
 
     fn files(&mut self, ui: &mut Ui) {
         let mut next_path = None;
+        let mut editor_path = None;
         ui.horizontal(|ui| {
             if !self.file_path.is_empty() && ui.button("Up").clicked() {
                 next_path = Some(
@@ -705,7 +820,7 @@ impl Desktop {
                         &self.file_path
                     })
                     .small()
-                    .color(MUTED),
+                    .color(super::render::tint(ui, MUTED)),
                 )
                 .truncate(),
             );
@@ -737,6 +852,35 @@ impl Desktop {
                 if ui.small_button("Select for review").clicked() {
                     self.review_path = path.clone();
                 }
+                if let Some(root) = self
+                    .workspaces
+                    .iter()
+                    .find(|item| item.id == self.selected.workspace)
+                    .and_then(|item| item.roots.iter().find(|root| root.id == self.selected.root))
+                    && ui.small_button("Copy qualified path").clicked()
+                {
+                    let qualified = if root.environment == "windows" {
+                        Path::new(&root.path)
+                            .join(path)
+                            .to_string_lossy()
+                            .into_owned()
+                    } else {
+                        format!(
+                            "{}:{}/{}",
+                            root.environment,
+                            root.path.trim_end_matches('/'),
+                            path.replace('\\', "/")
+                        )
+                    };
+                    ui.ctx().copy_text(qualified);
+                }
+                ui.horizontal(|ui| {
+                    ui.label("Line");
+                    ui.add(egui::DragValue::new(&mut self.editor_line).range(1..=u32::MAX));
+                    if ui.small_button("Open in editor").clicked() {
+                        editor_path = Some(path.clone());
+                    }
+                });
                 if path.to_ascii_lowercase().ends_with(".md") {
                     ScrollArea::vertical()
                         .id_salt(path)
@@ -751,8 +895,21 @@ impl Desktop {
         }
         if let Some(path) = next_path {
             self.file_path = path;
+            self.editor_line = 1;
             self.files = None;
             self.refresh_side();
+        }
+        if let Some(path) = editor_path {
+            self.http(
+                Reply::EditorOpened,
+                format!(
+                    "/v1/workspaces/{}/roots/{}/editor",
+                    api::segment(&self.selected.workspace),
+                    api::segment(&self.selected.root)
+                ),
+                None,
+                Some(json!({"path":path,"line":self.editor_line})),
+            );
         }
     }
 
@@ -763,10 +920,12 @@ impl Desktop {
         let mut open = true;
         let mut submission = None;
         let mut rename = None;
+        let mut edit = None;
         let title = match form {
             Form::Workspace { .. } => "Add workspace",
             Form::Session { .. } => "New session",
             Form::Rename { .. } => "Rename session",
+            Form::EditWorkspace(_) => "Edit workspace",
         };
         egui::Window::new(title).open(&mut open).collapsible(false).resizable(false)
             .default_width(420.0).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
@@ -787,7 +946,7 @@ impl Desktop {
                                 }
                             });
                         if let Some(error) = self.environments.as_ref().and_then(|value| value["wsl_error"].as_str()) {
-                            ui.label(RichText::new(error).color(MUTED).small());
+                            ui.label(RichText::new(error).color(super::render::tint(ui, MUTED)).small());
                         }
                         let label = ui.label("Absolute root paths, one per line");
                         ui.add(TextEdit::multiline(paths).desired_rows(3).desired_width(380.0)).labelled_by(label.id);
@@ -830,11 +989,58 @@ impl Desktop {
                             rename = Some((session.clone(), name.trim().to_owned()));
                         }
                     }
+                    Form::EditWorkspace(workspace) => {
+                        input(ui, "Project name (renames the collection)", &mut workspace.project);
+                        input(ui, "Workspace name", &mut workspace.name);
+                        ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
+                            let mut shift = None;
+                            let count = workspace.roots.len();
+                            for (index, root) in workspace.roots.iter_mut().enumerate() {
+                                ui.push_id(index, |ui| {
+                                    input(ui, "Absolute root path", &mut root.path);
+                                    input(ui, "Environment (windows or wsl:Distro)", &mut root.environment);
+                                    ui.horizontal(|ui| {
+                                        if ui.add_enabled(index > 0, Button::new("Move up")).clicked() {
+                                            shift = Some((index, Some(index - 1)));
+                                        }
+                                        if ui.add_enabled(index + 1 < count, Button::new("Move down")).clicked() {
+                                            shift = Some((index, Some(index + 1)));
+                                        }
+                                        if ui.button("Remove reference").clicked() {
+                                            shift = Some((index, None));
+                                        }
+                                    });
+                                    ui.separator();
+                                });
+                            }
+                            if let Some((from, to)) = shift {
+                                if let Some(to) = to { workspace.roots.swap(from,to); }
+                                else { workspace.roots.remove(from); }
+                            }
+                        });
+                        if ui.add_enabled(workspace.roots.len() < 32, Button::new("Add root")).clicked() {
+                            workspace.roots.push(api::Root { id:String::new(), path:String::new(), environment:"windows".into() });
+                        }
+                        if ui.button("Save workspace").clicked() {
+                            edit = Some((workspace.id.clone(), json!({
+                                "expected":workspace.revision, "project":workspace.project,
+                                "name":workspace.name, "roots":workspace.roots
+                            })));
+                        }
+                    }
                 });
                 if self.form_pending { ui.label("Waiting for host…"); }
             });
         if let Some((reply, route, data)) = submission {
             self.form_pending = self.http(reply, route, None, Some(data));
+        }
+        if let Some((workspace, data)) = edit {
+            self.form_pending = self.http(
+                Reply::WorkspaceEdited,
+                format!("/v1/workspaces/{}", api::segment(&workspace)),
+                None,
+                Some(data),
+            );
         }
         if let Some((session, name)) = rename {
             self.form_pending = self.http(
@@ -860,6 +1066,10 @@ impl Desktop {
         };
         let id = field(&request, "id");
         let kind = field(&request, "method");
+        let structured = matches!(kind, "form" | "ask");
+        if structured {
+            self.dialog_form.prepare(&request);
+        }
         if self.dialog_value.0 != id {
             self.dialog_value = (id.to_owned(), field(&request, "prefill").to_owned());
         }
@@ -873,6 +1083,7 @@ impl Desktop {
             .show(ctx, |ui| {
                 render::text(ui, field(&request, "message"));
                 match kind {
+                    "form" | "ask" => response = self.dialog_form.render(ui),
                     "confirm" => {
                         ui.horizontal(|ui| {
                             if ui.button("Confirm").clicked() {
@@ -912,7 +1123,7 @@ impl Desktop {
                         ui.label("This extension request can be cancelled here.");
                     }
                 }
-                if ui.button("Cancel").clicked() {
+                if !structured && ui.button("Cancel").clicked() {
                     response = Some(json!({"cancelled": true}));
                 }
             });
@@ -941,7 +1152,9 @@ impl Desktop {
                     for terminal in &preview.terminals {
                         ui.label(format!("{} terminal · {}", terminal.shell, terminal.cwd));
                     }
-                    confirm = ui.button(RichText::new("Shut down").color(RED)).clicked();
+                    confirm = ui
+                        .button(RichText::new("Shut down").color(super::render::tint(ui, RED)))
+                        .clicked();
                 });
             if confirm {
                 let sessions: Vec<&str> = preview
@@ -981,7 +1194,11 @@ impl Desktop {
                     }
                     for (name, key) in [("Pinned", "pinned"), ("Previous", "previous")] {
                         if !data[key].is_null() {
-                            ui.label(RichText::new(name).small().color(MUTED));
+                            ui.label(
+                                RichText::new(name)
+                                    .small()
+                                    .color(super::render::tint(ui, MUTED)),
+                            );
                             render::text(ui, &data[key].to_string());
                         }
                     }

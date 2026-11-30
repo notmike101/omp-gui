@@ -1,6 +1,6 @@
 # Install OMP GUI on Windows
 
-OMP GUI requires Windows 10 or 11 x64 and an external copy of **Oh My Pi (OMP) 19.3.0**. Download `omp-windows-x64.exe` from the [Oh My Pi v19.3.0 release](https://github.com/can1357/oh-my-pi/releases/tag/v19.3.0), verify its SHA-256 against the release's `SHA256SUMS.txt`, and save it as `omp.exe` in a directory on your user `PATH`. Open a new terminal and run `omp --version` to verify that Windows finds version `19.3.0`. Reopen OMP GUI after changing `PATH`.
+OMP GUI targets Windows x64 and **Oh My Pi (OMP) 19.3.0**. The packages contain the GUI and host. On first run, choose **Host → Manage OMP** to install the app-managed runtime, set a trusted executable path, or review the detected installation. The managed installer downloads and checks the pinned native release. [Runtime updates and rollback](updates.md)
 
 ## Installer
 
@@ -12,7 +12,7 @@ Extract `omp-gui-0.1.0-windows-x64-portable.zip` into its own directory and run 
 
 ## Uninstall
 
-Wait for active sessions to finish, then close OMP GUI. If its background host is still running, use Task Manager's **Details** tab to end the `omp-host.exe` process or the `omp-gui.exe` process with `--host` in its command line. In **Settings → Apps → Installed apps**, select **OMP GUI → Uninstall**. For the portable distribution, delete the extracted application files after closing the desktop and its host.
+In OMP GUI, open **Host → Shut down host**, review affected engines and terminals, and confirm. Close the desktop window. In **Settings → Apps → Installed apps**, select **OMP GUI → Uninstall**. For the portable distribution, delete the extracted application files after closing the desktop and its host.
 
 The uninstaller removes its executables, install guide, Start Menu shortcut, and Installed Apps entry. It preserves app data under `%LOCALAPPDATA%\OMP GUI`, workspace files, OMP data, and the external OMP executable.
 

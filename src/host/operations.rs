@@ -51,6 +51,38 @@ fn resolve(app: &App, workspace_id: &str, root_id: &str) -> Result<Root> {
     Ok(store::root(&app.lock()?.db, workspace_id, root_id)?)
 }
 
+#[derive(Deserialize)]
+pub(super) struct EditorFile {
+    path: String,
+    line: u32,
+}
+
+pub(super) async fn open_editor(
+    State(app): State<App>,
+    Path((workspace_id, root_id)): Path<(String, String)>,
+    Json(input): Json<EditorFile>,
+) -> Result<Json<Value>> {
+    if input.line == 0 {
+        return Err(ApiError::bad("Line numbers start at 1"));
+    }
+    let root = resolve(&app, &workspace_id, &root_id)?;
+    tokio::task::spawn_blocking(move || {
+        let file = workspace::under_root(&root.visible_path()?, &input.path)?;
+        if !file.is_file() { return Err(ApiError::bad("Choose a file in the selected root")); }
+        let editor = env::var_os("OMP_GUI_EDITOR").map(PathBuf::from)
+            .or_else(|| env::var_os("LOCALAPPDATA").map(|path| PathBuf::from(path).join("Programs/Microsoft VS Code/Code.exe")))
+            .filter(|path| path.is_absolute() && path.is_file() && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe")))
+            .ok_or_else(|| ApiError::conflict("Set OMP_GUI_EDITOR to a trusted absolute VS Code-compatible .exe path and restart the host"))?;
+        let mut location = file.into_os_string();
+        location.push(format!(":{}",input.line));
+        let mut command = std::process::Command::new(editor);
+        let mut child = workspace::hidden(&mut command).arg("--goto").arg(location)
+            .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn()?;
+        std::thread::spawn(move || { let _ = child.wait(); });
+        Ok(Json(json!({"opened":true})))
+    }).await.map_err(|_| ApiError::internal("Editor worker stopped"))?
+}
+
 pub(super) async fn review(
     State(app): State<App>,
     Path((workspace_id, root_id)): Path<(String, String)>,

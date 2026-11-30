@@ -113,6 +113,7 @@ pub(super) fn ensure_live(app: &App, host: &mut Host, session: &store::Session) 
             }
         },
     )?;
+    engine.send(&json!({"type":"set_ask_dialog","id":"host:enable-ask","enabled":true}))?;
     engine.send(&json!({"type":"get_state","id":"host:initial-state"}))?;
     if resume.is_some() {
         engine.send(&json!({"type":"get_messages","id":"host:history"}))?;
@@ -339,7 +340,8 @@ fn rpc(action: &Action) -> Result<Value> {
         | "get_available_commands"
         | "get_available_models"
         | "get_session_stats"
-        | "get_thinking_levels" => &[],
+        | "get_thinking_levels"
+        | "get_available_thinking_levels" => &[],
         "set_model" => &["provider", "modelId"],
         "set_thinking_level" => &["level"],
         "compact" => &["customInstructions"],
@@ -355,10 +357,10 @@ fn rpc(action: &Action) -> Result<Value> {
         return Err(ApiError::bad("Unexpected fields for OMP action"));
     }
     let mut data = action.data.clone();
-    let wire = if action.action == "get_commands" {
-        "get_available_commands"
-    } else {
-        &action.action
+    let wire = match action.action.as_str() {
+        "get_commands" => "get_available_commands",
+        "get_thinking_levels" => "get_available_thinking_levels",
+        name => name,
     };
     data.insert("type".into(), json!(wire));
     if action.action == "extension_ui_response" {

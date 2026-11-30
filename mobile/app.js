@@ -6,6 +6,7 @@ const state = {
   device: null, workspaces: [], sessions: [], active: null,
   workspace: "", root: "", view: "session", fileStack: [],
   projectRead: 0, pairPoll: 0, capabilities: null, engineBusy: false, reviewToken: null, environments: [],
+  worktreeRequests: new Map(),
 };
 let terminalView;
 let invitation = new URLSearchParams(location.hash.slice(1)).get("pair");
@@ -90,15 +91,17 @@ function showPair(message = "") {
   state.workspace = state.root = "";
   state.fileStack = [];
   state.reviewToken = null;
+  state.worktreeRequests.clear();
   state.projectRead++;
   state.pairPoll++;
   terminalView?.reset();
   $("workbench").hidden = $("sign-out").hidden = true;
   for (const id of ["messages", "events", "extensions", "commands", "models", "sessions",
     "workspace", "root", "context-roots", "file-entries", "file-text", "file-path",
-    "branch", "git-status", "diff", "staged", "engine-details"]) $(id).replaceChildren();
+    "branch", "git-status", "diff", "staged", "engine-details", "worktree-list"]) $(id).replaceChildren();
   for (const id of ["session-form", "workspace-form", "composer", "rename-form", "model-form",
-    "thinking-form", "review-form"]) $(id).reset();
+    "thinking-form", "review-form", "metadata-form"]) $(id).reset();
+  $("session-metadata").open = false;
   $("connection").textContent = "Unpaired";
   $("pair").hidden = $("pair-form").hidden = false;
   $("challenge").hidden = true;
@@ -188,8 +191,14 @@ async function refresh() {
   if (state.device !== device) return;
   state.workspaces = workspaces;
   state.sessions = sessions;
+  if (state.root && !root()) {
+    const next = workspace() || workspaces[0];
+    return selectRoot(next?.id || "", next?.roots[0]?.id || "");
+  }
   if (!workspace()) state.workspace = workspaces[0]?.id || "";
   if (!root()) state.root = workspace()?.roots[0]?.id || "";
+  const current = sessions.find(({id}) => id === state.active?.id);
+  if (current) applyMetadata(current);
   renderNavigation();
   if (state.view !== "session") await loadProject(state.view, state.fileStack);
 }
@@ -204,6 +213,9 @@ function renderNavigation() {
     .map((row) => [row.id, row.path]), "", "");
   $("new-workspace").hidden = !(has("create_workspaces") && supports("workspaces"));
   $("new-session").hidden = !(root() && has("create_sessions") && supports("sessions"));
+  const source = root();
+  $("create-worktree").hidden = !(has("review_write") && source &&
+    (!source.environment || source.environment === "windows"));
   $("refresh").hidden = !has("view");
   renderSessionList();
   renderView();
@@ -224,7 +236,8 @@ function renderSessionList() {
   $("sessions").replaceChildren(...available.map((session) => {
     const entry = button(session.name, () => selectSession(session));
     entry.setAttribute("aria-pressed", String(state.active?.id === session.id));
-    entry.append(elem("span", ` · ${session.status}`));
+    const status = [session.pinned && "Pinned", session.archived ? "Archived" : session.status];
+    entry.append(elem("span", ` · ${status.filter(Boolean).join(" · ")}`));
     entry.lastChild.className = "muted";
     return entry;
   }));
@@ -235,6 +248,7 @@ function renderView() {
   const available = {
     session: true,
     review: Boolean(root() && has("review") && supports("review")),
+    worktrees: Boolean(workspace() && has("review")),
     files: Boolean(root() && has("files") && supports("files")),
     engine: has("admin"),
     terminal: has("terminal"),
@@ -249,6 +263,7 @@ function renderView() {
 }
 
 function selectRoot(workspaceId, rootId) {
+  if (workspaceId !== state.workspace) $("worktree-list").replaceChildren();
   state.workspace = workspaceId;
   state.root = rootId;
   state.fileStack = [];
@@ -259,7 +274,7 @@ function selectRoot(workspaceId, rootId) {
   state.active = null;
   renderNavigation();
   renderSession();
-  if (state.view === "review" || state.view === "files") return loadProject(state.view);
+  if (["review", "files", "worktrees"].includes(state.view)) return loadProject(state.view);
 }
 
 function selectSession(session) {
@@ -274,6 +289,8 @@ function selectSession(session) {
   state.active = active;
   $("composer").reset();
   $("rename").value = session.name;
+  $("metadata-name").value = session.name;
+  $("session-metadata").open = false;
   $("commands").replaceChildren();
   $("model-form").hidden = true;
   $("messages").replaceChildren();
@@ -322,11 +339,11 @@ async function poll(active) {
       for (const item of page.pending) noteDialog(active, item);
     }
     renderSession(changed);
-    if (has("session_actions") && active.initialState) {
+    if (!active.archived && !active.metadataBusy && has("session_actions") && active.initialState) {
       active.initialState = false;
       await sendAction("get_state", {}, active);
     }
-    if (has("session_actions") && page.gap && !active.recovering) {
+    if (!active.archived && !active.metadataBusy && has("session_actions") && page.gap && !active.recovering) {
       active.recovering = true;
       await sendAction("get_messages", {}, active).catch((error) => {
         active.recovering = false;
@@ -452,6 +469,7 @@ function handleResponse(active, event) {
   } else if (event.command === "set_thinking_level") {
     if (request) setThinking(request.data.level);
   } else if (event.command === "set_session_name" && request) {
+    if ($("metadata-name").value === active.name) $("metadata-name").value = request.data.name;
     active.name = request.data.name;
     const row = state.sessions.find(({id}) => id === active.id);
     if (row) row.name = active.name;
@@ -471,10 +489,18 @@ const blockText = (row) => [...row.blocks].sort(([a], [b]) => a - b).map(([, val
 function renderSession(changed = true) {
   const active = state.active;
   $("session-title").textContent = active?.name || "Choose a session";
-  $("session-status").textContent = active?.status || "";
+  $("session-status").textContent = active?.archived ? "Archived" : active?.status || "";
   const model = active?.model?.name || active?.model?.id || (typeof active?.model === "string" ? active.model : "");
   $("session-meta").textContent = [model, active?.cwd].filter(Boolean).join(" · ");
-  $("session-controls").hidden = !(active && has("session_actions"));
+  const writable = Boolean(active && has("session_actions"));
+  $("session-controls").hidden = !writable || active.archived;
+  $("session-metadata").hidden = !writable;
+  $("pin-session").textContent = active?.pinned ? "Unpin" : "Pin";
+  $("archive-session").textContent = active?.archived ? "Restore" : "Archive";
+  $("archive-session").hidden = !active?.archived && !supports("detach");
+  for (const id of ["save-session-name", "pin-session", "archive-session"]) {
+    $(id).disabled = Boolean(active?.metadataBusy);
+  }
   $("event-gap").hidden = !active?.gap;
   $("event-details").hidden = !active;
   $("abort").disabled = active?.attached === false;
@@ -621,7 +647,7 @@ function makeDialog(active, dialog) {
 }
 
 async function sendAction(action, data = {}, active = state.active) {
-  if (!active || state.active !== active) return;
+  if (!active || active.archived || state.active !== active) return;
   const id = crypto.randomUUID();
   active.pendingActions.set(id, {action, data});
   if (active.pendingActions.size > 120) active.pendingActions.delete(active.pendingActions.keys().next().value);
@@ -638,7 +664,108 @@ async function sendAction(action, data = {}, active = state.active) {
   }
 }
 
+function applyMetadata(row) {
+  const active = state.active;
+  if (active?.id !== row.id) return;
+  if ($("metadata-name").value === active.name) $("metadata-name").value = row.name;
+  if ($("rename").value === active.name) $("rename").value = row.name;
+  if (row.archived) {
+    active.attached = false;
+    active.initialState = true;
+  }
+  Object.assign(active, {name: row.name, pinned: row.pinned, archived: row.archived});
+  renderSession(false);
+}
+
+async function updateMetadata(patch) {
+  const active = state.active;
+  if (!active || active.metadataBusy || !has("session_actions")) return;
+  const device = state.device;
+  active.metadataBusy = true;
+  renderSession(false);
+  try {
+    if (patch.archived) await detachSession(active);
+    const row = await api(sessionPath(active.id), "PATCH", patch);
+    if (state.device !== device) return;
+    state.sessions = state.sessions.map((session) => session.id === row.id ? row : session);
+    state.sessions.sort((a, b) => Number(Boolean(a.archived)) - Number(Boolean(b.archived)) ||
+      Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || (b.updated || "").localeCompare(a.updated || ""));
+    if (state.active === active) {
+      active.status = row.status;
+      if (patch.name === $("metadata-name").value.trim()) $("metadata-name").value = row.name;
+    }
+    applyMetadata(row);
+    renderSessionList();
+  } finally {
+    active.metadataBusy = false;
+    if (state.active === active) renderSession(false);
+  }
+}
+
+async function detachSession(active) {
+  await api(`${sessionPath(active.id)}/detach`, "POST", {});
+  active.attached = false;
+  if (state.active === active) renderSession(false);
+}
+
+async function createWorktree() {
+  const source = root();
+  if (!source || (source.environment && source.environment !== "windows") || !has("review_write")) return;
+  const device = state.device;
+  const path = `${rootPath()}/worktrees`;
+  const id = state.worktreeRequests.get(path) || crypto.randomUUID();
+  state.worktreeRequests.set(path, id);
+  let row;
+  try {
+    row = await api(path, "POST", {id});
+  } catch (error) {
+    if (state.device === device && error.status >= 400 && error.status < 500) {
+      state.worktreeRequests.delete(path);
+    }
+    throw error;
+  }
+  if (state.device !== device) return;
+  state.worktreeRequests.delete(path);
+  await refresh();
+  if (state.device === device && state.view === "worktrees" &&
+      state.workspace === row.workspace_id && state.root === source.id) {
+    await selectRoot(row.workspace_id, row.root_id);
+  }
+}
+
+async function removeWorktree(row) {
+  if (!has("review_write")) return;
+  const device = state.device;
+  const path = `/v1/worktrees/${encode(row.id)}/cleanup`;
+  const preview = await api(path, "POST", {});
+  if (state.device !== device) return;
+  if (preview.removed !== false || !preview.confirmation || preview.worktree?.id !== row.id) {
+    throw new Error("The host did not return a cleanup preview for this worktree.");
+  }
+  const {path: location, branch, merge_ref: mergeRef} = preview.worktree;
+  if (!window.confirm(`Remove this worktree?\n${location}\n${branch} · ${mergeRef}`)) return;
+  const result = await api(path, "POST", {confirmation: preview.confirmation});
+  if (result.removed !== true) throw new Error("The host did not confirm removal.");
+  if (state.device === device) await refresh();
+}
+
 async function loadProject(view, stack = state.fileStack) {
+  if (view === "worktrees") {
+    const request = ++state.projectRead;
+    const rows = await api("/v1/worktrees");
+    if (request !== state.projectRead) return;
+    const entries = rows.filter((row) => row.workspace_id === state.workspace).map((row) => {
+      const item = elem("li");
+      item.append(button(row.path, () => selectRoot(row.workspace_id, row.root_id)));
+      const details = elem("p", `${row.branch} · ${row.merge_ref}`);
+      details.className = "muted";
+      item.append(details);
+      if (has("review_write")) item.append(button("Remove worktree", () => removeWorktree(row)));
+      return item;
+    });
+    $("worktree-list").replaceChildren(...(entries.length ? entries : [elem("li", "No worktrees in this workspace.")]));
+    return;
+  }
   if (!root()) return;
   const request = ++state.projectRead;
   if (view === "review") {
@@ -760,14 +887,7 @@ onForm("composer", async () => {
   if (state.active === active && field.value === text) field.value = "";
 });
 $("abort").addEventListener("click", () => run(() => sendAction("abort"), $("abort")));
-$("detach").addEventListener("click", () => run(async () => {
-  const active = state.active;
-  await api(`${sessionPath(active.id)}/detach`, "POST", {});
-  if (state.active === active) {
-    active.attached = false;
-    renderSession(false);
-  }
-}, $("detach")));
+$("detach").addEventListener("click", () => run(() => detachSession(state.active), $("detach")));
 for (const control of document.querySelectorAll("[data-action]")) {
   control.addEventListener("click", () => run(() => sendAction(control.dataset.action), control));
 }
@@ -777,6 +897,15 @@ onForm("model-form", () => {
 });
 onForm("thinking-form", () => sendAction("set_thinking_level", {level: $("thinking-level").value}));
 onForm("rename-form", () => sendAction("set_session_name", {name: $("rename").value.trim()}));
+onForm("metadata-form", () => {
+  const name = $("metadata-name").value.trim();
+  if (!name) throw new Error("Enter a session name.");
+  return updateMetadata({name});
+});
+$("pin-session").addEventListener("click", () => run(() => updateMetadata({pinned: !state.active?.pinned})));
+$("archive-session").addEventListener("click", () => run(() => updateMetadata({archived: !state.active?.archived})));
+$("create-worktree").addEventListener("click", () => run(createWorktree, $("create-worktree")));
+$("refresh-worktrees").addEventListener("click", () => run(() => loadProject("worktrees"), $("refresh-worktrees")));
 $("event-details").addEventListener("toggle", renderEventLog);
 $("refresh-review").addEventListener("click", () => run(() => loadProject("review"), $("refresh-review")));
 $("review-form").addEventListener("submit", (event) => {

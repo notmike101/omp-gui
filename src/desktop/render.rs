@@ -11,14 +11,39 @@ pub const ACCENT: Color32 = Color32::from_rgb(185, 175, 255);
 pub const GREEN: Color32 = Color32::from_rgb(149, 219, 178);
 pub const RED: Color32 = Color32::from_rgb(255, 155, 163);
 
-pub(super) fn frame(color: Color32, margin: i8) -> egui::Frame {
-    egui::Frame::new().fill(color).inner_margin(margin)
+fn light(color: Color32) -> Color32 {
+    match color {
+        BASE => Color32::from_rgb(250, 249, 252),
+        SIDEBAR => Color32::from_rgb(242, 241, 247),
+        CARD => Color32::from_rgb(235, 233, 244),
+        LINE => Color32::from_rgb(210, 207, 222),
+        TEXT => Color32::from_rgb(29, 28, 38),
+        MUTED => Color32::from_rgb(88, 83, 108),
+        ACCENT => Color32::from_rgb(83, 58, 155),
+        GREEN => Color32::from_rgb(20, 104, 66),
+        RED => Color32::from_rgb(151, 34, 55),
+        _ => color,
+    }
 }
 
-pub(super) fn card(color: Color32, margin: i8) -> egui::Frame {
-    frame(color, margin)
+pub(super) fn tint(ui: &Ui, color: Color32) -> Color32 {
+    if ui.visuals().dark_mode {
+        color
+    } else {
+        light(color)
+    }
+}
+
+pub(super) fn frame(ui: &Ui, color: Color32, margin: i8) -> egui::Frame {
+    egui::Frame::new()
+        .fill(tint(ui, color))
+        .inner_margin(margin)
+}
+
+pub(super) fn card(ui: &Ui, color: Color32, margin: i8) -> egui::Frame {
+    frame(ui, color, margin)
         .corner_radius(8)
-        .stroke(egui::Stroke::new(1.0, LINE))
+        .stroke(egui::Stroke::new(1.0, tint(ui, LINE)))
 }
 
 pub(super) fn install(ctx: &egui::Context) {
@@ -46,8 +71,20 @@ pub(super) fn install(ctx: &egui::Context) {
     v.widgets.open.bg_fill = CARD;
     v.widgets.open.weak_bg_fill = CARD;
     styling.visuals = v;
-    ctx.set_theme(egui::Theme::Dark);
+    let mut light_style = styling.clone();
+    let mut light_visuals = egui::Visuals::light();
+    light_visuals.override_text_color = Some(light(TEXT));
+    light_visuals.panel_fill = light(BASE);
+    light_visuals.window_fill = light(SIDEBAR);
+    light_visuals.extreme_bg_color = light(BASE);
+    light_visuals.faint_bg_color = light(CARD);
+    light_visuals.hyperlink_color = light(ACCENT);
+    light_visuals.selection.bg_fill = Color32::from_rgb(220, 208, 251);
+    light_visuals.widgets.noninteractive.bg_stroke.color = light(LINE);
+    light_style.visuals = light_visuals;
     ctx.set_style_of(egui::Theme::Dark, styling);
+    ctx.set_style_of(egui::Theme::Light, light_style);
+    ctx.set_theme(egui::ThemePreference::System);
 
     if let Some(windows) = std::env::var_os("WINDIR") {
         let path = std::path::PathBuf::from(windows).join("Fonts");
@@ -78,12 +115,25 @@ pub(super) fn text(ui: &mut Ui, body: &str) {
 pub(super) fn code(ui: &mut Ui, body: &str, diff: bool) {
     let mut job = LayoutJob::default();
     for line in body.split_inclusive('\n') {
+        let dark = ui.visuals().dark_mode;
         let (color, background) = match line.as_bytes().first() {
-            Some(b'+') if diff && !line.starts_with("+++") => {
-                (GREEN, Color32::from_rgb(35, 55, 47))
-            }
-            Some(b'-') if diff && !line.starts_with("---") => (RED, Color32::from_rgb(60, 39, 48)),
-            Some(b'@') if diff => (ACCENT, CARD),
+            Some(b'+') if diff && !line.starts_with("+++") => (
+                GREEN,
+                if dark {
+                    Color32::from_rgb(35, 55, 47)
+                } else {
+                    Color32::from_rgb(222, 244, 232)
+                },
+            ),
+            Some(b'-') if diff && !line.starts_with("---") => (
+                RED,
+                if dark {
+                    Color32::from_rgb(60, 39, 48)
+                } else {
+                    Color32::from_rgb(253, 225, 230)
+                },
+            ),
+            Some(b'@') if diff => (ACCENT, tint(ui, CARD)),
             _ => (TEXT, Color32::TRANSPARENT),
         };
         job.append(
@@ -91,7 +141,7 @@ pub(super) fn code(ui: &mut Ui, body: &str, diff: bool) {
             0.0,
             TextFormat {
                 font_id: FontId::monospace(13.0),
-                color,
+                color: tint(ui, color),
                 background,
                 line_height: Some(18.0),
                 ..Default::default()
@@ -133,9 +183,9 @@ pub(super) fn markdown(ui: &mut Ui, body: &str) {
             }
             Event::End(TagEnd::CodeBlock) => {
                 if let Some((language, content)) = code_block.take() {
-                    card(SIDEBAR, 10).show(ui, |ui| {
+                    card(ui, SIDEBAR, 10).show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(language).small().color(MUTED));
+                            ui.label(RichText::new(language).small().color(tint(ui, MUTED)));
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
@@ -181,7 +231,7 @@ pub(super) fn markdown(ui: &mut Ui, body: &str) {
                 job.append(
                     &format!("{}{marker}", "  ".repeat(lists.len().saturating_sub(1))),
                     0.0,
-                    format_text(14.0, MUTED),
+                    format_text(14.0, tint(ui, MUTED)),
                 );
             }
             Event::End(TagEnd::Paragraph | TagEnd::Item) => {
@@ -203,7 +253,7 @@ pub(super) fn markdown(ui: &mut Ui, body: &str) {
                     0.0,
                     TextFormat {
                         italics: emphasis > 0,
-                        ..format_text(if heading { 19.0 } else { 14.0 }, color)
+                        ..format_text(if heading { 19.0 } else { 14.0 }, tint(ui, color))
                     },
                 );
             }
@@ -212,12 +262,12 @@ pub(super) fn markdown(ui: &mut Ui, body: &str) {
                 0.0,
                 TextFormat {
                     font_id: FontId::monospace(13.0),
-                    background: CARD,
-                    ..format_text(14.0, ACCENT)
+                    background: tint(ui, CARD),
+                    ..format_text(14.0, tint(ui, ACCENT))
                 },
             ),
-            Event::SoftBreak => job.append(" ", 0.0, format_text(14.0, TEXT)),
-            Event::HardBreak => job.append("\n", 0.0, format_text(14.0, TEXT)),
+            Event::SoftBreak => job.append(" ", 0.0, format_text(14.0, tint(ui, TEXT))),
+            Event::HardBreak => job.append("\n", 0.0, format_text(14.0, tint(ui, TEXT))),
             Event::Rule => {
                 flush(ui, &mut job);
                 ui.separator();
@@ -226,7 +276,7 @@ pub(super) fn markdown(ui: &mut Ui, body: &str) {
                 job.append(
                     if checked { "☑ " } else { "☐ " },
                     0.0,
-                    format_text(14.0, ACCENT),
+                    format_text(14.0, tint(ui, ACCENT)),
                 );
             }
             _ => {}

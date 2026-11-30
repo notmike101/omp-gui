@@ -301,6 +301,10 @@ pub async fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let remote = crate::remote::Remote::from_env().map_err(io::Error::other)?;
     let mut routes = api()
         .route("/v1/shutdown", post(shutdown_host))
+        .route(
+            "/v1/workspaces/{workspace}/roots/{root}/editor",
+            post(operations::open_editor),
+        )
         .route("/v1/engine/path", post(engines::choose_path))
         .with_state(app.clone());
     let mut remote_task = None;
@@ -344,7 +348,8 @@ async fn hello(State(app): State<App>) -> Result<Json<Value>> {
     let host = app.lock()?;
     Ok(Json(json!({
         "version": 1, "epoch":app.epoch, "engine": host.engine,
-        "capabilities":["workspaces","sessions","rpc-ui","files","review","detach"]
+        "capabilities":["workspaces","sessions","rpc-ui","files","review","worktrees",
+            "terminals","providers","manage-engine","environments","detach"]
     })))
 }
 

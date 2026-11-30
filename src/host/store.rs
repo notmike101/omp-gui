@@ -39,6 +39,12 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
         )?;
     }
     if version < 2 {
+        if version > 0 {
+            let backup = path.with_extension("pre-v2.db");
+            if !backup.is_file() {
+                conn.backup(rusqlite::MAIN_DB, backup, None)?;
+            }
+        }
         conn.execute_batch(
             "BEGIN IMMEDIATE;
              ALTER TABLE root ADD COLUMN removed INTEGER NOT NULL DEFAULT 0;
