@@ -1,0 +1,107 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs/promises");
+const http = require("node:http");
+const path = require("node:path");
+const {chromium} = require("playwright");
+
+const files = new Map([
+  ["/", ["index.html", "text/html"]], ["/app.js", ["app.js", "text/javascript"]],
+  ["/app.css", ["app.css", "text/css"]], ["/terminal.js", ["terminal.js", "text/javascript"]],
+]);
+const root = {id: "r", path: "D:/synthetic", environment: "windows"};
+const session = {id: "s", workspace_id: "w", root_id: "r", name: "Synthetic transcript",
+  cwd: root.path, environment: root.environment, status: "idle"};
+const events = [];
+let revoked = false;
+
+function emit(event) {
+  events.push({seq: events.length + 1, event});
+}
+
+const server = http.createServer(async (request, response) => {
+  const url = new URL(request.url, "http://localhost");
+  const route = url.pathname;
+  const reply = (body, status = 200) => {
+    response.writeHead(status, {"Content-Type": "application/json"});
+    response.end(JSON.stringify(body));
+  };
+  if (files.has(route)) {
+    const [name, mime] = files.get(route);
+    const content = await fs.readFile(path.join(__dirname, "..", "mobile", name));
+    response.writeHead(200, {"Content-Type": mime});
+    return response.end(content);
+  }
+  if (route === "/v1/remote/me") return reply({name: "Fixture", scopes: ["view", "session_actions"]});
+  if (route === "/v1/hello") return reply({version: 1, capabilities: ["workspaces", "sessions"]});
+  if (route === "/v1/workspaces") return reply([{id: "w", project: "Synthetic", name: "Root", roots: [root]}]);
+  if (route === "/v1/sessions") return reply([session]);
+  if (route === "/v1/sessions/s/draft") return reply({revision: 0, text: ""});
+  if (route === "/v1/sessions/s/actions") return reply({accepted: true});
+  if (route === "/v1/sessions/s/events") {
+    if (revoked) return reply({error: "Device revoked"}, 401);
+    return reply({epoch: "fixture", cursor: events.length, status: "idle", attached: true,
+      events: events.slice(Number(url.searchParams.get("after") || 0)), pending: []});
+  }
+  return reply({error: "Missing fixture route"}, 404);
+});
+
+async function main() {
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const browser = await chromium.launch({channel: "chrome"});
+  try {
+    const page = await browser.newPage({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true});
+    page.setDefaultTimeout(8000);
+    const errors = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await page.goto(`http://127.0.0.1:${server.address().port}`);
+    await page.getByRole("button", {name: /Synthetic transcript/}).tap();
+    const messages = Array.from({length: 3000}, (_, index) => ({
+      role: index % 2 === 0 ? "user" : "assistant",
+      content: `Synthetic row #${index} with selectable output`,
+    }));
+    const transcript = page.locator("#messages");
+    const firstStart = performance.now();
+    emit({type: "response", command: "get_messages", success: true, data: {messages}});
+    await transcript.getByText(/Synthetic row #2999/).waitFor();
+    const firstMs = performance.now() - firstStart;
+    assert.equal(await transcript.locator("article").count(), 150);
+    await transcript.evaluate(list => {
+      const text = list.children[143].querySelector("p").firstChild;
+      document.getSelection().setBaseAndExtent(text, 0, text, 22);
+      window.selectionFixture = {text, value: document.getSelection().toString()};
+    });
+    const selected = () => page.evaluate(() => {
+      const {text, value} = window.selectionFixture;
+      const selection = document.getSelection();
+      return text.isConnected && selection.anchorNode === text && selection.toString() === value;
+    });
+    const updateStart = performance.now();
+    emit({type: "message_start", messageId: "live", message: {role: "assistant", content: "A streamed reply"}});
+    await transcript.getByText("A streamed reply", {exact: true}).waitFor();
+    const updateMs = performance.now() - updateStart;
+    assert(await selected());
+    assert.equal(await transcript.locator("article").count(), 150);
+    await transcript.evaluate(list => {
+      const text = list.lastElementChild.querySelector("p").firstChild;
+      document.getSelection().setBaseAndExtent(text, 0, text, 10);
+      window.selectionFixture = {text, value: document.getSelection().toString()};
+    });
+    emit({type: "message_update", messageId: "live", message: {role: "assistant"},
+      assistantMessageEvent: {type: "text_delta", delta: " appended"}});
+    await transcript.getByText("A streamed reply appended", {exact: true}).waitFor();
+    assert(await selected());
+    revoked = true;
+    await page.locator("#workbench").waitFor({state: "hidden"});
+    assert.equal(await transcript.locator("article").count(), 0);
+    assert.deepEqual(errors, []);
+    console.log(`PASS Chrome ${browser.version()}, 3,000 rows with 150 mounted. Selection survived append and streaming delta.`);
+    console.log(`Visible fixture snapshot ${Math.round(firstMs)} ms, next update ${Math.round(updateMs)} ms. Includes polling.`);
+  } finally {
+    await browser.close();
+  }
+}
+
+main().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+}).finally(() => server.close());

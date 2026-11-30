@@ -24,7 +24,7 @@ py -3 tests/checkouts_e2e.py "$bins/omp-host.exe"
 ./packaging/test-package.ps1 -PackageDir dist -BinDir $bins -EnginePath $engine -InstallerLifecycle -DesktopAutoStart
 ```
 
-The tests use generated files and a synthetic model. They establish the OMP integration boundary and local host lifecycle. Cloud provider sign-in, production endpoint behavior, a separate clean Windows OS profile, screen-reader and CJK IME checks, transcript benchmarks, and the complete parity scenarios remain open. See [capabilities](capabilities.md) for individual surfaces.
+The tests use generated files and a synthetic model. They establish the OMP integration boundary and local host lifecycle. Cloud provider sign-in, production endpoint behavior, a separate clean Windows OS profile, screen-reader and CJK IME checks, native transcript performance, and the complete parity scenarios remain open. See [capabilities](capabilities.md) for individual surfaces.
 
 One local release-package smoke run measured 2,059 ms from standalone host launch to authenticated `hello`, and 1,406 ms from desktop launch to its sibling host's authenticated `hello`. Each run used new synthetic app data and the installed OMP 19.3.0 version probe. The measurements include polling and HTTP-client overhead. Windows file caches were neither cleared nor calibrated.
 
@@ -82,3 +82,14 @@ py -3 -B tests/wsl_session_e2e.py --check
 ```
 
 The workbench keeps `interrupted` as the turn status and records a durable reason for confirmed host shutdown, unexpected host exit, Windows restart, or OMP exit. The recovery harnesses cover a forced host exit and confirmed shutdown. A simulated change to the stored Windows boot marker exercises reboot classification without restarting the test machine. A managed install can be changed and rolled back from either client. Externally owned OMP installs are updated through their original manager, with the executable and upstream check arguments shown in the engine view. Production provider OAuth, live Android LAN trust, a live Windows reboot, the latest WSL guest flows, live Windows screen-reader and CJK IME behavior, and per-monitor DPI still need acceptance.
+
+## Mobile transcript selection and responsiveness
+
+The browser fixture passes a 3,000-message synthetic snapshot to the mobile client. At 390 × 844 with touch enabled, Chrome 158.0.8127.37 mounted 150 messages. It retained selected text in an existing row when a new row arrived and in the active row when a streamed delta appended text. Revocation cleared the visible transcript. On Windows 11 Pro x64 build 26300, an i9-12900KF and 32 GiB RAM, one run observed the snapshot after 1,335 ms and the next row after 829 ms. These are loopback fixture publish-to-visible timings that include the one-second session poll. The fixture uses installed desktop Chrome.
+
+```powershell
+$fixtureTools = Join-Path $env:TEMP 'omp-gui-browser-tools'
+npm install --prefix $fixtureTools --ignore-scripts --no-audit --no-fund playwright@1.66.0-alpha-2026-11-18
+$env:NODE_PATH = Join-Path $fixtureTools 'node_modules'
+node tests/mobile_transcript_e2e.cjs
+```

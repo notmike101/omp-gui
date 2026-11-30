@@ -135,11 +135,13 @@ function showPair(message = "") {
   state.pairPoll++;
   terminalView?.reset();
   $("workbench").hidden = $("sign-out").hidden = true;
-  for (const id of ["messages", "events", "extensions", "commands", "models", "sessions",
+  renderMessages($("messages"), []);
+  setStatus("mcp-check-result");
+  for (const id of ["events", "extensions", "commands", "models", "sessions",
     "workspace", "root", "context-roots", "new-session-target", "file-entries", "file-text", "file-path",
     "branch", "git-status", "diff", "staged", "engine-details", "worktree-list"]) $(id).replaceChildren();
   for (const id of ["session-form", "workspace-form", "composer", "rename-form", "model-form",
-    "thinking-form", "metadata-form"]) $(id).reset();
+    "thinking-form", "metadata-form", "mcp-check-form"]) $(id).reset();
   $("session-metadata").open = false;
   $("connection").textContent = "Unpaired";
   $("pair").hidden = $("pair-form").hidden = false;
@@ -627,7 +629,7 @@ function selectSession(session) {
   $("session-metadata").open = false;
   $("commands").replaceChildren();
   $("model-form").hidden = true;
-  $("messages").replaceChildren();
+  renderMessages($("messages"), []);
   $("extensions").replaceChildren();
   renderSessionList();
   renderSession();
@@ -1449,15 +1451,35 @@ function finishPrompt(active, submission, response) {
   renderAttachments();
 }
 
+const renderedMessages = new WeakMap();
+
 function renderMessages(list, rows) {
-  list.replaceChildren(...rows.flatMap((row) => {
+  const previous = renderedMessages.get(list) || new Map();
+  const current = new Map();
+  for (const row of rows) {
     const content = blockText(row);
-    if (!content) return [];
-    const article = elem("article");
-    article.className = row.role === "user" ? "message user" : "message";
-    article.append(elem("strong", row.role === "assistant" ? "OMP" : row.role || "Message"), elem("p", content));
-    return [article];
-  }));
+    if (!content) continue;
+    let article = previous.get(row);
+    if (article) {
+      const text = article.lastChild.firstChild;
+      if (content !== text.data) {
+        if (content.startsWith(text.data)) text.appendData(content.slice(text.length));
+        else text.data = content;
+      }
+    } else {
+      article = elem("article");
+      article.className = row.role === "user" ? "message user" : "message";
+      article.append(elem("strong", row.role === "assistant" ? "OMP" : row.role || "Message"), elem("p", content));
+    }
+    current.set(row, article);
+  }
+  for (const [row, article] of previous) if (!current.has(row)) article.remove();
+  let next = list.firstChild;
+  for (const article of current.values()) {
+    if (article === next) next = next.nextSibling;
+    else list.insertBefore(article, next);
+  }
+  renderedMessages.set(list, current);
 }
 
 function renderEventLog() {
@@ -1582,7 +1604,8 @@ function makeDialog(active, dialog) {
 
 function resetSessionHistory() {
   $("session-history").open = false;
-  for (const id of ["history-transcript", "history-entries", "tree-entry"]) $(id).replaceChildren();
+  renderMessages($("history-transcript"), []);
+  for (const id of ["history-entries", "tree-entry"]) $(id).replaceChildren();
   for (const id of ["history-transcript", "history-entries", "history-pages", "history-tree"]) $(id).hidden = true;
   setStatus("history-status");
 }
