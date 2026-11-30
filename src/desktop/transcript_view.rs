@@ -128,6 +128,23 @@ impl Desktop {
                         });
                 });
         }
+        if !transcript.command_output.is_empty() {
+            egui::CollapsingHeader::new("OMP command output")
+                .id_salt(session)
+                .default_open(true)
+                .show(ui, |ui| {
+                    ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
+                        for (index, (_, output)) in
+                            transcript.command_output.iter().rev().enumerate()
+                        {
+                            if index > 0 {
+                                ui.separator();
+                            }
+                            ui.add(egui::Label::new(output).selectable(true));
+                        }
+                    });
+                });
+        }
         let event_log = self.local.view.event_log;
         let mut area = ScrollArea::vertical()
             .id_salt((session, event_log))

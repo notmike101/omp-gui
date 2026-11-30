@@ -20,6 +20,7 @@ pub(super) struct Transcript {
     pub editor_text: Option<String>,
     pub notice: Option<String>,
     pub mcp_result: Option<String>,
+    pub command_output: VecDeque<(u64, String)>,
     pub running_tools: BTreeMap<String, String>,
     pub gap: bool,
     pub snapshot_ready: bool,
@@ -46,6 +47,7 @@ impl Transcript {
         self.snapshot_ready = false;
         self.context_usage = None;
         self.mcp_result = None;
+        self.command_output.clear();
         self.running_tools.clear();
         self.detached = false;
     }
@@ -61,6 +63,19 @@ impl Transcript {
             }
             "response" if event["command"] != "get_messages_page" => self.response(&event),
             "available_commands_update" => self.load_commands(&event),
+            "command_output"
+                if let Some(text) = event["text"].as_str().filter(|text| !text.is_empty()) =>
+            {
+                let end = text.floor_char_boundary(16 * 1024);
+                let mut preview = text[..end].to_owned();
+                if end < text.len() {
+                    preview.push_str("\n… Output shortened. See the event log for the full frame.");
+                }
+                if self.command_output.len() == 8 {
+                    self.command_output.pop_front();
+                }
+                self.command_output.push_back((seq, preview));
+            }
             "queue_update" => self.load_queue(&event),
             "tool_execution_start" if let Some(id) = event["toolCallId"].as_str() => {
                 self.running_tools

@@ -218,6 +218,14 @@ def run(host_exe, omp, root, model):
         assert missing["data"]["status"] == "not_found" and methods(trace).count("started") == starts + 1
         print("OMP /mcp test opened a temporary connection and returned its tool list", flush=True)
 
+        help_id = action("prompt", {"message": "/mcp help"})
+        help_reply = wait_for(lambda: find_event(lambda event: event.get("id") == help_id), "MCP help response")
+        assert help_reply["success"] and help_reply["data"]["agentInvoked"] is False
+        help_output = find_event(lambda event: event.get("type") == "command_output")
+        assert "/mcp test <name>" in help_output["text"] and "id" not in help_output
+        assert methods(trace).count("started") == starts + 1
+        print("OMP /mcp help returned command output without invoking the model", flush=True)
+
         prompt_id = action("prompt", {"message": PROMPT})
         wait_for(lambda: find_event(lambda event: event.get("type") == "agent_end"
                                    and "Fixture echo verified." in json.dumps(event)),

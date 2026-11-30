@@ -130,13 +130,26 @@ async function main() {
     assert.match(await call.locator("pre").innerText(), /"path": "synthetic.txt"/);
     await result.locator("summary").tap();
     assert.equal(await result.locator("pre").innerText(), "File unavailable");
+    emit({type: "command_output", text: "MCP commands\n/mcp test <name>"});
+    const commandText = page.locator("#command-output-text");
+    await page.waitForFunction(() => document.getElementById("command-output-text").textContent.includes("/mcp test <name>"));
+    await commandText.waitFor();
+    assert.equal(await commandText.textContent(), "MCP commands\n/mcp test <name>");
+    assert.equal(await commandText.evaluate(node => {
+      const selection = document.getSelection();
+      selection.setBaseAndExtent(node.firstChild, 0, node.firstChild, 12);
+      return selection.toString();
+    }), "MCP commands");
+    assert(await transcript.getByText("MCP commands").count() === 0);
     revoked = true;
     await page.locator("#workbench").waitFor({state: "hidden"});
     assert.equal(await transcript.locator("article").count(), 0);
+    assert.equal(await commandText.textContent(), "");
     assert.deepEqual(errors, []);
     console.log(`PASS Chrome ${browser.version()}, 3,000 rows with 150 mounted. Selection survived append and streaming delta.`);
     console.log(`Visible fixture snapshot ${Math.round(firstMs)} ms, next update ${Math.round(updateMs)} ms. Includes polling.`);
     console.log("PASS tool arguments and failed output expand in the conversation");
+    console.log("PASS command output is selectable session text and clears on revocation");
   } finally {
     await browser.close();
   }

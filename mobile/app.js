@@ -136,6 +136,7 @@ function showPair(message = "") {
   terminalView?.reset();
   $("workbench").hidden = $("sign-out").hidden = true;
   renderMessages($("messages"), []);
+  showCommandOutput();
   setStatus("mcp-check-result");
   for (const id of ["events", "extensions", "commands", "models", "sessions",
     "workspace", "root", "context-roots", "new-session-target", "file-entries", "file-text", "file-path",
@@ -608,7 +609,7 @@ function selectSession(session) {
   if (state.active?.id === session.id) return;
   resetSubagentPanel();
   const active = {
-    ...session, cursor: 0, epoch: null, messages: [], live: new Map(), dialogs: new Map(), runningTools: new Map(),
+    ...session, cursor: 0, epoch: null, messages: [], live: new Map(), dialogs: new Map(), runningTools: new Map(), commandOutput: [],
     events: [], pendingActions: new Map(), attached: undefined, gap: false, actionStatus: "",
     models: [], commands: [], initialState: true, recovering: false,
     historyRequest: null, pageCursors: [null], historyIndex: 0,
@@ -656,6 +657,7 @@ async function poll(active) {
       active.historyRequest = active.queueRequest = null;
       active.contextUsage = null;
       active.mcpResult = "";
+      active.commandOutput.length = 0;
       resetSubagentPanel(false);
       resetSessionHistory();
       active.recovering = null;
@@ -808,6 +810,12 @@ function applyEvent(active, event) {
     active.runningTools.set(event.toolCallId, event.toolName);
   } else if (event.type === "tool_execution_end") {
     active.runningTools.delete(event.toolCallId);
+  } else if (event.type === "command_output" && typeof event.text === "string" && event.text) {
+    const limit = 16 * 1024;
+    const text = event.text.length > limit ? `${event.text.slice(0, limit).toWellFormed()}\n… Output shortened. See the event log for the full frame.` : event.text;
+    active.commandOutput.unshift(text);
+    active.commandOutput.length = Math.min(active.commandOutput.length, 8);
+    $("command-output").open = true;
   } else if (["session_settled", "host_engine_exit", "host_detached"].includes(event.type)) {
     active.runningTools.clear();
   } else if (event.type === "prompt_result") {
@@ -954,6 +962,7 @@ function handleResponse(active, event) {
     setStatus("queue-status", status);
   }
   if (request && event.command !== "prompt") active.actionStatus = `${event.command.replaceAll("_", " ")} completed.`;
+  else if (request && data?.agentInvoked === false) active.actionStatus = "OMP command completed.";
 }
 
 function replaceConversation(active, messages) {
@@ -1025,6 +1034,13 @@ function renderSessionStats(data) {
 
 const blockText = (row) => [...row.blocks].sort(([a], [b]) => a - b).map(([, value]) => value).filter(Boolean).join("\n\n");
 
+function showCommandOutput(chunks = []) {
+  const panel = $("command-output");
+  panel.hidden = !chunks.length;
+  const text = chunks.join("\n\n");
+  if ($("command-output-text").textContent !== text) $("command-output-text").textContent = text;
+}
+
 function renderSession(changed = true) {
   const active = state.active;
   $("session-title").textContent = active?.name || "Choose a session";
@@ -1073,6 +1089,7 @@ function renderSession(changed = true) {
   const tools = active?.attached ? [...active.runningTools.values()] : [];
   const running = tools.length ? `Running tools · ${tools.slice(0, 8).join(", ")}${tools.length > 8 ? ` and ${tools.length - 8} more` : ""}` : "";
   if ($("running-tools").textContent !== running) setStatus("running-tools", running);
+  showCommandOutput(active?.commandOutput);
   $("event-details").hidden = !active;
   $("abort").disabled = active?.attached === false;
   $("detach").hidden = !(active?.attached && supports("detach"));

@@ -173,6 +173,32 @@ fn a_stale_history_cursor_discards_partial_pages_and_restarts_once() {
 }
 
 #[test]
+fn command_output_is_bounded_and_independent_of_the_omp_transcript() {
+    use super::transcript::Transcript;
+    let mut transcript = Transcript::default();
+    for seq in 1..=9 {
+        transcript.apply(
+            seq,
+            json!({"type":"command_output","text":format!("Output {seq}")}),
+        );
+    }
+    assert_eq!(transcript.command_output.len(), 8);
+    assert_eq!(transcript.command_output.front().unwrap().0, 2);
+    transcript.apply(10, json!({"type":"command_output","text":"✓".repeat(6000)}));
+    assert!(
+        transcript
+            .command_output
+            .back()
+            .unwrap()
+            .1
+            .contains("Output shortened")
+    );
+    assert!(transcript.messages.is_empty());
+    transcript.new_epoch();
+    assert!(transcript.command_output.is_empty());
+}
+
+#[test]
 fn tool_outcomes_use_the_same_omp_fields_in_stream_and_saved_history() {
     use super::transcript::{Message, Transcript};
     let message = json!({"role":"toolResult","toolName":"read","toolCallId":"fixture",
