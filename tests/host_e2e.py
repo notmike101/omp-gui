@@ -137,7 +137,8 @@ def main():
                 "workspace_id": workspace["id"], "root_id": right["id"], "name": "Independent root",
             })
             independent_route = "/v1/sessions/" + independent["id"]
-            assert Path(independent["cwd"]) == extra and Path(session["cwd"]) == primary
+            assert os.path.samefile(independent["cwd"], extra)
+            assert os.path.samefile(session["cwd"], primary)
             independent_id = str(uuid.uuid4())
             assert host.request(independent_route + "/actions",
                 {"id": independent_id, "action": "prompt", "data": prompt})["accepted"]
