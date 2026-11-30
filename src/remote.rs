@@ -289,6 +289,7 @@ impl Remote {
         let extra = match (method, path) {
             (&Method::POST, "/v1/terminals/resume") => Some(Scope::SessionActions),
             (&Method::POST, "/v1/terminals/provider-login") => Some(Scope::Admin),
+            (&Method::POST, "/v1/engine/path" | "/v1/shutdown") => Some(Scope::Terminal),
             _ => None,
         };
         if !device.scopes.contains(&scope)
@@ -318,7 +319,8 @@ fn api_scope(method: &Method, path: &str) -> Option<Scope> {
         (&Method::GET, ["v1", "engine"])
         | (&Method::GET, ["v1", "engine", "releases"])
         | (&Method::POST, ["v1", "workspaces", _, "roots", _, "editor"])
-        | (&Method::POST, ["v1", "engine", "install" | "rollback"]) => Some(Scope::Admin),
+        | (&Method::POST, ["v1", "engine", "install" | "rollback" | "path"])
+        | (&Method::POST, ["v1", "shutdown"]) => Some(Scope::Admin),
         (&Method::GET, ["v1", "workspaces", _, "roots", _, "management"])
         | (
             &Method::POST,
@@ -752,8 +754,11 @@ mod tests {
             api_scope(&Method::POST, "/v1/sessions/test/detach"),
             Some(Scope::SessionActions)
         );
-        assert_eq!(api_scope(&Method::POST, "/v1/engine/path"), None);
-        assert_eq!(api_scope(&Method::POST, "/v1/shutdown"), None);
+        assert_eq!(
+            api_scope(&Method::POST, "/v1/engine/path"),
+            Some(Scope::Admin)
+        );
+        assert_eq!(api_scope(&Method::POST, "/v1/shutdown"), Some(Scope::Admin));
         assert_eq!(api_scope(&Method::GET, "/v1/providers"), Some(Scope::Admin));
         assert_eq!(
             api_scope(&Method::DELETE, "/v1/providers/custom"),

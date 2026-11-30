@@ -57,7 +57,7 @@ jobs:
           & (Join-Path $env:RUNNER_TEMP 'nsis-3.12/makensis.exe') /WX /DAPP_VERSION=0.0.9 "/DBIN_DIR=$bins" "/DINSTALL_DOC=$guide" "/DOUTPUT_FILE=$previous" packaging/installer.nsi
           if ($LASTEXITCODE -ne 0) { throw 'Synthetic upgrade fixture build failed.' }
           ./packaging/test-package.ps1 -PackageDir dist -BinDir $bins -InstallerLifecycle -PreviousInstaller $previous -EnginePath (Join-Path $env:RUNNER_TEMP 'omp.exe')
-          python tests/host_e2e.py target/x86_64-pc-windows-msvc/release/omp-host.exe (Join-Path $env:RUNNER_TEMP 'omp.exe')
+          python tests/host_e2e.py target/x86_64-pc-windows-msvc/release/omp-host.exe (Join-Path $env:RUNNER_TEMP 'omp.exe') --terminal
           if ($LASTEXITCODE -ne 0) { throw 'OMP end-to-end check failed.' }
           python tests/checkouts_e2e.py target/x86_64-pc-windows-msvc/release/omp-host.exe
           if ($LASTEXITCODE -ne 0) { throw 'Checkout end-to-end check failed.' }

@@ -1,5 +1,5 @@
 use super::*;
-use crate::worktrees::{self, CleanupPreview, Registration};
+use crate::worktrees::{self, Backend, CleanupPreview, Registration};
 use std::time::{Duration, Instant};
 
 #[derive(Serialize)]
@@ -11,6 +11,7 @@ pub(super) struct Worktree {
     path: PathBuf,
     branch: String,
     merge_ref: String,
+    environment: String,
 }
 
 #[derive(Deserialize)]
@@ -44,6 +45,7 @@ fn describe(
         path: registration.path().into(),
         branch: registration.branch(),
         merge_ref: registration.merge_ref().into(),
+        environment: registration.environment().into(),
     }
 }
 
@@ -99,26 +101,54 @@ pub(super) async fn create(
 ) -> Result<Json<Worktree>> {
     tokio::task::spawn_blocking(move || {
         let mut host = app.lock()?;
-        if host.stopping { return Err(ApiError::conflict("Host is shutting down")); }
-        if let Some((previous,_)) = registered(&host,input.id)? {
+        if host.stopping {
+            return Err(ApiError::conflict("Host is shutting down"));
+        }
+        if let Some((previous, _)) = registered(&host, input.id)? {
             if previous.workspace_id == workspace_id && previous.source_root_id == root_id {
                 return Ok(Json(previous));
             }
             return Err(ApiError::conflict("Worktree identifier is already in use"));
         }
-        let root = store::root(&host.db,&workspace_id,&root_id)?;
-        if root.environment != "windows" { return Err(ApiError::bad("App-owned worktrees currently require a native Windows checkout")); }
-        let registration = worktrees::create(&app.root,&root.path,input.id).map_err(|error| ApiError::conflict(error.to_string()))?;
-        let stored = serde_json::to_string(&registration).map_err(|_| ApiError::internal("Could not encode worktree registration"))?;
+        let root = store::root(&host.db, &workspace_id, &root_id)?;
+        let backend = Backend::for_environment(&root.environment)
+            .map_err(|error| ApiError::bad(error.to_string()))?;
+        let registration = worktrees::create(backend, &app.root, &root.path, input.id)
+            .map_err(|error| ApiError::conflict(error.to_string()))?;
+        let stored = serde_json::to_string(&registration)
+            .map_err(|_| ApiError::internal("Could not encode worktree registration"))?;
         let isolated = Uuid::new_v4().to_string();
         let tx = host.db.transaction()?;
-        tx.execute("INSERT INTO root (id,workspace_id,path,position,environment) VALUES
-            (?1,?2,?3,COALESCE((SELECT MAX(position)+1 FROM root WHERE workspace_id=?2),0),'windows')",
-            params![isolated,workspace_id,registration.path().to_string_lossy()])?;
-        tx.execute("INSERT INTO worktree VALUES (?1,?2,?3,?4,?5)",params![input.id.to_string(),workspace_id,root_id,isolated,stored])?;
+        tx.execute(
+            "INSERT INTO root (id,workspace_id,path,position,environment) VALUES
+            (?1,?2,?3,COALESCE((SELECT MAX(position)+1 FROM root WHERE workspace_id=?2),0),?4)",
+            params![
+                isolated,
+                workspace_id,
+                registration.path().to_string_lossy(),
+                registration.environment()
+            ],
+        )?;
+        tx.execute(
+            "INSERT INTO worktree VALUES (?1,?2,?3,?4,?5)",
+            params![
+                input.id.to_string(),
+                workspace_id,
+                root_id,
+                isolated,
+                stored
+            ],
+        )?;
         tx.commit()?;
-        Ok(Json(describe(&registration,workspace_id,root_id,isolated)))
-    }).await.map_err(|_| ApiError::internal("Worktree worker stopped"))?
+        Ok(Json(describe(
+            &registration,
+            workspace_id,
+            root_id,
+            isolated,
+        )))
+    })
+    .await
+    .map_err(|_| ApiError::internal("Worktree worker stopped"))?
 }
 
 pub(super) async fn cleanup(
@@ -132,16 +162,39 @@ pub(super) async fn cleanup(
         let (record, registration) = registered(&host, id)?
             .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Worktree is not app-owned".into()))?;
         let source = store::root(&host.db, &record.workspace_id, &record.source_root_id)?;
+        let backend = Backend::for_environment(&source.environment)
+            .map_err(|error| ApiError::conflict(error.to_string()))?;
         let has_session = store::sessions(&host.db)?.iter().any(|session| {
             !session.archived
-                && (FsPath::new(&session.cwd).starts_with(registration.path())
-                    || session.context_ids.contains(&record.root_id))
+                && (session.root_id == record.root_id
+                    || session.context_ids.contains(&record.root_id)
+                    || session.environment == registration.environment()
+                        && backend.contains(registration.path(), FsPath::new(&session.cwd)))
         });
-        let has_terminal = lock
-            .values()
-            .any(|terminal| terminal.cwd.starts_with(registration.path()));
+        let mut has_terminal = false;
+        for terminal in lock.values() {
+            if terminal.root_id == record.root_id {
+                has_terminal = true;
+                break;
+            }
+            if backend.contains(registration.path(), &terminal.cwd) {
+                let environment: Option<String> = host
+                    .db
+                    .query_row(
+                        "SELECT environment FROM root WHERE id=?1",
+                        [&terminal.root_id],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                if environment.as_deref() == Some(registration.environment()) {
+                    has_terminal = true;
+                    break;
+                }
+            }
+        }
 
         let preview = worktrees::preview_cleanup(
+            backend,
             &app.root,
             &source.path,
             &registration,
@@ -158,6 +211,7 @@ pub(super) async fn cleanup(
                 .filter(|(key, _, _)| *key == token)
                 .ok_or_else(|| ApiError::conflict("Preview cleanup again before confirming"))?;
             worktrees::cleanup(
+                backend,
                 &app.root,
                 &source.path,
                 &registration,

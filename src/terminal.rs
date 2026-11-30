@@ -26,7 +26,7 @@ pub enum TerminalShell {
     },
     WslWorkspace {
         target: crate::wsl::WslTarget,
-        omp: bool,
+        executable: Option<String>,
     },
 }
 
@@ -123,7 +123,11 @@ impl TerminalManager {
         let size = pty_size(request.cols, request.rows)?;
         let is_omp = matches!(
             &request.shell,
-            TerminalShell::Omp { .. } | TerminalShell::WslWorkspace { omp: true, .. }
+            TerminalShell::Omp { .. }
+                | TerminalShell::WslWorkspace {
+                    executable: Some(_),
+                    ..
+                }
         );
         if !matches!(request.purpose, TerminalPurpose::Normal) && !is_omp {
             return Err(io::Error::new(
@@ -370,14 +374,14 @@ fn shell_command(
     request: SpawnRequest,
     omp_config: Option<&FreshConfig>,
 ) -> io::Result<CommandBuilder> {
-    if let TerminalShell::WslWorkspace { target, omp } = &request.shell {
-        let child = target.command(if *omp { "omp" } else { "/bin/sh" })?;
+    if let TerminalShell::WslWorkspace { target, executable } = &request.shell {
+        let child = target.command(executable.as_deref().unwrap_or("/bin/sh"))?;
         let mut command = CommandBuilder::new(child.get_program());
         command.args(child.get_args());
         if let Some(config) = omp_config {
             command.arg("--config");
             command.arg(target.translate_windows_path(config.path())?);
-        } else if !omp {
+        } else if executable.is_none() {
             command.arg("-il");
         }
         request.purpose.configure(&mut command);

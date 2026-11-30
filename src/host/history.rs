@@ -76,7 +76,8 @@ pub(super) fn same_root(header: &Header, root: &Root) -> io::Result<bool> {
 
 pub(super) fn selected_program(host: &Host, root: &Root) -> Result<Command> {
     if let Some(target) = root.wsl()? {
-        return Ok(target.command("omp")?);
+        let selection = engines::wsl_selection(&host.db, root)?;
+        return Ok(target.command(selection.executable())?);
     }
     if let Some(error) = &host.engine.error {
         return Err(ApiError::conflict(error));

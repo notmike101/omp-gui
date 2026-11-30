@@ -180,11 +180,17 @@ fn launch_locked(
             })
             .transpose()?;
         let shell = match (root.wsl()?, input.shell.as_str()) {
-            (Some(target), "powershell" | "wsl") => {
-                TerminalShell::WslWorkspace { target, omp: false }
-            }
+            (Some(target), "powershell" | "wsl") => TerminalShell::WslWorkspace {
+                target,
+                executable: None,
+            },
             (Some(target), "omp" | "omp-login") => {
-                TerminalShell::WslWorkspace { target, omp: true }
+                let selection = engines::wsl_selection(&host.db, &root)?;
+                let executable = engines::probe_wsl_selection(&target, &selection)?;
+                TerminalShell::WslWorkspace {
+                    target,
+                    executable: Some(executable),
+                }
             }
             (None, "powershell") => TerminalShell::PowerShell,
             (None, "omp" | "omp-login") => {

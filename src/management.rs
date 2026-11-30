@@ -208,8 +208,8 @@ impl Management {
         })
     }
 
-    pub(crate) fn for_wsl(root: &crate::workspace::Root) -> io::Result<Self> {
-        let linux = WslOmp::new(root)?;
+    pub(crate) fn for_wsl(root: &crate::workspace::Root, executable: String) -> io::Result<Self> {
+        let linux = WslOmp::new(root, executable)?;
         Ok(Self {
             cwd: linux.config_dir(linux.cwd(), false)?,
             omp: PathBuf::new(),
@@ -221,7 +221,7 @@ impl Management {
 
     fn command(&self) -> io::Result<Command> {
         if let Some(linux) = &self.linux {
-            return linux.command("omp");
+            return linux.omp_command();
         }
         let mut command = Command::new(&self.omp);
         command.current_dir(&self.cwd);

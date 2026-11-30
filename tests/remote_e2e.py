@@ -109,7 +109,9 @@ def exercise(host, desktop, env, root, port):
     hello = read_phone("/v1/hello")
     assert hello["engine"]["version"] == "19.3.0" and not hello["engine"]["error"]
     assert phone("/v1/workspaces", "POST", {})[0] == 403
-    assert phone("/v1/shutdown", "POST", {})[0] == 404
+    assert phone("/v1/shutdown", "POST", {})[2]["stopping"] is False
+    assert phone("/v1/engine/path", "POST", {"path": hello["engine"]["path"], "confirmed": False})[0] == 400
+    assert phone("/v1/engine/path", "POST", {"path": hello["engine"]["path"], "confirmed": True})[0] == 200
     workspace = host.request("/v1/workspaces", {
         "project": "Synthetic", "name": "Remote acceptance", "paths": [str(root)],
     })
@@ -128,6 +130,8 @@ def exercise(host, desktop, env, root, port):
         disconnected.request("POST", actions, json.dumps(first), {**forwarded, "Cookie": lease})
         dialog = wait_for(lambda: next(iter(host.request(events)["pending"]), None), "real OMP form")
     assert dialog["method"] == "form"
+    preview = phone("/v1/shutdown", "POST", {"confirmed": True, "sessions": [], "terminals": []})[2]
+    assert not preview["stopping"] and session["id"] in {row["id"] for row in preview["affected"]}
     close_desktop(desktop, env, root)
     assert read_phone("/v1/hello")["epoch"] == hello["epoch"]
     resumed = read_phone(f'{events}?epoch={page["epoch"]}&after={page["cursor"]}')
@@ -166,6 +170,8 @@ def exercise(host, desktop, env, root, port):
         assert phone(route)[0] == 200
         assert local(f"{device_path}/scopes/{scope}", "DELETE")[0] == 200
         assert phone(route)[0] == 403
+        assert phone("/v1/shutdown", "POST", {})[0] == 403
+        assert phone("/v1/engine/path", "POST", {"path": hello["engine"]["path"], "confirmed": True})[0] == 403
         assert [pending["id"] for pending in read_phone(events)["pending"]] == [dialog["id"]]
     assert local(device_path, "DELETE")[0] == 200
     assert phone("/v1/remote/me")[0] == 401

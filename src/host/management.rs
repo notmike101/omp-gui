@@ -10,16 +10,23 @@ pub(super) struct ResourceQuery {
 }
 
 fn selected(app: &App, workspace_id: &str, root_id: &str) -> Result<Management> {
-    let (root, native_engine) = {
+    let (root, native_engine, wsl_selection) = {
         let host = app.lock()?;
         if host.stopping {
             return Err(ApiError::conflict("Host is shutting down"));
         }
         let root = store::root(&host.db, workspace_id, root_id)?;
-        (root, host.engine.clone())
+        let wsl_selection = root
+            .wsl()?
+            .map(|target| {
+                engines::wsl_selection(&host.db, &root).map(|selection| (target, selection))
+            })
+            .transpose()?;
+        (root, host.engine.clone(), wsl_selection)
     };
-    if root.wsl()?.is_some() {
-        return Management::for_wsl(&root).map_err(management_error);
+    if let Some((target, selection)) = wsl_selection {
+        let executable = engines::probe_wsl_selection(&target, &selection)?;
+        return Management::for_wsl(&root, executable).map_err(management_error);
     }
     if root.environment != "windows" {
         return Err(ApiError::bad("Unsupported workspace environment"));

@@ -92,6 +92,24 @@ def main():
         home = root / "home"
         agent = home / "agent"
         agent.mkdir(parents=True)
+        if args.terminal:
+            extensions = agent / "extensions"
+            extensions.mkdir()
+            (extensions / "fixture-tui.ts").write_text('''
+export default function (pi) {
+  pi.registerCommand("fixture-tui", {
+    description: "Open the disposable native terminal control",
+    async handler(_args, ctx) {
+      await ctx.ui.custom((_ui, _theme, _keys, done) => ({
+        render: () => ["Fixture terminal control. Press q."],
+        handleInput: (input) => { if (input === "q") done(); },
+        invalidate() {},
+      }), { overlay: true });
+      ctx.ui.notify("Fixture terminal control handled q", "info");
+    },
+  });
+}
+''', encoding="utf-8")
         primary, extra = root / "workspace Ω" / "repo", root / "extra" / "repo"
         for folder in [primary, extra]:
             folder.mkdir(parents=True)
@@ -280,6 +298,12 @@ def main():
                     return page
 
                 wait_for(lambda: read_resume() and b"Synthetic answer received." in screen, "saved history rendered in real OMP TUI")
+                host.request(terminal_route + "/input", {"text": "/fixture-tui\r"})
+                wait_for(lambda: read_resume() and b"Fixture terminal control. Press q." in screen,
+                         "custom OMP terminal extension rendered")
+                host.request(terminal_route + "/input", {"text": "q"})
+                wait_for(lambda: read_resume() and b"Fixture terminal control handled q" in screen,
+                         "custom OMP extension handled terminal input")
                 host.request(terminal_route + "/input", {"text": "/rename Fixture TUI handoff\r"})
                 wait_for(lambda: read_resume() and "Fixture TUI handoff" in path.read_text(encoding="utf-8"),
                          "OMP TUI writes to the same canonical history")
@@ -287,7 +311,7 @@ def main():
                 wait_for(lambda: (page := read_resume())["closed"] and page["exit_code"] is not None, "OMP terminal exits")
                 assert host.request(terminal_route, method="DELETE")["closed"]
                 assert Path(primary_session()["omp_file"]).samefile(path)
-                print("PASS: canonical history handoff to real OMP TUI and exclusive ownership", flush=True)
+                print("PASS: canonical history handoff, custom OMP extension control, and exclusive ownership", flush=True)
 
             # Kill the host while another real OMP turn awaits input. Recovery must never replay it.
             second_id = str(uuid.uuid4())

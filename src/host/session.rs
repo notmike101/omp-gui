@@ -58,30 +58,19 @@ pub(super) fn ensure_live(app: &App, host: &mut Host, session: &store::Session) 
         ));
     }
     let wsl = root.wsl()?;
+    let wsl_executable = wsl
+        .as_ref()
+        .map(|target| {
+            let selection = engines::wsl_selection(&host.db, &root)?;
+            engines::probe_wsl_selection(target, &selection)
+        })
+        .transpose()?;
     let command = || -> Result<std::process::Command> {
-        if let Some(target) = &wsl {
-            return Ok(target.command("omp")?);
+        if let Some((target, executable)) = wsl.as_ref().zip(wsl_executable.as_deref()) {
+            return Ok(target.command(executable)?);
         }
-        if let Some(error) = &host.engine.error {
-            return Err(ApiError::conflict(error));
-        }
-        let path = host
-            .engine
-            .path
-            .as_ref()
-            .ok_or_else(|| ApiError::conflict("OMP executable is unavailable"))?;
-        let mut command = std::process::Command::new(path);
-        command.current_dir(workspace::canonical_dir(&root.path)?);
-        Ok(command)
+        history::selected_program(host, &root)
     };
-    if let Some(target) = &wsl {
-        let version = target.omp_version("omp")?;
-        if version != crate::install::PINNED_VERSION {
-            return Err(ApiError::conflict(format!(
-                "Selected WSL distro has OMP {version}. Install the pinned version in that distro."
-            )));
-        }
-    }
     let contexts = context_paths(host, session)?;
     let resume = session
         .omp_file

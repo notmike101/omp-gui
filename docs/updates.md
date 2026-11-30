@@ -1,11 +1,15 @@
 # Managed OMP updates
 
-OMP GUI pins new engine installations to Oh My Pi **19.3.0**. The host downloads the native Windows asset for its build architecture. Both SHA-256 digests and exact byte counts are embedded in the installer. The pins match the official release manifest and GitHub asset metadata. [Upstream release](https://github.com/can1357/oh-my-pi/releases/tag/v19.3.0) · [Official SHA256SUMS.txt](https://github.com/can1357/oh-my-pi/releases/download/v19.3.0/SHA256SUMS.txt) · [Release asset metadata](https://api.github.com/repos/can1357/oh-my-pi/releases/tags/v19.3.0)
+OMP GUI pins new engine installations to Oh My Pi **19.3.0**. The host selects the native Windows asset for its build architecture or the Linux asset for the selected WSL distro’s architecture and libc. SHA-256 digests and exact byte counts are embedded in the installer. The pins match the official release manifest and GitHub asset metadata. [Upstream release](https://github.com/can1357/oh-my-pi/releases/tag/v19.3.0) · [Official SHA256SUMS.txt](https://github.com/can1357/oh-my-pi/releases/download/v19.3.0/SHA256SUMS.txt) · [Release asset metadata](https://api.github.com/repos/can1357/oh-my-pi/releases/tags/v19.3.0)
 
 | Native build | Asset | Bytes | SHA-256 |
 | --- | --- | ---: | --- |
 | Windows x64 | `omp-windows-x64.exe` | 267,431,936 | `b8361858a0232c01dd852e51ed2be313990b6b68cdf8253760cb9a78cd0c4931` |
 | Windows ARM64 | `omp-windows-arm64.exe` | 249,509,376 | `99dab6672eacae43dbd8d37e47ec6ea424abf821a76b824995630fed6cf5b02f` |
+| Linux x64 glibc | `omp-linux-x64` | 309,758,128 | `426c08121237d300912ae86359bc3d5c56feb52e0b8b2159d7ec782468faed96` |
+| Linux ARM64 glibc | `omp-linux-arm64` | 259,771,384 | `4cd48a025a55673ea93d9d041697eed52d8805822a856b50b8e7d0261ed8a7a5` |
+| Linux x64 musl | `omp-linux-musl-x64` | 256,185,880 | `878931d964aeb3282750ebb255eb50e0c931ea4711dc9a0d038b24757684c2a8` |
+| Linux ARM64 musl | `omp-linux-musl-arm64` | 252,124,376 | `a8e67992b57f91b6fd4fa0ae6d356dc72ff80bbcca3f2637fb3bbed6bb154538` |
 
 ## Host integration
 
@@ -16,11 +20,27 @@ OMP GUI pins new engine installations to Oh My Pi **19.3.0**. The host downloads
 
 `GET /v1/engine` reports the current selection, the pinned release and any previous managed selection. `POST /v1/engine/install` with `{"confirmed":true}` stages the release on a blocking worker. The host serializes selection changes and saves the active and previous metadata together in one SQLite statement. A retry of the active release preserves the previous selection. The committed path is used for new engine processes, and running sessions retain their executable.
 
-`GET /v1/engine/releases` compares the current probe with the latest stable release on the official GitHub Releases endpoint. Pass `workspace_id` and `root_id` together to check a root’s named environment. Compare `installed` and `available.version` with `pinned`. `available.compatible` means the latest stable is the exact supported pin. `release_error` explains an unavailable update check while preserving the installed version and target. For an existing install, `external_check` gives the executable and `update --check` arguments to run in that installation’s environment. Use its original manager to update. App-managed mutation currently targets native Windows only. [GitHub Releases API](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)
+`GET /v1/engine/releases` compares the current probe with the latest stable release on the official GitHub Releases endpoint. Pass `workspace_id` and `root_id` together to check a root’s named environment. Compare `installed` and `available.version` with `pinned`. `available.compatible` means the latest stable is the exact supported pin. `release_error` explains an unavailable update check while preserving the installed version and target. For an existing install, `external_check` gives the executable and `update --check` arguments to run in that installation’s environment. Use its original manager to update. [GitHub Releases API](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)
 
-`POST /v1/engine/rollback` with `{"confirmed":true}` revalidates the retained managed selection, or probes the configured or discovered local engine when no previous managed release is recorded. The host saves the rollback only after a successful probe. `POST /v1/engine/path` lets the local host client select an absolute executable path with `{"path":"C:\\path\\to\\omp.exe","confirmed":true}`. Local engines must report the pinned version.
+`POST /v1/engine/rollback` with `{"confirmed":true}` revalidates the retained managed selection, or probes the configured or discovered local engine when no previous managed release is recorded. The host saves the rollback only after a successful probe. `POST /v1/engine/path` takes an absolute executable path and `confirmed:true`. Paired devices need both Admin and Terminal for path selection. This build accepts the exact pinned version.
 
 An interrupted download may leave an unreferenced `.stage-*` directory. Remove old staging directories while the host is stopped. If a published copy fails verification, take it out of use and move the damaged directory aside after its processes exit, then retry the install.
+
+## WSL installation and selection
+
+Pass `workspace_id` and `root_id` together as query parameters to `GET /v1/engine` and `GET /v1/engine/releases`, or as fields in the JSON body for install, rollback, or path selection. Omit both to target the native Windows engine. A registered Windows root also targets the native engine. For example, install for a registered WSL root with:
+
+    {"workspace_id":"…","root_id":"…","confirmed":true}
+
+On WSL, the host probes the architecture and libc under the distro’s default user. It streams the official asset through standard input to a private sibling staging directory, verifies the exact size and SHA-256, and runs `omp --version` before publishing:
+
+    $HOME/.local/share/omp-gui/managed-omp/v<version>-<sha256>/omp
+
+The managed directory and executable must resolve to the distro user’s real paths. Install may start the selected distro. It needs the distro’s standard command-line utilities and the Linux runtime libraries required by the release. It does not use package managers or edit a startup file, shell PATH, or system OMP installation.
+
+Selections are shared between roots in the same registered distro. Status returns the target’s `engine.path` as a Linux path or `omp`, the guest release metadata when detected, and `rollback_available`. `POST /v1/engine/path` accepts an absolute Linux path for a WSL target. Install and path selection retain the prior selection, including the initial distro PATH executable. A retry of the same release keeps that prior selection. Rollback requires the pinned version and revalidates the retained managed bytes or previous external executable before saving the selection. The new selection applies to newly started engines, interactive OMP terminals, history operations, provider setup and OMP resource management.
+
+If a managed path becomes missing, corrupt, or belongs to a replaced distro, select or roll back to a working engine. An interrupted transfer may leave an unreferenced `.stage-*` directory inside the managed directory. Clear such directories only after the corresponding installer has stopped.
 
 ## Verification
 
@@ -30,3 +50,8 @@ cargo test --lib install::tests::official_release_installs_and_probes -- --ignor
 ```
 
 The opt-in test downloads and runs the official native asset in a temporary directory. Allow about 270 MB of temporary disk space.
+For a disposable WSL distro with the required runtime libraries installed, set `OMP_GUI_INSTALL_TEST_WSL_DISTRO` to its registered name and run:
+
+    cargo test --lib install::wsl::tests::official_linux_release_installs_and_reuses -- --ignored --exact
+
+This test checks the official Linux asset through installation, an independent probe, and reuse of the verified copy. The published copy remains in the disposable distro.

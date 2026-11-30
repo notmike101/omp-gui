@@ -1,5 +1,7 @@
 //! Side-by-side installation of the pinned native OMP engine.
 
+pub(crate) mod wsl;
+
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -179,19 +181,21 @@ pub fn install_pinned(data_dir: &Path) -> Result<ManagedCandidate, String> {
     stage(
         data_dir,
         release,
-        || {
-            let response = ureq::AgentBuilder::new()
-                .timeout_connect(Duration::from_secs(15))
-                .timeout_read(Duration::from_secs(45))
-                .timeout(Duration::from_secs(600))
-                .build()
-                .get(release.url)
-                .call()
-                .map_err(|err| format!("Could not download {}: {err}", release.asset))?;
-            Ok(response.into_reader())
-        },
+        || download_release(release),
         probe_version,
     )
+}
+
+fn download_release(release: ReleaseMetadata) -> Result<Box<dyn Read + Send + Sync>, String> {
+    let response = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(15))
+        .timeout_read(Duration::from_secs(45))
+        .timeout(Duration::from_secs(600))
+        .build()
+        .get(release.url)
+        .call()
+        .map_err(|err| format!("Could not download {}: {err}", release.asset))?;
+    Ok(response.into_reader())
 }
 
 /// Validate a record previously persisted by the host and probe its exact recorded version.
@@ -205,14 +209,19 @@ fn release_dir(root: &Path, version: &str, sha256: &str) -> PathBuf {
     root.join(format!("v{version}-{sha256}"))
 }
 
+pub(crate) fn valid_version(version: &str) -> bool {
+    let mut parts = version.split('.');
+    version.len() <= 32
+        && (0..3).all(|_| {
+            parts.next().is_some_and(|part| {
+                !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit())
+            })
+        })
+        && parts.next().is_none()
+}
+
 fn validate_managed(data_dir: &Path, candidate: &ManagedCandidate) -> Result<(), String> {
-    let mut parts = candidate.version.split('.');
-    let valid_version = (0..3).all(|_| {
-        parts
-            .next()
-            .is_some_and(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
-    }) && parts.next().is_none();
-    if !valid_version
+    if !valid_version(&candidate.version)
         || candidate.sha256.len() != 64
         || !candidate
             .sha256

@@ -36,8 +36,14 @@ pub(super) struct Check {
 }
 
 enum EngineTarget {
-    Native { path: PathBuf, root: Root },
-    Wsl(Root),
+    Native {
+        path: PathBuf,
+        root: Root,
+    },
+    Wsl {
+        root: Root,
+        selection: engines::WslSelection,
+    },
 }
 
 fn selected(app: &App, target: Target) -> Result<EngineTarget> {
@@ -47,7 +53,8 @@ fn selected(app: &App, target: Target) -> Result<EngineTarget> {
     }
     let root = store::root(&host.db, &target.workspace_id, &target.root_id)?;
     if root.wsl()?.is_some() {
-        return Ok(EngineTarget::Wsl(root));
+        let selection = engines::wsl_selection(&host.db, &root)?;
+        return Ok(EngineTarget::Wsl { root, selection });
     }
     if let Some(error) = &host.engine.error {
         return Err(ApiError::conflict(error));
@@ -67,6 +74,18 @@ enum Operation {
 }
 
 impl EngineTarget {
+    fn wsl_omp(
+        root: &Root,
+        selection: &engines::WslSelection,
+    ) -> io::Result<crate::providers::WslOmp> {
+        let target = root
+            .wsl()?
+            .ok_or_else(|| io::Error::other("Choose a WSL workspace"))?;
+        let executable = engines::probe_wsl_selection(&target, selection)
+            .map_err(|error| io::Error::other(error.1))?;
+        crate::providers::WslOmp::new(root, executable)
+    }
+
     fn check(self, model: &str) -> io::Result<()> {
         match self {
             Self::Native { path, root } => {
@@ -80,7 +99,9 @@ impl EngineTarget {
                     model,
                 )
             }
-            Self::Wsl(root) => crate::providers::WslOmp::new(&root)?.check_provider(model),
+            Self::Wsl { root, selection } => {
+                Self::wsl_omp(&root, &selection)?.check_provider(model)
+            }
         }
     }
 
@@ -101,8 +122,8 @@ impl EngineTarget {
                     Operation::Remove => ProviderSetup::remove_custom(&omp),
                 }
             }
-            Self::Wsl(root) => {
-                let omp = crate::providers::WslOmp::new(&root)?;
+            Self::Wsl { root, selection } => {
+                let omp = Self::wsl_omp(&root, &selection)?;
                 match operation {
                     Operation::Inspect => omp.inspect_providers(),
                     Operation::Save(provider, key) => omp.change_provider(Some((&provider, &key))),

@@ -43,3 +43,7 @@ Tested a copy of `target/release/omp-host.exe` with SHA-256 `BB548F0338447ECB742
 | `POST /v1/shutdown` | The isolated host exited with code 0 after a shutdown preview and confirmation. |
 
 The disposable distro was unregistered after the test. Both Rancher distributions stayed stopped.
+
+## Current host health
+
+During the follow-up, `wsl.exe --list --quiet` and a direct `wsl.exe --distribution <disposable-fixture> --exec /bin/true` both exceeded the bounded probes. The Windows service was running. Native OMP and Git acceptance remained available. The current WSL installation, worktree and engine-selection changes need the live guest checks on a responsive WSL host. [Worktree fixture](worktrees.md) · [Engine update fixture](updates.md)

@@ -241,6 +241,8 @@ fn api() -> Router<App> {
         .route("/v1/engine/releases", get(engines::releases))
         .route("/v1/engine/install", post(engines::install_pinned))
         .route("/v1/engine/rollback", post(engines::rollback))
+        .route("/v1/engine/path", post(engines::choose_path))
+        .route("/v1/shutdown", post(shutdown_host))
         .route("/v1/worktrees", get(worktree_api::list))
         .route(
             "/v1/workspaces/{workspace}/roots/{root}/worktrees",
@@ -347,10 +349,7 @@ pub async fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         terminal_records: Arc::default(),
     };
     let remote = crate::remote::Remote::from_env().map_err(io::Error::other)?;
-    let mut routes = api()
-        .route("/v1/shutdown", post(shutdown_host))
-        .route("/v1/engine/path", post(engines::choose_path))
-        .with_state(app.clone());
+    let mut routes = api().with_state(app.clone());
     let mut remote_task = None;
     if let Some(remote) = remote {
         let socket = tokio::net::TcpListener::bind(remote.bind_addr()).await?;

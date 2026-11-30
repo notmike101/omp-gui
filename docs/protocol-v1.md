@@ -37,11 +37,11 @@ Reference implementation is the Rust host. Desktop reads `%LOCALAPPDATA%\OMP GUI
 | POST `/v1/providers/check` | Try a small request through the selected OMP provider. Takes `workspace_id`, `root_id`, catalog `model`, and `confirmed:true`. [Provider setup](providers.md) |
 | GET `/v1/workspaces/{id}/roots/{id}/management` | Inspect OMP configuration and discovery. Optional `scope`, `kind`, and `name` identify a resource. [Management contract](management.md) |
 | POST `/v1/workspaces/{id}/roots/{id}/management/config`, `/resource`, `/plugin` | Confirmed scoped mutations using the management contract |
-| GET `/v1/engine` | Current native engine, pinned release metadata, rollback availability |
+| GET `/v1/engine` | Current engine, pinned release metadata and rollback availability. Optional `workspace_id` and `root_id` select a WSL distro. |
 | GET `/v1/engine/releases` | Probe installed and latest stable upstream release for an optional `workspace_id` and `root_id` |
-| POST `/v1/engine/install`, `/v1/engine/rollback` | Explicit `{confirmed:true}`, affects new processes |
-| POST `/v1/engine/path` | Local-only trusted native executable selection with `path` and `confirmed` |
-| POST `/v1/shutdown` | Local-only. Call with `{}` for current affected engines and terminals, then `{confirmed:true,sessions:[ids],terminals:[ids]}` |
+| POST `/v1/engine/install`, `/v1/engine/rollback` | Explicit `{confirmed:true}` with optional `workspace_id` and `root_id`. Affects new processes. |
+| POST `/v1/engine/path` | Trusted executable selection with `path`, `confirmed`, and optional root IDs. Paired devices need Admin and Terminal. |
+| POST `/v1/shutdown` | Call with `{}` for current affected engines and terminals, then `{confirmed:true,sessions:[ids],terminals:[ids]}`. Paired devices need Admin and Terminal. |
 
 See [the remote setup and local pairing endpoints](remote.md) for cookie handling, invitations and device scopes. Browser access covers the method/path pairs allowed by that device's scopes.
 

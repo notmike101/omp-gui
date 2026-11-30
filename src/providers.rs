@@ -735,13 +735,14 @@ static WSL_PROVIDER_EDIT: Mutex<()> = Mutex::new(());
 #[derive(Clone)]
 pub(crate) struct WslOmp {
     target: crate::wsl::WslTarget,
+    executable: String,
     distribution: String,
     share: PathBuf,
     cwd: String,
 }
 
 impl WslOmp {
-    pub(crate) fn new(root: &crate::workspace::Root) -> io::Result<Self> {
+    pub(crate) fn new(root: &crate::workspace::Root, executable: String) -> io::Result<Self> {
         let target = root
             .wsl()?
             .ok_or_else(|| invalid_input("Expected a WSL workspace"))?;
@@ -750,7 +751,7 @@ impl WslOmp {
             .strip_prefix("wsl:")
             .expect("WSL root")
             .to_owned();
-        let (version, _) = probe_command(target.command("omp")?, &["--version"])?;
+        let (version, _) = probe_command(target.command(&executable)?, &["--version"])?;
         let version = agent_path_text(&version)?;
         if version.strip_prefix("omp/").unwrap_or(version) != crate::install::PINNED_VERSION {
             return Err(invalid_input(
@@ -763,6 +764,7 @@ impl WslOmp {
         Self::map(&distribution, &cwd)?;
         Ok(Self {
             target,
+            executable,
             distribution,
             share,
             cwd,
@@ -773,8 +775,8 @@ impl WslOmp {
         crate::wsl::WslTarget::new(distribution, path, crate::wsl::WslUser::Default)?.unc_path()
     }
 
-    pub(crate) fn command(&self, executable: &str) -> io::Result<Command> {
-        self.target.command(executable)
+    pub(crate) fn omp_command(&self) -> io::Result<Command> {
+        self.target.command(&self.executable)
     }
 
     pub(crate) fn cwd(&self) -> &str {
@@ -800,7 +802,7 @@ impl WslOmp {
     }
 
     pub(crate) fn agent_dir(&self) -> io::Result<String> {
-        let (raw, _) = probe_command(self.command("omp")?, &["config", "path"])?;
+        let (raw, _) = probe_command(self.omp_command()?, &["config", "path"])?;
         let dir = agent_path_text(&raw)?;
         Self::map(&self.distribution, dir)?;
         Ok(dir.to_owned())
@@ -860,7 +862,7 @@ done
     }
 
     fn script(&self, script: &str, args: &[&str], input: Option<&[u8]>) -> io::Result<Vec<u8>> {
-        let mut command = self.command("/bin/sh")?;
+        let mut command = self.target.command("/bin/sh")?;
         command.args(["-c", script, "omp-gui"]).args(args);
         let (out, _) = probe_input(command, &[], input).map_err(|error| {
             io::Error::new(
@@ -934,9 +936,9 @@ value=${value%.}
 cd "$scratch"
 unset OMP_PROFILE PI_PROFILE PI_CONFIG_FILES
 PI_CONFIG_DIR="$scratch" PI_CODING_AGENT_DIR="$scratch/agent" \
-    omp config set --json -- "$1" "$value"
+    "$2" config set --json -- "$1" "$value"
 "#;
-        self.script(VALIDATE, &[key], Some(value.as_bytes()))
+        self.script(VALIDATE, &[key, &self.executable], Some(value.as_bytes()))
     }
 
     pub(crate) fn check_provider(&self, model: &str) -> io::Result<()> {
@@ -946,18 +948,25 @@ umask 077
 scratch=$(mktemp /tmp/omp-gui-provider-check-XXXXXXXXXX)
 trap 'rm -f -- "$scratch"' EXIT
 cat > "$scratch"
-omp --config "$scratch" "$@"
+engine=$1
+shift
+"$engine" --config "$scratch" "$@"
 "#;
         check_connection(
             model,
-            || list_models(&|| self.command("omp")),
-            |args| self.script(CHECK, args, Some(CHECK_OVERLAY.as_bytes())),
+            || list_models(&|| self.omp_command()),
+            |args| {
+                let executable_and_args: Vec<_> = std::iter::once(self.executable.as_str())
+                    .chain(args.iter().copied())
+                    .collect();
+                self.script(CHECK, &executable_and_args, Some(CHECK_OVERLAY.as_bytes()))
+            },
         )
     }
 
     pub(crate) fn inspect_providers(&self) -> io::Result<ProviderSetup> {
         let agent_dir = PathBuf::from(self.agent_dir()?);
-        let models = list_models(&|| self.command("omp"))?;
+        let models = list_models(&|| self.omp_command())?;
         Ok(ProviderSetup { agent_dir, models })
     }
 
@@ -972,7 +981,7 @@ omp --config "$scratch" "$@"
             .map(|(model, key)| model.definition(key))
             .transpose()?;
         change_custom(
-            &|| self.command("omp"),
+            &|| self.omp_command(),
             PathBuf::from(self.agent_dir()?),
             Some(self),
             definition,
@@ -990,10 +999,17 @@ fn wsl_configuration_paths_stay_inside_the_selected_share() {
     let share = WslOmp::map(distribution, "/").unwrap();
     let linux = WslOmp {
         target,
+        executable: "/home/fixture/.local/omp gui/omp".into(),
         distribution: distribution.into(),
         share,
         cwd: "/synthetic project".into(),
     };
+    let command = linux.omp_command().unwrap();
+    assert!(
+        command
+            .get_args()
+            .any(|arg| arg == "/home/fixture/.local/omp gui/omp")
+    );
     let path = WslOmp::map(distribution, "/home/fixture/.omp/agent/models.yml").unwrap();
     assert_eq!(
         linux.linux_path(&path).unwrap(),

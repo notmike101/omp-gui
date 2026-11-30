@@ -1,3 +1,6 @@
+mod wsl;
+pub(super) use wsl::{WslSelection, probe_wsl_selection, wsl_selection};
+
 use super::*;
 use crate::install::{self, ManagedCandidate, PINNED_VERSION};
 use std::time::Duration;
@@ -51,7 +54,11 @@ impl Selection {
             return EngineInfo::from_probe(
                 Some(candidate.path.clone()),
                 "app-managed",
-                install::probe_managed(root, candidate),
+                if candidate.version == PINNED_VERSION {
+                    install::probe_managed(root, candidate)
+                } else {
+                    Err(format!("This workbench requires OMP {PINNED_VERSION}"))
+                },
             );
         }
         if let Some(path) = self
@@ -123,7 +130,22 @@ impl EngineInfo {
     }
 }
 
-pub(super) async fn status(State(app): State<App>) -> Result<Json<Value>> {
+pub(super) async fn status(
+    State(app): State<App>,
+    Query(target): Query<ReleaseTarget>,
+) -> Result<Json<Value>> {
+    if let Some(root) = scoped_wsl_root(&app, &target)? {
+        let selection: WslSelection = wsl_selection(&app.lock()?.db, &root)?;
+        let snapshot = tokio::task::spawn_blocking(move || {
+            let target = root
+                .wsl()?
+                .ok_or_else(|| ApiError::bad("Choose a WSL workspace"))?;
+            Ok::<_, ApiError>(wsl::status(&root, &target, &selection))
+        })
+        .await
+        .map_err(|_| ApiError::internal("WSL engine status worker stopped"))??;
+        return Ok(Json(snapshot));
+    }
     let host = app.lock()?;
     let selection = Selection::load(&host.db)?;
     Ok(Json(
@@ -138,6 +160,24 @@ pub(super) async fn status(State(app): State<App>) -> Result<Json<Value>> {
 pub(super) struct ReleaseTarget {
     workspace_id: Option<String>,
     root_id: Option<String>,
+}
+
+impl ReleaseTarget {
+    fn root(&self, db: &Connection) -> Result<Option<Root>> {
+        match (&self.workspace_id, &self.root_id) {
+            (Some(workspace), Some(root)) => Ok(Some(store::root(db, workspace, root)?)),
+            (None, None) => Ok(None),
+            _ => Err(ApiError::bad("Supply both a workspace ID and root ID")),
+        }
+    }
+}
+
+fn scoped_wsl_root(app: &App, target: &ReleaseTarget) -> Result<Option<Root>> {
+    let root = target.root(&app.lock()?.db)?;
+    match root {
+        Some(root) if root.wsl()?.is_some() => Ok(Some(root)),
+        _ => Ok(None),
+    }
 }
 
 #[derive(Deserialize)]
@@ -195,50 +235,40 @@ pub(super) async fn releases(
     State(app): State<App>,
     Query(target): Query<ReleaseTarget>,
 ) -> Result<Json<Value>> {
-    let (root, engine) = {
+    let (root, selection, engine) = {
         let host = app.lock()?;
-        let root = match (target.workspace_id, target.root_id) {
-            (Some(workspace), Some(root)) => Some(store::root(&host.db, &workspace, &root)?),
-            (None, None) => None,
-            _ => return Err(ApiError::bad("Supply both a workspace ID and root ID")),
-        };
-        (root, host.engine.clone())
+        let root = target.root(&host.db)?;
+        let selection = root
+            .as_ref()
+            .filter(|root| root.environment.starts_with("wsl:"))
+            .map(|root| wsl_selection(&host.db, root))
+            .transpose()?;
+        (root, selection, host.engine.clone())
     };
     let result = tokio::task::spawn_blocking(move || -> Result<Value> {
-        let wsl = root.as_ref().map(Root::wsl).transpose()?.flatten();
-        let environment = root
-            .as_ref()
-            .map_or("windows", |root| root.environment.as_str());
-        let (installed, probe_error, source, external_check) = if let Some(target) = wsl {
-            let (version, error) = match target.omp_version("omp") {
-                Ok(version) => (Some(version), None),
-                Err(error) => (None, Some(error.to_string())),
+        let target = root.as_ref().map(Root::wsl).transpose()?.flatten();
+        let environment = root.as_ref().map_or("windows", |root| root.environment.as_str());
+        let (installed, probe_error, source, external_check, path) =
+            if let Some((target, selection)) = target.as_ref().zip(selection.as_ref()) {
+                let engine = selection.inspect(target, environment);
+                let check = (engine.source != "app-managed" && engine.version.is_some())
+                    .then(|| json!({"executable":engine.path,"args":["update","--check"]}));
+                (engine.version, engine.error, engine.source, check, Some(PathBuf::from(engine.path)))
+            } else {
+                let check = engine.path.as_ref().filter(|_| engine.source != "app-managed")
+                    .map(|path| json!({"executable":path,"args":["update","--check"]}));
+                let version = engine.version.or_else(|| {
+                    engine.path.as_deref().and_then(|path| install::read_version(path).ok())
+                });
+                (version, engine.error, engine.source, check, engine.path)
             };
-            let check = version
-                .as_ref()
-                .map(|_| json!({"executable":"omp","args":["update","--check"]}));
-            (version, error, "external WSL installation", check)
-        } else {
-            let check = engine
-                .path
-                .as_ref()
-                .filter(|_| engine.source != "app-managed")
-                .map(|path| json!({"executable":path,"args":["update","--check"]}));
-            let version = engine.version.or_else(|| {
-                engine
-                    .path
-                    .as_deref()
-                    .and_then(|path| install::read_version(path).ok())
-            });
-            (version, engine.error, engine.source, check)
-        };
         let (available, release_error) = match latest_release() {
             Ok(release) => (Some(release), None),
             Err(error) => (None, Some(error)),
         };
         Ok(
             json!({"environment":environment,"installed":installed,"probe_error":probe_error,
-            "source":source,"app_version":env!("CARGO_PKG_VERSION"),"pinned":PINNED_VERSION,
+            "source":source,"path":path,"app_version":env!("CARGO_PKG_VERSION"),"pinned":PINNED_VERSION,
             "available":available,"release_error":release_error,"external_check":external_check}),
         )
     })
@@ -266,12 +296,16 @@ fn release_tags_are_scoped_and_compatibility_is_exact() {
 #[derive(Deserialize)]
 pub(super) struct Confirm {
     confirmed: bool,
+    #[serde(flatten)]
+    target: ReleaseTarget,
 }
 
 #[derive(Deserialize)]
 pub(super) struct ChoosePath {
     path: PathBuf,
     confirmed: bool,
+    #[serde(flatten)]
+    target: ReleaseTarget,
 }
 
 fn confirm(confirmed: bool) -> Result<()> {
@@ -293,6 +327,9 @@ pub(super) async fn install_pinned(
         .engine_update
         .try_lock()
         .map_err(|_| ApiError::conflict("An OMP installation change is already running"))?;
+    if let Some(root) = scoped_wsl_root(&app, &input.target)? {
+        return wsl::change(&app, root, wsl::Operation::Install).await;
+    }
     let root = app.root.clone();
     let candidate = tokio::task::spawn_blocking(move || install::install_pinned(&root))
         .await
@@ -325,6 +362,9 @@ pub(super) async fn rollback(
         .engine_update
         .try_lock()
         .map_err(|_| ApiError::conflict("An OMP installation change is already running"))?;
+    if let Some(root) = scoped_wsl_root(&app, &input.target)? {
+        return wsl::change(&app, root, wsl::Operation::Rollback).await;
+    }
     let mut selection = {
         let host = app.lock()?;
         Selection::load(&host.db)?
@@ -352,6 +392,9 @@ pub(super) async fn choose_path(
         .engine_update
         .try_lock()
         .map_err(|_| ApiError::conflict("An OMP installation change is already running"))?;
+    if let Some(root) = scoped_wsl_root(&app, &input.target)? {
+        return wsl::change(&app, root, wsl::Operation::Select(input.path)).await;
+    }
     let root = app.root.clone();
     let mut selection = {
         let host = app.lock()?;
