@@ -39,3 +39,180 @@ fn streaming_replaces_a_message_without_duplicating_it() {
     assert_eq!(transcript.messages[0].text, "Hey there");
     assert_eq!(transcript.cursor, 3);
 }
+
+#[test]
+fn desktop_state_survives_reopening_without_sharing_drafts_between_sessions() {
+    use super::state::{ClientState, Draft, Position, StateStore, Theme};
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = StateStore::open(dir.path()).unwrap();
+    let mut state = ClientState::default();
+    state.view.theme = Theme::Light;
+    state.view.session = Some("synthetic-b".into());
+    state.view.selected.root = "root-b".into();
+    state.view.scroll.insert(
+        "synthetic-b".into(),
+        Position {
+            row: 241,
+            within: 19.0,
+        },
+    );
+    state.drafts.insert(
+        "synthetic-a".into(),
+        Draft {
+            text: "first draft".into(),
+            ..Default::default()
+        },
+    );
+    state.drafts.insert(
+        "synthetic-b".into(),
+        Draft {
+            text: "second draft".into(),
+            ..Default::default()
+        },
+    );
+    store.save(&state).unwrap();
+    drop(store);
+    assert_eq!(
+        StateStore::open(dir.path())
+            .unwrap()
+            .load()
+            .unwrap()
+            .unwrap(),
+        state
+    );
+    assert!(
+        StateStore::open(tempfile::tempdir().unwrap().path())
+            .unwrap()
+            .load()
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn transcript_index_locates_variable_height_rows_after_measurement() {
+    use super::transcript::RowHeights;
+    let mut heights = RowHeights::default();
+    heights.prepare(500.0, 10_000);
+    heights.measure(0, 37.0);
+    heights.measure(1, 200.0);
+    heights.measure(2, 55.0);
+    heights.prepare(500.0, 10_000);
+    assert_eq!(heights.row_at(36.0), 0);
+    assert_eq!(heights.row_at(37.0), 1);
+    assert_eq!(heights.row_at(238.0), 2);
+    assert_eq!(heights.top(3), 292.0);
+    assert_eq!(heights.row_at(heights.top(9999)), 9999);
+}
+
+#[test]
+fn split_diff_aligns_replacements_and_keeps_literal_marker_lines() {
+    use super::render::split_rows;
+    let rows = split_rows(
+        "diff --git a/file b/file\n--- a/file\n+++ b/file\n@@ -9,4 +20,3 @@\n here\n---literal\n-old\n+++literal\n tail\n\\ No newline at end of file\n",
+    );
+    let (left, right) = rows[5].pair().unwrap();
+    assert_eq!(
+        left.map(|cell| (cell.number, cell.text)),
+        Some((10, "--literal"))
+    );
+    assert_eq!(
+        right.map(|cell| (cell.number, cell.text)),
+        Some((21, "++literal"))
+    );
+    assert_eq!(rows[6].pair().unwrap().1, None);
+    assert_eq!(rows[7].pair().unwrap().0.unwrap().number, 12);
+}
+
+#[test]
+fn history_pages_require_matching_ids_and_a_complete_snapshot() {
+    use super::history::{PageDrain, PageStep};
+    let mut drain = PageDrain::new("first".into());
+    let page = json!({"id":"other","success":true,"data":{"totalMessages":2,"nextCursor":"more","messages":[{"role":"user","content":"first"}]}});
+    assert!(drain.receive(&page).is_none());
+    let mut page = page;
+    page["id"] = json!("first");
+    assert!(matches!(drain.receive(&page), Some(PageStep::Next(cursor)) if cursor == "more"));
+    drain.expect("second".into());
+    let last = json!({"id":"second","success":true,"data":{"totalMessages":2,"messages":[{"role":"assistant","content":"second"}]}});
+    assert!(
+        matches!(drain.receive(&last), Some(PageStep::Complete(messages)) if messages.len() == 2)
+    );
+}
+
+#[test]
+fn a_busy_or_inconsistent_history_page_never_replaces_the_transcript() {
+    use super::history::{PageDrain, PageStep};
+    let mut drain = PageDrain::new("request".into());
+    assert!(matches!(
+        drain.receive(&json!({"id":"request","success":false,"code":"session_busy"})),
+        Some(PageStep::Fallback)
+    ));
+    assert!(matches!(
+        drain.receive(&json!({"id":"request","success":true,"data":{"totalMessages":2,"messages":[{"role":"user","content":"partial"}]}})),
+        Some(PageStep::Failed(_))
+    ));
+}
+
+#[test]
+fn attachments_use_image_signatures_instead_of_file_names() {
+    use super::native::image_mime;
+    assert_eq!(image_mime(b"\x89PNG\r\n\x1a\n"), Some("image/png"));
+    assert_eq!(image_mime(b"RIFF\0\0\0\0WEBP"), Some("image/webp"));
+    assert_eq!(image_mime(b"synthetic.jpg"), None);
+}
+
+#[test]
+fn shared_draft_merges_only_when_local_and_remote_edits_do_not_conflict() {
+    use super::shared_draft::{Merge, Revision, merge};
+    let base = Revision {
+        revision: 4,
+        text: "start".into(),
+    };
+    let remote = Revision {
+        revision: 5,
+        text: "other client".into(),
+    };
+    assert_eq!(merge(Some(&base), "start", &remote), Merge::Pull);
+    assert_eq!(
+        merge(Some(&base), "my unsent edit", &remote),
+        Merge::Conflict
+    );
+    assert_eq!(merge(Some(&base), "my unsent edit", &base), Merge::Keep);
+    assert_eq!(merge(Some(&base), "other client", &remote), Merge::Keep);
+    assert_eq!(
+        merge(None, "recovered local edit", &Revision::default()),
+        Merge::Keep
+    );
+    assert_eq!(
+        merge(None, "recovered local edit", &remote),
+        Merge::Conflict
+    );
+}
+#[test]
+fn queued_messages_only_change_on_authoritative_omp_snapshots() {
+    let mut log = super::transcript::Transcript::default();
+    log.apply(
+        1,
+        serde_json::json!({"type":"response","command":"get_state","success":true,
+        "data":{"queuedMessages":{"steering":["first"],"followUp":["next"]}}}),
+    );
+    assert_eq!(
+        log.queued,
+        [vec!["first".to_owned()], vec!["next".to_owned()]]
+    );
+    log.apply(
+        2,
+        serde_json::json!({"type":"response","command":"remove_queued_message","success":true,
+        "data":{"removed":true}}),
+    );
+    assert_eq!(log.queued[0], ["first"]);
+    log.apply(
+        3,
+        serde_json::json!({"type":"queue_update","steering":[],"followUp":["next"]}),
+    );
+    assert!(log.queued[0].is_empty());
+    assert_eq!(log.queued[1], ["next"]);
+    log.new_epoch();
+    assert!(log.queued.iter().all(Vec::is_empty));
+}

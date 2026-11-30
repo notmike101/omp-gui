@@ -95,8 +95,8 @@ pub(super) struct Terminals {
 
 impl Desktop {
     pub(super) fn terminal_poll(&mut self, now: Instant) {
-        if self.side_tab != SideTab::Terminal
-            || !self.side_open
+        if self.local.view.side_tab != SideTab::Terminal
+            || !self.local.view.side_open
             || self.terminals.next_poll.is_some_and(|next| now < next)
         {
             return;
@@ -206,7 +206,7 @@ impl Desktop {
     }
 
     pub(super) fn terminal_ui(&mut self, ui: &mut Ui) {
-        let selected_root = &self.selected;
+        let selected_root = &self.local.view.selected;
         let entries = &self.terminals.entries;
         let selected = &mut self.terminals.selected;
         if !entries.iter().any(|entry| {
@@ -274,7 +274,7 @@ impl Desktop {
         }
         if let Some(shell) = start {
             self.terminals.starting = self.http(Reply::TerminalCreated, "/v1/terminals", None, Some(json!({
-                "id": Uuid::new_v4(), "workspace_id": self.selected.workspace, "root_id": self.selected.root,
+                "id": Uuid::new_v4(), "workspace_id": self.local.view.selected.workspace, "root_id": self.local.view.selected.root,
                 "shell": shell, "cols": 80, "rows": 24,
             })));
         }

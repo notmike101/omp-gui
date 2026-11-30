@@ -1,6 +1,5 @@
 use std::{
     net::IpAddr,
-    path::PathBuf,
     process::{Child, Command},
     sync::mpsc::{self, Receiver, Sender},
     thread,
@@ -32,12 +31,8 @@ impl HostFile {
     }
 
     fn read() -> Result<Self, String> {
-        let path = std::env::var_os("OMP_GUI_DATA_DIR")
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("LOCALAPPDATA").map(|path| PathBuf::from(path).join("OMP GUI"))
-            })
-            .ok_or("LOCALAPPDATA is unavailable")?
+        let path = super::state::data_dir()
+            .ok_or("No absolute per-user data directory")?
             .join("host.json");
         let bytes = std::fs::read(path).map_err(|error| format!("Reading host.json: {error}"))?;
         let mut file: Self = serde_json::from_slice(&bytes).map_err(|_| "Invalid host.json")?;
@@ -63,8 +58,13 @@ impl HostFile {
             .request(method, &url)
             .set("Authorization", &format!("Bearer {}", self.token))
             .set("Accept", "application/json");
-        if path.starts_with("/v1/engine/") || path.starts_with("/v1/providers") {
+        if path.starts_with("/v1/engine/")
+            || path.starts_with("/v1/providers")
+            || (path.starts_with("/v1/workspaces/") && path.contains("/management"))
+        {
             request = request.timeout(Duration::from_secs(180));
+        } else if path == "/v1/environments" {
+            request = request.timeout(Duration::from_secs(22));
         }
         for (key, value) in query {
             request = request.query(key, value);
@@ -180,6 +180,35 @@ pub(super) struct Review {
     pub diff: String,
     pub staged: String,
     pub token: String,
+    #[serde(default)]
+    pub files: Vec<ReviewFile>,
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+#[derive(Deserialize)]
+pub(super) struct ReviewFile {
+    pub path: String,
+    pub old_path: Option<String>,
+    pub index: char,
+    pub worktree: char,
+    pub binary: bool,
+}
+
+#[derive(Deserialize)]
+pub(super) struct FileReview {
+    pub file: ReviewFile,
+    pub token: String,
+    pub diff: String,
+    pub staged: String,
+    pub hunks: Vec<ReviewHunk>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct ReviewHunk {
+    pub id: String,
+    pub side: String,
+    pub header: String,
 }
 
 #[derive(Deserialize)]
@@ -202,6 +231,10 @@ pub(super) enum Reply {
     Workspaces,
     Environments,
     Sessions,
+    HistoryList(String),
+    HistoryExport,
+    SharedDraftRead(String),
+    SharedDraftWrite(String),
     WorkspaceCreated,
     WorkspaceEdited,
     SessionCreated,
@@ -213,11 +246,14 @@ pub(super) enum Reply {
     ShutdownConfirm,
     Engine,
     EngineChanged,
+    EngineRelease(String),
     Providers,
     ProviderSaved,
     ProviderRemoved,
+    ProviderChecked,
     Remote { method: &'static str },
     Worktrees(super::worktrees::Operation),
+    Management(uuid::Uuid),
     Terminals,
     TerminalCreated,
     TerminalEvents(String),
@@ -226,6 +262,8 @@ pub(super) enum Reply {
     TerminalClosed(String),
     Review(u64),
     Files(u64),
+    FileSearch(String),
+    ReviewFile(u64),
     EditorOpened,
 }
 
@@ -280,7 +318,12 @@ impl Worker {
                         } else if matches!(reply, Reply::TerminalClosed(_) | Reply::ProviderRemoved)
                         {
                             "DELETE"
-                        } else if matches!(reply, Reply::SessionRenamed | Reply::WorkspaceEdited) {
+                        } else if matches!(
+                            reply,
+                            Reply::SessionRenamed
+                                | Reply::WorkspaceEdited
+                                | Reply::SharedDraftWrite(_)
+                        ) {
                             "PATCH"
                         } else if body.is_some() {
                             "POST"
@@ -290,9 +333,13 @@ impl Worker {
                         if matches!(
                             reply,
                             Reply::EngineChanged
+                                | Reply::EngineRelease(_)
+                                | Reply::Environments
+                                | Reply::Management(_)
                                 | Reply::Providers
                                 | Reply::ProviderSaved
                                 | Reply::ProviderRemoved
+                                | Reply::ProviderChecked
                         ) {
                             let host = host.clone();
                             let agent = agent.clone();

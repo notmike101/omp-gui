@@ -14,9 +14,13 @@ pub(super) struct Transcript {
     pub commands: Vec<Value>,
     pub model: Option<Value>,
     pub effort: Option<String>,
+    pub queued: [Vec<String>; 2],
     pub editor_text: Option<String>,
     pub notice: Option<String>,
     pub gap: bool,
+    pub snapshot_ready: bool,
+    pub heights: RowHeights,
+    pub generation: u64,
     live: BTreeMap<String, usize>,
 }
 
@@ -33,9 +37,11 @@ impl Transcript {
         self.cursor = 0;
         self.events.clear();
         self.live.clear();
+        self.queued.iter_mut().for_each(Vec::clear);
+        self.snapshot_ready = false;
     }
 
-    pub fn apply(&mut self, seq: u64, event: Value) {
+    pub fn apply(&mut self, seq: u64, mut event: Value) {
         if seq <= self.cursor {
             return;
         }
@@ -44,7 +50,9 @@ impl Transcript {
             kind @ ("message_start" | "message_update" | "message_end") => {
                 self.message_event(kind, &event);
             }
-            "response" => self.response(&event),
+            "response" if event["command"] != "get_messages_page" => self.response(&event),
+            "available_commands_update" => self.load_commands(&event),
+            "queue_update" => self.load_queue(&event),
             "prompt_result" if event["status"] == "error" => {
                 self.notice = Some(
                     event["error"]["message"]
@@ -65,6 +73,16 @@ impl Transcript {
                 _ => {}
             },
             _ => {}
+        }
+        if matches!(
+            field(&event, "command"),
+            "get_messages" | "get_messages_page"
+        ) && let Some(data) = event["data"].as_object_mut()
+            && let Some(messages) = data
+                .remove("messages")
+                .and_then(|messages| messages.as_array().map(Vec::len))
+        {
+            data.insert("messageCount".into(), messages.into());
         }
         if self.events.len() == 150 {
             self.events.pop_front();
@@ -123,13 +141,47 @@ impl Transcript {
                 .collect::<Vec<_>>()
                 .join("\n\n");
         }
+        self.heights.invalidate(index);
+        self.generation += 1;
         if kind == "message_end" {
             self.live.remove(&key);
         }
     }
 
+    pub fn replace_messages(&mut self, rows: Vec<Message>) {
+        self.live.retain(|_, index| {
+            let old = &self.messages[*index];
+            if let Some(new_index) = rows
+                .iter()
+                .rposition(|row| row.role == old.role && row.text.starts_with(&old.text))
+            {
+                *index = new_index;
+                true
+            } else {
+                false
+            }
+        });
+        // Keep measured rows if their content and order still match the live view.
+        let common = self
+            .messages
+            .iter()
+            .zip(&rows)
+            .take_while(|(old, new)| {
+                old.role == new.role && old.text == new.text && old.details == new.details
+            })
+            .count();
+        self.heights.invalidate_from(common);
+        self.messages = rows;
+        self.gap = false;
+        self.snapshot_ready = true;
+        self.generation += 1;
+    }
+
     fn response(&mut self, event: &Value) {
         if event["success"] == false {
+            if field(event, "command") == "get_messages" {
+                self.snapshot_ready = true;
+            }
             self.notice = Some(format!(
                 "{}: {}",
                 field(event, "command"),
@@ -141,29 +193,19 @@ impl Transcript {
         match field(event, "command") {
             "get_messages" => {
                 if let Some(messages) = data["messages"].as_array().or_else(|| data.as_array()) {
-                    let rows = messages
-                        .iter()
-                        .map(|message| {
-                            Message::from_content(field(message, "role"), &message["content"])
-                        })
-                        .collect::<Vec<_>>();
-                    self.live.retain(|_, index| {
-                        let old = &self.messages[*index];
-                        if let Some(new_index) = rows.iter().rposition(|row| {
-                            row.role == old.role && row.text.starts_with(&old.text)
-                        }) {
-                            *index = new_index;
-                            true
-                        } else {
-                            false
-                        }
-                    });
-                    self.messages = rows;
+                    self.replace_messages(messages.iter().map(Message::from_wire).collect());
                 }
             }
             "get_state" => {
                 self.model = data.get("model").filter(|value| !value.is_null()).cloned();
                 self.effort = data["thinkingLevel"].as_str().map(str::to_owned);
+                self.load_queue(&data["queuedMessages"]);
+            }
+            "remove_queued_message" if data["removed"] == false => {
+                self.notice = Some("OMP already took the queued message".into());
+            }
+            "promote_queued_message" if data["promoted"] == false => {
+                self.notice = Some("OMP already took the follow-up".into());
             }
             "set_model" => self.model = Some(data.get("model").unwrap_or(data).clone()),
             "set_thinking_level" => {
@@ -184,18 +226,39 @@ impl Transcript {
             | "get_available_commands"
             | "list_commands"
             | "available_commands_update" => {
-                self.commands = data["commands"]
-                    .as_array()
-                    .or_else(|| data.as_array())
-                    .cloned()
-                    .unwrap_or_default();
+                self.load_commands(data);
             }
             _ => {}
         }
     }
+
+    fn load_queue(&mut self, snapshot: &Value) {
+        if snapshot.is_object() {
+            self.queued = ["steering", "followUp"].map(|queue| {
+                snapshot[queue]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            });
+        }
+    }
+    fn load_commands(&mut self, data: &Value) {
+        self.commands = data["commands"]
+            .as_array()
+            .or_else(|| data.as_array())
+            .cloned()
+            .unwrap_or_default();
+    }
 }
 
 impl Message {
+    pub fn from_wire(message: &Value) -> Self {
+        Self::from_content(field(message, "role"), &message["content"])
+    }
+
     fn from_content(role: &str, content: &Value) -> Self {
         let mut message = Self {
             role: role.to_owned(),
@@ -246,4 +309,88 @@ pub(super) fn model_name(model: &Value) -> &str {
         .or(model["name"].as_str())
         .or(model["id"].as_str())
         .unwrap_or("Model")
+}
+
+/// Prefix sums allow the viewport to find rows without visiting the transcript.
+#[derive(Default)]
+pub(super) struct RowHeights {
+    width: f32,
+    measured: Vec<Option<f32>>,
+    tops: Vec<f32>,
+    dirty_from: Option<usize>,
+}
+
+impl RowHeights {
+    const ESTIMATE: f32 = 86.0;
+
+    pub fn prepare(&mut self, width: f32, count: usize) -> bool {
+        if (width - self.width).abs() >= 1.0 {
+            self.width = width;
+            self.invalidate_from(0);
+        }
+        let before = self.measured.len();
+        if count != before {
+            self.measured.resize(count, None);
+            self.mark_dirty(before.min(count));
+        }
+        if self.tops.is_empty() {
+            self.tops.push(0.0);
+        }
+        let Some(start) = self.dirty_from.take() else {
+            return false;
+        };
+        self.tops.truncate(start + 1);
+        let mut top = self.top(start);
+        for height in &self.measured[start..] {
+            top += height.unwrap_or(Self::ESTIMATE);
+            self.tops.push(top);
+        }
+        true
+    }
+
+    pub fn invalidate_from(&mut self, row: usize) {
+        if row < self.measured.len() {
+            self.measured.truncate(row);
+            self.mark_dirty(row);
+        }
+    }
+
+    pub fn invalidate(&mut self, row: usize) {
+        if let Some(height) = self.measured.get_mut(row)
+            && height.take().is_some()
+        {
+            self.mark_dirty(row);
+        }
+    }
+
+    pub fn measure(&mut self, row: usize, height: f32) -> bool {
+        if self.measured[row].is_none_or(|old| (old - height).abs() > 0.25) {
+            self.measured[row] = Some(height);
+            self.mark_dirty(row);
+            return true;
+        }
+        false
+    }
+
+    pub fn top(&self, row: usize) -> f32 {
+        self.tops
+            .get(row)
+            .copied()
+            .unwrap_or_else(|| self.tops.last().copied().unwrap_or(0.0))
+    }
+
+    pub fn height(&self, row: usize) -> f32 {
+        self.top(row + 1) - self.top(row)
+    }
+
+    pub fn row_at(&self, offset: f32) -> usize {
+        self.tops
+            .partition_point(|top| *top <= offset)
+            .saturating_sub(1)
+            .min(self.measured.len().saturating_sub(1))
+    }
+
+    fn mark_dirty(&mut self, row: usize) {
+        self.dirty_from = Some(self.dirty_from.map_or(row, |dirty| dirty.min(row)));
+    }
 }

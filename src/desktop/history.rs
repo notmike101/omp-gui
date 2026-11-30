@@ -1,0 +1,511 @@
+use std::collections::{HashMap, HashSet};
+
+use eframe::egui::{self, Button, ScrollArea};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::{
+    Desktop, Selection,
+    api::{self, Reply, Session},
+    transcript::{Message, field},
+    view::busy,
+};
+
+#[derive(Default)]
+pub(super) struct History {
+    pub drains: HashMap<String, PageDrain>,
+    pub forks: HashMap<String, String>,
+    pending: HashMap<String, (String, &'static str)>,
+    listing: Option<Listing>,
+    entries: Option<Entries>,
+}
+
+pub(super) struct PageDrain {
+    expected: String,
+    total: Option<usize>,
+    messages: Vec<Message>,
+    cursors: HashSet<String>,
+}
+
+pub(super) enum PageStep {
+    Next(String),
+    Complete(Vec<Message>),
+    Fallback,
+    Failed(String),
+}
+
+impl PageDrain {
+    pub fn new(expected: String) -> Self {
+        Self {
+            expected,
+            total: None,
+            messages: Vec::new(),
+            cursors: HashSet::new(),
+        }
+    }
+
+    pub fn expect(&mut self, id: String) {
+        self.expected = id;
+    }
+
+    pub fn matches(&self, id: &str) -> bool {
+        self.expected == id
+    }
+
+    pub fn receive(&mut self, event: &Value) -> Option<PageStep> {
+        if !self.matches(field(event, "id")) {
+            return None;
+        }
+        if event["success"] != true {
+            return Some(match field(event, "code") {
+                "session_busy" | "stale_cursor" | "unknown_command" => PageStep::Fallback,
+                _ => PageStep::Failed(format!("Loading transcript: {}", field(event, "error"))),
+            });
+        }
+        let invalid = || {
+            Some(PageStep::Failed(
+                "OMP returned an inconsistent transcript snapshot".into(),
+            ))
+        };
+        let data = &event["data"];
+        let Some((total, messages)) = data["totalMessages"]
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .zip(data["messages"].as_array())
+        else {
+            return invalid();
+        };
+        if self.total.is_some_and(|previous| previous != total)
+            || self.messages.len().saturating_add(messages.len()) > total
+        {
+            return invalid();
+        }
+        self.total = Some(total);
+        self.messages
+            .extend(messages.iter().map(Message::from_wire));
+        let cursor = field(data, "nextCursor");
+        if !cursor.is_empty() {
+            if messages.is_empty()
+                || self.messages.len() >= total
+                || !self.cursors.insert(cursor.into())
+            {
+                return invalid();
+            }
+            Some(PageStep::Next(cursor.into()))
+        } else if self.messages.len() == total {
+            Some(PageStep::Complete(std::mem::take(&mut self.messages)))
+        } else {
+            invalid()
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct ListingResult {
+    sessions: Vec<Candidate>,
+    truncated: bool,
+}
+
+#[derive(Deserialize)]
+struct Candidate {
+    id: String,
+    path: String,
+    name: String,
+    imported_id: Option<String>,
+}
+
+struct Listing {
+    target: Selection,
+    request: String,
+    result: Option<Result<ListingResult, String>>,
+}
+
+struct Entries {
+    session: String,
+    name: String,
+    show_tree: bool,
+    data: Option<Value>,
+    error: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct Export {
+    pub filename: String,
+    pub html: String,
+}
+
+impl Desktop {
+    pub(super) fn root_route(&self, endpoint: &str) -> String {
+        format!(
+            "/v1/workspaces/{}/roots/{}/{endpoint}",
+            api::segment(&self.local.view.selected.workspace),
+            api::segment(&self.local.view.selected.root)
+        )
+    }
+
+    pub(super) fn browse_history(&mut self) {
+        let request = uuid::Uuid::new_v4().to_string();
+        if self.http(
+            Reply::HistoryList(request.clone()),
+            self.root_route("sessions"),
+            None,
+            None,
+        ) {
+            self.history.listing = Some(Listing {
+                target: self.local.view.selected.clone(),
+                request,
+                result: None,
+            });
+        }
+    }
+
+    pub(super) fn history_listing(&mut self, id: String, result: Result<Value, String>) {
+        if let Some(listing) = self
+            .history
+            .listing
+            .as_mut()
+            .filter(|listing| listing.request == id)
+        {
+            listing.result = Some(Self::decode(result));
+        }
+    }
+
+    pub(super) fn begin_history(&mut self, session: &str) {
+        if let Some(id) = self.action(session, "get_messages_page", json!({"limit":128})) {
+            self.history
+                .drains
+                .insert(session.into(), PageDrain::new(id));
+        }
+    }
+
+    pub(super) fn history_http_error(&mut self, session: &str, id: &str, error: &str) -> bool {
+        self.history.forks.remove(id);
+        if let Some((_, command)) = self.history.pending.remove(id)
+            && matches!(command, "get_tree" | "get_entries")
+            && let Some(view) = self
+                .history
+                .entries
+                .as_mut()
+                .filter(|view| view.session == session)
+        {
+            view.error = Some(error.to_owned());
+        }
+        if self
+            .history
+            .drains
+            .get(session)
+            .is_some_and(|drain| drain.matches(id))
+        {
+            self.history.drains.remove(session);
+            self.action(session, "get_messages", json!({}));
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn history_event(&mut self, session: &str, event: &Value) {
+        let id = field(event, "id");
+        match field(event, "type") {
+            "host_engine_exit" => {
+                self.history.drains.remove(session);
+                self.history.forks.retain(|_, owner| owner != session);
+                let transcript = self.transcripts.entry(session.into()).or_default();
+                transcript.snapshot_ready = true;
+                transcript.notice = Some(field(event, "message").into());
+            }
+            "host_session_forked" if self.history.forks.remove(id).is_some() => {
+                match Self::decode::<Session>(Ok(event["session"].clone())) {
+                    Ok(created) => {
+                        self.history.entries = None;
+                        self.choose_session(&created);
+                        self.sessions.retain(|row| row.id != created.id);
+                        self.sessions.push(created);
+                    }
+                    Err(error) => self.error = Some(error),
+                }
+            }
+            "host_fork_error" if self.history.forks.remove(id).is_some() => {
+                self.error = Some(field(event, "message").to_owned());
+            }
+            "response" => {
+                let command = field(event, "command");
+                if command == "fork"
+                    && (event["success"] != true || event["data"]["cancelled"] == true)
+                {
+                    self.history.forks.remove(id);
+                }
+                if command == "get_messages_page"
+                    && let Some(drain) = self.history.drains.get_mut(session)
+                    && let Some(step) = drain.receive(event)
+                {
+                    match step {
+                        PageStep::Next(cursor) => {
+                            if let Some(next) =
+                                self.action(session, command, json!({"cursor":cursor,"limit":128}))
+                                && let Some(drain) = self.history.drains.get_mut(session)
+                            {
+                                drain.expect(next);
+                            }
+                        }
+                        PageStep::Complete(rows) => {
+                            self.history.drains.remove(session);
+                            self.transcripts
+                                .entry(session.into())
+                                .or_default()
+                                .replace_messages(rows);
+                        }
+                        PageStep::Fallback => {
+                            self.history.drains.remove(session);
+                            self.action(session, "get_messages", json!({}));
+                        }
+                        PageStep::Failed(error) => {
+                            self.history.drains.remove(session);
+                            let transcript = self.transcripts.entry(session.into()).or_default();
+                            transcript.notice = Some(error);
+                            // A failed snapshot still leaves retained live rows available.
+                            transcript.snapshot_ready = true;
+                        }
+                    }
+                }
+                if let Some((owner, expected)) = self.history.pending.remove(id)
+                    && owner == session
+                    && expected == command
+                {
+                    if command == "navigate_tree" {
+                        if event["success"] == true
+                            && event["data"]["cancelled"] != true
+                            && event["data"]["aborted"] != true
+                        {
+                            let draft = self.local.drafts.entry(session.into()).or_default();
+                            if draft.text.is_empty()
+                                && !field(&event["data"], "editorText").is_empty()
+                            {
+                                draft.text = field(&event["data"], "editorText").into();
+                                self.drafts_dirty = true;
+                            }
+                            self.history.entries = None;
+                            self.local.view.scroll.remove(session);
+                            self.transcript_view.reset_scroll();
+                            self.begin_history(session);
+                        }
+                    } else if let Some(view) = self.history.entries.as_mut().filter(|view| {
+                        view.session == session && view.show_tree == (command == "get_tree")
+                    }) {
+                        if event["success"] == true {
+                            view.data = Some(event["data"].clone());
+                        } else {
+                            view.error = Some(field(event, "error").to_owned());
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn open_entries(&mut self, session: &Session, tree: bool) {
+        self.history.entries = Some(Entries {
+            session: session.id.clone(),
+            name: session.name.clone(),
+            show_tree: tree,
+            data: None,
+            error: None,
+        });
+        self.entry_action(
+            &session.id,
+            if tree { "get_tree" } else { "get_entries" },
+            json!({}),
+        );
+    }
+
+    fn entry_action(&mut self, session: &str, command: &'static str, data: Value) {
+        if let Some(id) = self.action(session, command, data) {
+            self.history.pending.insert(id, (session.into(), command));
+        }
+    }
+
+    pub(super) fn fork_session(&mut self, session: &str, entry: Option<String>) {
+        if !self.history.forks.values().any(|owner| owner == session)
+            && let Some(id) = self.action(
+                session,
+                "fork",
+                entry.map_or_else(|| json!({}), |entry| json!({"entryId":entry})),
+            )
+        {
+            self.history.forks.insert(id, session.to_owned());
+        }
+    }
+
+    pub(super) fn export_session(&mut self, session: &str) {
+        self.http(
+            Reply::HistoryExport,
+            format!("/v1/sessions/{}/export", api::segment(session)),
+            None,
+            Some(json!({})),
+        );
+    }
+
+    pub(super) fn history_windows(&mut self, ctx: &egui::Context) {
+        if let Some(listing) = &self.history.listing {
+            let mut open = true;
+            let mut selected = None;
+            egui::Window::new("Import OMP history")
+                .open(&mut open)
+                .default_width(620.0)
+                .show(ctx, |ui| match &listing.result {
+                    None => {
+                        ui.label("Finding OMP sessions…");
+                    }
+                    Some(Err(error)) => {
+                        ui.label(error);
+                    }
+                    Some(Ok(result)) => {
+                        if result.truncated {
+                            ui.label("Showing the most recent matches.");
+                        }
+                        if result.sessions.is_empty() {
+                            ui.label("No OMP history found for this root.");
+                        }
+                        ScrollArea::vertical().max_height(430.0).show(ui, |ui| {
+                            for candidate in &result.sessions {
+                                ui.push_id(&candidate.id, |ui| {
+                                    ui.horizontal(|ui| {
+                                        let label = if candidate.imported_id.is_some() {
+                                            "Open"
+                                        } else {
+                                            "Import"
+                                        };
+                                        if ui.button(label).clicked() {
+                                            selected = Some((
+                                                listing.target.clone(),
+                                                candidate.path.clone(),
+                                                candidate.name.clone(),
+                                                candidate.imported_id.clone(),
+                                            ));
+                                        }
+                                        ui.label(&candidate.name).on_hover_text(&candidate.path);
+                                    });
+                                });
+                            }
+                        });
+                    }
+                });
+            if let Some((target, path, name, imported)) = selected {
+                if let Some(id) = imported {
+                    if let Some(session) = self.sessions.iter().find(|row| row.id == id).cloned() {
+                        self.choose_session(&session);
+                    } else {
+                        self.local.view.session = Some(id);
+                        self.choose_root(target);
+                        self.refresh();
+                    }
+                } else if !self.form_pending {
+                    self.form_pending = self.http(Reply::SessionCreated, "/v1/sessions", None, Some(json!({
+                        "workspace_id":target.workspace,"root_id":target.root,"name":name,"resume":path
+                    })));
+                }
+                open = false;
+            }
+            if !open {
+                self.history.listing = None;
+            }
+        }
+        if let Some(entries) = &self.history.entries {
+            let mut open = true;
+            let mut navigate = None;
+            let mut fork = None;
+            let session = entries.session.clone();
+            let enabled = !self.history.forks.values().any(|id| id == &session)
+                && !self
+                    .history
+                    .pending
+                    .values()
+                    .any(|(id, command)| id == &session && *command == "navigate_tree")
+                && self
+                    .sessions
+                    .iter()
+                    .any(|row| row.id == session && !busy(&row.status) && !row.archived);
+            egui::Window::new(if entries.show_tree {
+                "Session tree"
+            } else {
+                "Session entries"
+            })
+            .open(&mut open)
+            .default_width(660.0)
+            .show(ctx, |ui| {
+                ui.strong(&entries.name);
+                if let Some(error) = &entries.error {
+                    ui.label(error);
+                } else if let Some(data) = &entries.data {
+                    ScrollArea::vertical().max_height(510.0).show(ui, |ui| {
+                        let mut rows = Vec::new();
+                        if entries.show_tree {
+                            let mut stack = Vec::new();
+                            if let Some(nodes) = data["tree"].as_array() {
+                                stack.extend(nodes.iter().rev().map(|node| (node, 0usize)));
+                            }
+                            while let Some((node, depth)) = stack.pop() {
+                                rows.push((&node["entry"], field(node, "label"), depth));
+                                if let Some(children) = node["children"].as_array() {
+                                    stack.extend(
+                                        children.iter().rev().map(|node| (node, depth + 1)),
+                                    );
+                                }
+                            }
+                        } else if let Some(items) = data["entries"].as_array() {
+                            rows.extend(items.iter().map(|entry| (entry, "", 0)));
+                        }
+                        if rows.is_empty() {
+                            ui.label("No entries.");
+                        }
+                        for (entry, label, depth) in rows {
+                            let id = field(entry, "id");
+                            ui.push_id(id, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.add_space(depth.min(10) as f32 * 11.0);
+                                    if !id.is_empty() && entries.show_tree {
+                                        if ui
+                                            .add_enabled(
+                                                enabled && data["leafId"] != id,
+                                                Button::new("Go to"),
+                                            )
+                                            .clicked()
+                                        {
+                                            navigate = Some(id.to_owned());
+                                        }
+                                        if ui.add_enabled(enabled, Button::new("Fork")).clicked() {
+                                            fork = Some(id.to_owned());
+                                        }
+                                    }
+                                    let kind = entry["message"]["role"]
+                                        .as_str()
+                                        .unwrap_or_else(|| field(entry, "type"));
+                                    let active = if data["leafId"] == id {
+                                        " (current)"
+                                    } else {
+                                        ""
+                                    };
+                                    let text = Message::from_wire(&entry["message"]).text;
+                                    let excerpt: String = text.chars().take(95).collect();
+                                    ui.label(format!("{kind}{active} {label} {excerpt}"))
+                                        .on_hover_text(id);
+                                });
+                            });
+                        }
+                    });
+                } else {
+                    ui.label("Loading…");
+                }
+            });
+            if !open {
+                self.history.entries = None;
+            }
+            if let Some(id) = navigate {
+                self.entry_action(&session, "navigate_tree", json!({"entryId":id}));
+            }
+            if let Some(id) = fork {
+                self.fork_session(&session, Some(id));
+            }
+        }
+    }
+}

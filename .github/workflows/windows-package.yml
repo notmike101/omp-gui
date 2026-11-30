@@ -28,6 +28,9 @@ jobs:
           cargo clippy --locked --all-targets -- -D warnings
           if ($LASTEXITCODE -ne 0) { throw 'Clippy failed.' }
           cargo test --locked
+          if ($LASTEXITCODE -ne 0) { throw 'Rust tests failed.' }
+          node --check mobile/app.js
+          if ($LASTEXITCODE -ne 0) { throw 'Mobile client syntax check failed.' }
       - name: Fetch pinned packaging and test dependencies
         run: |
           $nsis = Join-Path $env:RUNNER_TEMP 'nsis-3.12.zip'
@@ -48,10 +51,18 @@ jobs:
           ./scripts/package.ps1 -MakeNsis (Join-Path $env:RUNNER_TEMP 'nsis-3.12/makensis.exe')
       - name: Verify Windows packages
         run: |
-          ./packaging/test-package.ps1 -PackageDir dist -BinDir target/x86_64-pc-windows-msvc/release -InstallerLifecycle -EnginePath (Join-Path $env:RUNNER_TEMP 'omp.exe')
+          $bins = (Resolve-Path 'target/x86_64-pc-windows-msvc/release').Path
+          $guide = (Resolve-Path 'docs/install.md').Path
+          $previous = Join-Path $env:RUNNER_TEMP 'omp-gui-upgrade-fixture.exe'
+          & (Join-Path $env:RUNNER_TEMP 'nsis-3.12/makensis.exe') /WX /DAPP_VERSION=0.0.9 "/DBIN_DIR=$bins" "/DINSTALL_DOC=$guide" "/DOUTPUT_FILE=$previous" packaging/installer.nsi
+          if ($LASTEXITCODE -ne 0) { throw 'Synthetic upgrade fixture build failed.' }
+          ./packaging/test-package.ps1 -PackageDir dist -BinDir $bins -InstallerLifecycle -PreviousInstaller $previous -EnginePath (Join-Path $env:RUNNER_TEMP 'omp.exe')
           python tests/host_e2e.py target/x86_64-pc-windows-msvc/release/omp-host.exe (Join-Path $env:RUNNER_TEMP 'omp.exe')
           if ($LASTEXITCODE -ne 0) { throw 'OMP end-to-end check failed.' }
           python tests/checkouts_e2e.py target/x86_64-pc-windows-msvc/release/omp-host.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Checkout end-to-end check failed.' }
+          python tests/review_e2e.py target/x86_64-pc-windows-msvc/release/omp-host.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Review end-to-end check failed.' }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: omp-gui-windows-x64

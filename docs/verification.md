@@ -27,3 +27,29 @@ py -3 tests/checkouts_e2e.py "$bins/omp-host.exe"
 The tests use generated files and a synthetic model. They establish the OMP integration boundary and local host lifecycle. Cloud provider sign-in, production endpoint behavior, a separate clean Windows OS profile, screen-reader and CJK IME checks, transcript benchmarks, and the complete parity scenarios remain open. See [capabilities](capabilities.md) for individual surfaces.
 
 One local release-package smoke run measured 2,059 ms from standalone host launch to authenticated `hello`, and 1,406 ms from desktop launch to its sibling host's authenticated `hello`. Each run used new synthetic app data and the installed OMP 19.3.0 version probe. The measurements include polling and HTTP-client overhead. Windows file caches were neither cleared nor calibrated.
+
+## November 30 integration
+
+Verified with Windows 11 Pro x64 build 26300, Rust 1.96.0, OMP 19.3.0 and synthetic projects. The host and review harnesses passed with release-mode executables. The pinned engine came from the official Windows x64 distribution and OMP made real requests to a disposable OpenAI-compatible model server.
+
+| Scenario | New observations |
+| --- | --- |
+| OMP history and transport | Negotiated stdio RPC v2. Paged canonical messages, forked a settled session, exported upstream HTML, removed an actual queued follow-up, and kept a shared host draft through a forced restart. The original canonical transcript remained readable by CLI after desktop detach. |
+| Files, review and roots | Windows checkout tests verified same-basename isolation, fresh revision checks, a real editor argument with spaces, staged/unstaged and hunk changes, renames, binary patches, oversized diff truncation and search exclusion of out-of-root junctions. |
+| Update and provider checks | The host's live GitHub Releases check reported installed and current stable OMP 19.3.0. The official asset verification-and-probe test passed after downloading the exact x64 executable. The real OMP provider fixture exercised custom credential create, replace and remove and a minimal connection check against synthetic success and failure responses. |
+| Management | Real OMP fixture confirmed skill discovery, scoped settings and roles, resource write and revision handling, MCP config preservation and local marketplace package lifecycle. MCP connection status, reconnect and tool visibility are open. |
+| Native desktop | The Windows window restored two unsent drafts, active selection, theme, split review and virtual transcript position. A shared-draft collision preserved local text until explicitly resolved. Keyboard checks exercised the palette, transcript search, clipboard image and send. The 2,400-message synthetic transcript loaded 19 pages in 1.69 seconds from first to final page request. This measures history fetch, with separate observation of responsive scrolling and search. Compared native 1383 × 891 light and 823 × 891 dark captures against the workspace references. Screenshots are local, outside Git. |
+| Browser | Desktop Chrome at mobile widths exercised the real host and OMP for scoped session actions, attached images, paged history, export, fork, resources, queue operations, a spaced editor path and custom provider operations. The model fixture received exactly one check request using the rotated credential. A browser fixture separately covered stale-token and discard UI; the Windows host verified real Git mutations. |
+| Remote and WSL | Real loopback host/desktop/OMP test passed detach, lost response and reconnect, racing answers, independent Admin and Terminal revocation, and device revocation. WSL discovery stalled at the OS boundary and the native host returned a deadline error. Android Studio booted the AVD and the LAN TLS proxy started. Execution review blocked the test CA transfer and Settings launch before Chrome navigation. [LAN and loopback acceptance](remote-acceptance.md) |
+
+```powershell
+$env:OMP_GUI_PROVIDER_TEST_OMP = (Get-Command omp.exe).Source
+$env:OMP_GUI_MANAGEMENT_ENGINE = $env:OMP_GUI_PROVIDER_TEST_OMP
+$env:OMP_GUI_MANAGEMENT_FIXTURES = '<writable disposable directory outside the personal user profile>'
+cargo test --locked --all-targets
+cargo test --locked --lib management::real_omp_management_fixture -- --ignored --exact
+cargo test --locked --lib install::tests::official_release_installs_and_probes -- --ignored --exact
+$bins = 'target/x86_64-pc-windows-msvc/release'
+py -3 -B tests/review_e2e.py "$bins/omp-host.exe"
+py -3 -B tests/remote_e2e.py $bins $env:OMP_GUI_PROVIDER_TEST_OMP
+```

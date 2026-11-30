@@ -33,6 +33,9 @@ pub(super) struct ProviderWindow {
     context_window: u32,
     max_tokens: u32,
     confirmed: bool,
+    check_model: String,
+    check_confirmed: bool,
+    check_status: Option<String>,
 }
 
 impl ProviderWindow {
@@ -43,6 +46,20 @@ impl ProviderWindow {
             Err(error) => self.error = Some(error),
         }
     }
+
+    pub(super) fn apply_check(&mut self, result: Result<Value, String>) {
+        self.loading = false;
+        match result {
+            Ok(value) if value["ok"] == true => {
+                self.check_status = Some(format!(
+                    "OMP received a response from {}",
+                    value["model"].as_str().unwrap_or(&self.check_model)
+                ));
+            }
+            Ok(_) => self.error = Some("The host returned no provider check result".into()),
+            Err(error) => self.error = Some(error),
+        }
+    }
 }
 
 impl Desktop {
@@ -50,7 +67,7 @@ impl Desktop {
         if self.providers.as_ref().is_some_and(|item| item.loading) {
             return;
         }
-        let target = self.selected.clone();
+        let target = self.local.view.selected.clone();
         let loading = self.enqueue(Request::Http {
             reply: Reply::Providers,
             path: "/v1/providers".into(),
@@ -71,6 +88,9 @@ impl Desktop {
             context_window: 128_000,
             max_tokens: 8_192,
             confirmed: false,
+            check_model: String::new(),
+            check_confirmed: false,
+            check_status: None,
         });
     }
 
@@ -89,7 +109,23 @@ impl Desktop {
                     ui.label(RichText::new("Available model selectors").color(super::render::tint(ui, MUTED)));
                     ScrollArea::vertical().max_height(150.0).show(ui, |ui| {
                         for model in &catalog.models {
-                            ui.label(format!("{} / {}", model.provider, model.id)).on_hover_text(&model.selector);
+                            if ui.selectable_label(view.check_model == model.selector, format!("{} / {}", model.provider, model.id)).clicked() {
+                                view.check_model.clone_from(&model.selector);
+                                view.check_confirmed = false;
+                                view.check_status = None;
+                            }
+                        }
+                    });
+                }
+                if let Some(status) = &view.check_status { ui.label(status); }
+                if view.catalog.as_ref().is_some_and(|catalog| catalog.models.iter().any(|model| model.selector == view.check_model)) {
+                    ui.add_enabled_ui(!view.loading, |ui| {
+                        ui.checkbox(&mut view.check_confirmed, "Send a small model request, which may incur charges");
+                        if ui.add_enabled(view.check_confirmed, Button::new("Check selected model")).clicked() {
+                            request = Some((Reply::ProviderChecked, json!({
+                                "workspace_id": view.target.workspace, "root_id": view.target.root,
+                                "model": view.check_model, "confirmed": true,
+                            })));
                         }
                     });
                 }
@@ -129,9 +165,16 @@ impl Desktop {
                 });
             });
         if let Some((reply, payload)) = request {
+            let path = if matches!(reply, Reply::ProviderChecked) {
+                "/v1/providers/check"
+            } else {
+                "/v1/providers/custom"
+            };
             view.confirmed = false;
+            view.check_confirmed = false;
+            view.check_status = None;
             view.error = None;
-            view.loading = self.http(reply, "/v1/providers/custom", None, Some(payload));
+            view.loading = self.http(reply, path, None, Some(payload));
         }
         if open || view.loading {
             self.providers = Some(view);

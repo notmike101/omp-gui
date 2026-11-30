@@ -14,25 +14,33 @@ use super::{
 
 impl Desktop {
     pub(super) fn draw(&mut self, ui: &mut Ui) {
+        self.palette_shortcuts(ui.ctx());
         let compact = ui.available_width() < 980.0;
-        let navigator_visible = self.navigator_open && !(compact && self.side_open);
+        let navigator_visible =
+            self.local.view.navigator_open && !(compact && self.local.view.side_open);
         Panel::top("app-bar")
             .exact_size(48.0)
             .frame(render::frame(ui, SIDEBAR, 10))
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
                     if ui.selectable_label(navigator_visible, "Projects").clicked() {
-                        self.navigator_open = !navigator_visible;
-                        if compact && self.navigator_open {
-                            self.side_open = false;
+                        self.local.view.navigator_open = !navigator_visible;
+                        if compact && self.local.view.navigator_open {
+                            self.local.view.side_open = false;
                         }
                     }
                     ui.label(RichText::new("OMP GUI").strong().size(16.0));
+                    if ui.button("Palette").on_hover_text("Ctrl+K").clicked() {
+                        self.open_palette();
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.selectable_label(self.side_open, "Side pane").clicked() {
-                            self.side_open = !self.side_open;
-                            if compact && self.side_open {
-                                self.navigator_open = false;
+                        if ui
+                            .selectable_label(self.local.view.side_open, "Side pane")
+                            .clicked()
+                        {
+                            self.local.view.side_open = !self.local.view.side_open;
+                            if compact && self.local.view.side_open {
+                                self.local.view.navigator_open = false;
                             }
                             self.refresh_side();
                         }
@@ -50,12 +58,24 @@ impl Desktop {
                             }
                             if ui
                                 .add_enabled(
-                                    self.hello.is_some() && !self.selected.root.is_empty(),
+                                    self.hello.is_some()
+                                        && !self.local.view.selected.root.is_empty(),
                                     Button::new("Providers"),
                                 )
                                 .clicked()
                             {
                                 self.open_providers();
+                                ui.close();
+                            }
+                            if ui
+                                .add_enabled(
+                                    self.hello.is_some()
+                                        && !self.local.view.selected.root.is_empty(),
+                                    Button::new("OMP configuration…"),
+                                )
+                                .clicked()
+                            {
+                                self.open_management();
                                 ui.close();
                             }
                             if ui
@@ -67,7 +87,7 @@ impl Desktop {
                             }
                             if ui
                                 .add_enabled(
-                                    !self.selected.root.is_empty(),
+                                    !self.local.view.selected.root.is_empty(),
                                     Button::new("Worktrees"),
                                 )
                                 .clicked()
@@ -90,12 +110,16 @@ impl Desktop {
                         });
                         ui.menu_button("Theme", |ui| {
                             for (label, theme) in [
-                                ("System", egui::ThemePreference::System),
-                                ("Light", egui::ThemePreference::Light),
-                                ("Dark", egui::ThemePreference::Dark),
+                                ("System", super::state::Theme::System),
+                                ("Light", super::state::Theme::Light),
+                                ("Dark", super::state::Theme::Dark),
                             ] {
-                                if ui.button(label).clicked() {
-                                    ui.ctx().set_theme(theme);
+                                if ui
+                                    .selectable_label(self.local.view.theme == theme, label)
+                                    .clicked()
+                                {
+                                    self.local.view.theme = theme;
+                                    ui.ctx().set_theme(theme.preference());
                                     ui.close();
                                 }
                             }
@@ -149,8 +173,23 @@ impl Desktop {
                 self.error = None;
             }
         }
-        let terminal_expanded =
-            self.side_open && self.side_tab == SideTab::Terminal && self.terminals.expanded;
+        if let Some(path) = &self.export_saved {
+            let mut close = false;
+            Panel::top("export-saved")
+                .frame(render::frame(ui, CARD, 8))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        close = ui.small_button("Dismiss").clicked();
+                        ui.label(format!("Export saved to {}", path.display()));
+                    });
+                });
+            if close {
+                self.export_saved = None;
+            }
+        }
+        let terminal_expanded = self.local.view.side_open
+            && self.local.view.side_tab == SideTab::Terminal
+            && self.terminals.expanded;
         if navigator_visible {
             Panel::left("navigator")
                 .default_size(230.0)
@@ -159,7 +198,7 @@ impl Desktop {
                 .frame(render::frame(ui, SIDEBAR, 12))
                 .show(ui, |ui| self.navigator(ui));
         }
-        if self.side_open && !terminal_expanded {
+        if self.local.view.side_open && !terminal_expanded {
             Panel::right("side-pane")
                 .default_size(370.0)
                 .size_range(260.0..=(ui.available_width() - 400.0).clamp(260.0, 510.0))
@@ -201,7 +240,7 @@ impl Desktop {
         });
         if ui
             .add_enabled(
-                self.hello.is_some() && !self.selected.root.is_empty(),
+                self.hello.is_some() && !self.local.view.selected.root.is_empty(),
                 Button::new(RichText::new("+ New session").color(super::render::tint(ui, ACCENT)))
                     .min_size(egui::vec2(ui.available_width(), 32.0)),
             )
@@ -214,11 +253,25 @@ impl Desktop {
                 context: Default::default(),
             });
         }
+        if ui
+            .add_enabled(
+                self.hello.is_some() && !self.local.view.selected.root.is_empty(),
+                Button::new("Import history…"),
+            )
+            .clicked()
+        {
+            self.browse_history();
+        }
         ui.add_space(5.0);
         let mut root_selection = None;
         let mut session_selection = None;
         let mut edit_workspace = None;
-        ScrollArea::vertical().show(ui, |ui| {
+        let mut area = ScrollArea::vertical();
+        if !self.workspaces.is_empty() && !self.navigator_restored {
+            self.navigator_restored = true;
+            area = area.vertical_scroll_offset(self.local.view.navigator_scroll);
+        }
+        let navigation = area.show(ui, |ui| {
             if self.workspaces.is_empty() {
                 ui.label(
                     RichText::new("Add a workspace to get started.")
@@ -246,8 +299,9 @@ impl Desktop {
                                         .file_name()
                                         .and_then(|name| name.to_str())
                                         .unwrap_or(&root.path);
-                                    let selected = self.selected.workspace == workspace.id
-                                        && self.selected.root == root.id;
+                                    let selected = self.local.view.selected.workspace
+                                        == workspace.id
+                                        && self.local.view.selected.root == root.id;
                                     if row(ui, selected, &format!("▱  {label}"))
                                         .on_hover_text(format!(
                                             "{} · {}",
@@ -265,7 +319,7 @@ impl Desktop {
                                             session.workspace_id == workspace.id
                                                 && session.root_id == root.id
                                         }) {
-                                            let selected = self.session.as_deref()
+                                            let selected = self.local.view.session.as_deref()
                                                 == Some(session.id.as_str());
                                             let label = format!(
                                                 "{}  {}{}",
@@ -294,8 +348,11 @@ impl Desktop {
                 ui.add_space(6.0);
             }
         });
+        if !self.workspaces.is_empty() {
+            self.local.view.navigator_scroll = navigation.state.clamped_offset().y;
+        }
         if let Some(root) = root_selection {
-            self.session = None;
+            self.local.view.session = None;
             self.auto_select = false;
             self.choose_root(root);
         }
@@ -309,6 +366,8 @@ impl Desktop {
 
     fn conversation(&mut self, ui: &mut Ui) {
         let session = self
+            .local
+            .view
             .session
             .as_ref()
             .and_then(|id| self.sessions.iter().find(|session| &session.id == id))
@@ -318,7 +377,7 @@ impl Desktop {
                 ui.label(
                     RichText::new(if self.connecting {
                         "Connecting to OMP host…"
-                    } else if self.selected.root.is_empty() {
+                    } else if self.local.view.selected.root.is_empty() {
                         "Choose a workspace"
                     } else {
                         "Choose a session or start a new one"
@@ -406,6 +465,43 @@ impl Desktop {
                                 self.hydrate(&session.id);
                                 ui.close();
                             }
+                            if !session.archived {
+                                if ui
+                                    .add_enabled(
+                                        !busy(&session.status),
+                                        Button::new("Resume / retry"),
+                                    )
+                                    .clicked()
+                                {
+                                    self.action(&session.id, "resume", json!({}));
+                                    ui.close();
+                                }
+                                if ui.button("Session tree…").clicked() {
+                                    self.open_entries(&session, true);
+                                    ui.close();
+                                }
+                                if ui.button("Session entries…").clicked() {
+                                    self.open_entries(&session, false);
+                                    ui.close();
+                                }
+                                if ui
+                                    .add_enabled(
+                                        !busy(&session.status),
+                                        Button::new("Fork session"),
+                                    )
+                                    .clicked()
+                                {
+                                    self.fork_session(&session.id, None);
+                                    ui.close();
+                                }
+                            }
+                            if ui
+                                .add_enabled(!busy(&session.status), Button::new("Export HTML…"))
+                                .clicked()
+                            {
+                                self.export_session(&session.id);
+                                ui.close();
+                            }
                             if ui.button("Compact context").clicked() {
                                 self.action(&session.id, "compact", json!({}));
                                 ui.close();
@@ -426,8 +522,14 @@ impl Desktop {
                                 ui.close();
                             }
                         });
-                        if ui.selectable_label(self.event_log, "Events").clicked() {
-                            self.event_log = !self.event_log;
+                        if ui.small_button("Find").on_hover_text("Ctrl+F").clicked() {
+                            self.open_find();
+                        }
+                        if ui
+                            .selectable_label(self.local.view.event_log, "Events")
+                            .clicked()
+                        {
+                            self.local.view.event_log = !self.local.view.event_log;
                         }
                     });
                 });
@@ -449,83 +551,7 @@ impl Desktop {
                     attached,
                 );
             });
-        render::frame(ui, BASE, 18).show(ui, |ui| {
-            let Some(transcript) = self.transcripts.get(&session.id) else {
-                return;
-            };
-            if transcript.gap {
-                ui.label(
-                    RichText::new("Some events expired. Recovering history from OMP.")
-                        .small()
-                        .color(super::render::tint(ui, MUTED)),
-                );
-            }
-            if let Some(notice) = &transcript.notice {
-                ui.label(RichText::new(notice).color(super::render::tint(ui, ACCENT)));
-            }
-            ScrollArea::vertical()
-                .id_salt((&session.id, self.event_log))
-                .stick_to_bottom(true)
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    if self.event_log {
-                        for (seq, event) in &transcript.events {
-                            egui::CollapsingHeader::new(format!("{seq}  {}", field(event, "type")))
-                                .show(ui, |ui| {
-                                    ScrollArea::horizontal().show(ui, |ui| {
-                                        render::code(
-                                            ui,
-                                            &serde_json::to_string_pretty(event)
-                                                .unwrap_or_default(),
-                                            false,
-                                        )
-                                    });
-                                });
-                        }
-                    } else {
-                        if transcript.messages.is_empty() {
-                            ui.label(
-                                RichText::new("Send a prompt to begin.")
-                                    .color(super::render::tint(ui, MUTED)),
-                            );
-                        }
-                        for (index, message) in transcript.messages.iter().enumerate() {
-                            if message.text.is_empty() && message.details.is_empty() {
-                                continue;
-                            }
-                            ui.push_id(index, |ui| {
-                                let (role, color) = match message.role.as_str() {
-                                    "user" => ("You", MUTED),
-                                    "assistant" => ("OMP", ACCENT),
-                                    "toolResult" => ("Tool result", MUTED),
-                                    "" => ("Message", MUTED),
-                                    other => (other, MUTED),
-                                };
-                                ui.label(
-                                    RichText::new(role)
-                                        .small()
-                                        .strong()
-                                        .color(render::tint(ui, color)),
-                                );
-                                if message.role == "user" {
-                                    render::card(ui, CARD, 12).show(ui, |ui| {
-                                        ui.set_min_width(ui.available_width());
-                                        render::text(ui, &message.text);
-                                    });
-                                } else if message.role == "toolResult" {
-                                    detail(ui, "Output", &message.text);
-                                } else {
-                                    render::markdown(ui, &message.text);
-                                }
-                                for (title, content) in &message.details {
-                                    detail(ui, title, content);
-                                }
-                                ui.add_space(14.0);
-                            });
-                        }
-                    }
-                });
-        });
+        render::frame(ui, BASE, 18).show(ui, |ui| self.show_transcript(ui, &session.id));
         self.extension_dialog(ui.ctx(), &session.id);
     }
 
@@ -537,7 +563,9 @@ impl Desktop {
         model: Option<&Value>,
         attached: bool,
     ) {
+        self.shared_draft_ui(ui, session);
         let mut submit = false;
+        let mut attachment = None;
         let mut abort = false;
         let mut action = None;
         let pending = self.pending.values().any(|(id, _)| id == session);
@@ -549,18 +577,131 @@ impl Desktop {
             .map(model_name)
             .unwrap_or("Model");
         render::card(ui, CARD, 12).show(ui, |ui| {
-            let draft = self.drafts.entry(session.to_owned()).or_default();
-            let response = ui.add(
-                TextEdit::multiline(draft)
-                    .id_salt((session, "composer"))
-                    .desired_rows(3)
-                    .desired_width(f32::INFINITY)
-                    .frame(egui::Frame::NONE)
-                    .hint_text("Ask OMP about this workspace…"),
-            );
+            if let Some(transcript) =
+                transcript.filter(|item| item.queued.iter().any(|queue| !queue.is_empty()))
+            {
+                egui::CollapsingHeader::new("Queued messages")
+                    .id_salt((session, "queue"))
+                    .show(ui, |ui| {
+                        ScrollArea::vertical().max_height(130.0).show(ui, |ui| {
+                            for (queue_index, queue) in transcript.queued.iter().enumerate() {
+                                let (kind, label) =
+                                    [("steering", "Steering"), ("followUp", "Follow-up")]
+                                        [queue_index];
+                                for (index, message) in queue.iter().enumerate() {
+                                    ui.push_id((kind, index), |ui| {
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.label(format!(
+                                                "{label} · {}",
+                                                message.chars().take(180).collect::<String>()
+                                            ))
+                                            .on_hover_text(message);
+                                            if ui
+                                                .add_enabled(
+                                                    connected && attached,
+                                                    Button::new("Remove"),
+                                                )
+                                                .clicked()
+                                            {
+                                                action = Some((
+                                                    "remove_queued_message",
+                                                    json!({"queue": kind, "message": message}),
+                                                ));
+                                            }
+                                            if queue_index == 1
+                                                && ui
+                                                    .add_enabled(
+                                                        connected && attached,
+                                                        Button::new("Steer now"),
+                                                    )
+                                                    .clicked()
+                                            {
+                                                action = Some((
+                                                    "promote_queued_message",
+                                                    json!({"message": message}),
+                                                ));
+                                            }
+                                        });
+                                    });
+                                }
+                            }
+                        });
+                        if ui
+                            .add_enabled(
+                                connected && attached && busy(status),
+                                Button::new("Stop and deliver queue"),
+                            )
+                            .clicked()
+                        {
+                            action = Some(("abort_and_deliver_queue", json!({})));
+                        }
+                    });
+            }
+            let draft = self.local.drafts.entry(session.to_owned()).or_default();
+            let response = ScrollArea::vertical()
+                .id_salt((session, "composer-scroll"))
+                .max_height(130.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.add(
+                        TextEdit::multiline(&mut draft.text)
+                            .id_salt((session, "composer"))
+                            .desired_rows(3)
+                            .desired_width(f32::INFINITY)
+                            .frame(egui::Frame::NONE)
+                            .hint_text("Ask OMP about this workspace…"),
+                    )
+                })
+                .inner;
+            if std::mem::take(&mut self.focus_composer) {
+                response.request_focus();
+            }
+            self.drafts_dirty |= response.changed();
+            if response.has_focus()
+                && !self.native.busy()
+                && ui.input_mut(|input| {
+                    input.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, Key::V)
+                })
+            {
+                attachment = Some(true);
+            }
+            let mut remove = None;
+            if !draft.images.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    for (index, image) in draft.images.iter().enumerate() {
+                        if ui
+                            .small_button(format!("{} ×", image.name))
+                            .on_hover_text("Remove attachment")
+                            .clicked()
+                        {
+                            remove = Some(index);
+                        }
+                    }
+                });
+            }
+            if let Some(index) = remove {
+                draft.images.remove(index);
+                self.drafts_dirty = true;
+            }
             let keyboard = response.has_focus()
                 && ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, Key::Enter));
             ui.horizontal_wrapped(|ui| {
+                ui.add_enabled_ui(!self.native.busy(), |ui| {
+                    ui.menu_button("Attach image", |ui| {
+                        if ui.button("Choose image…").clicked() {
+                            attachment = Some(false);
+                            ui.close();
+                        }
+                        if ui
+                            .button("Paste image from clipboard")
+                            .on_hover_text("Ctrl+Shift+V in the composer")
+                            .clicked()
+                        {
+                            attachment = Some(true);
+                            ui.close();
+                        }
+                    });
+                });
                 egui::ComboBox::from_id_salt("send mode")
                     .selected_text(mode_name(self.mode))
                     .show_ui(ui, |ui| {
@@ -623,7 +764,10 @@ impl Desktop {
                                         .on_hover_text(field(command, "description"))
                                         .clicked()
                                 {
-                                    draft.push_str(&format!("/{} ", name.trim_start_matches('/')));
+                                    draft
+                                        .text
+                                        .push_str(&format!("/{} ", name.trim_start_matches('/')));
+                                    self.drafts_dirty = true;
                                     ui.close();
                                 }
                             }
@@ -638,7 +782,7 @@ impl Desktop {
                 } else {
                     MUTED
                 }));
-                let enabled = connected && !pending && !draft.trim().is_empty();
+                let enabled = connected && !pending && !draft.is_empty();
                 let send = Button::new(
                     RichText::new(if pending { "Sending…" } else { "Send" })
                         .strong()
@@ -652,6 +796,9 @@ impl Desktop {
                     || (enabled && keyboard);
             });
         });
+        if let Some(clipboard) = attachment {
+            self.attach_image(ui.ctx(), session.to_owned(), clipboard);
+        }
         if submit {
             self.submit_message(session);
         }
@@ -667,7 +814,7 @@ impl Desktop {
     }
 
     fn side(&mut self, ui: &mut Ui) {
-        let mut requested = self.side_tab;
+        let mut requested = self.local.view.side_tab;
         let mut refresh = false;
         ui.horizontal(|ui| {
             ui.selectable_value(&mut requested, SideTab::Review, "Review");
@@ -676,14 +823,14 @@ impl Desktop {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 refresh = ui
                     .add_enabled(
-                        !self.selected.root.is_empty() && !self.loading_side,
+                        !self.local.view.selected.root.is_empty() && !self.loading_side,
                         Button::new("Refresh"),
                     )
                     .clicked();
             });
         });
-        if refresh || requested != self.side_tab {
-            self.side_tab = requested;
+        if refresh || requested != self.local.view.side_tab {
+            self.local.view.side_tab = requested;
             self.refresh_side();
         }
         ui.separator();
@@ -697,7 +844,7 @@ impl Desktop {
                     .color(super::render::tint(ui, MUTED)),
             );
         }
-        if self.selected.root.is_empty() {
+        if self.local.view.selected.root.is_empty() {
             ui.label(
                 RichText::new("Select a root to inspect its files and changes.")
                     .color(super::render::tint(ui, MUTED)),
@@ -705,7 +852,8 @@ impl Desktop {
             return;
         }
         let mut index_change = None;
-        match self.side_tab {
+        let mut review_selection = None;
+        match self.local.view.side_tab {
             SideTab::Review => {
                 if let Some(review) = &self.review {
                     ui.label(
@@ -727,16 +875,58 @@ impl Desktop {
                                 .show(ui, |ui| render::code(ui, &review.status, false));
                         });
                     }
-                    ui.horizontal(|ui| {
-                        ui.selectable_value(&mut self.staged, false, "Unstaged");
-                        ui.selectable_value(&mut self.staged, true, "Staged");
-                        let diff = if self.staged {
-                            &review.staged
-                        } else {
-                            &review.diff
-                        };
+                    if !review.files.is_empty() {
+                        egui::ComboBox::from_id_salt("review-file")
+                            .selected_text(
+                                self.review_file_path
+                                    .as_deref()
+                                    .unwrap_or("All changed files"),
+                            )
+                            .truncate()
+                            .show_ui(ui, |ui| {
+                                if ui
+                                    .selectable_label(
+                                        self.review_file_path.is_none(),
+                                        "All changed files",
+                                    )
+                                    .clicked()
+                                {
+                                    review_selection = Some(None);
+                                }
+                                for file in &review.files {
+                                    let label =
+                                        format!("{}{}  {}", file.index, file.worktree, file.path);
+                                    if ui
+                                        .selectable_label(
+                                            self.review_file_path.as_deref() == Some(&file.path),
+                                            label,
+                                        )
+                                        .on_hover_text(
+                                            file.old_path.as_deref().unwrap_or(&file.path),
+                                        )
+                                        .clicked()
+                                    {
+                                        review_selection = Some(Some(file.path.clone()));
+                                    }
+                                }
+                            });
+                    }
+                    if review.truncated && self.review_file_path.is_none() {
+                        ui.label("Combined diff limited. Select a file for its complete diff.");
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        ui.selectable_value(&mut self.local.view.staged, false, "Unstaged");
+                        ui.selectable_value(&mut self.local.view.staged, true, "Staged");
+                        let diff =
+                            review_diff(review, self.file_review.as_ref(), self.local.view.staged);
+                        if ui
+                            .selectable_label(self.local.view.split_diff, "Split")
+                            .clicked()
+                        {
+                            self.local.view.split_diff = !self.local.view.split_diff;
+                        }
                         if ui.small_button("Copy diff").clicked() {
-                            ui.ctx().copy_text(diff.clone());
+                            ui.ctx().copy_text(diff.to_owned());
                         }
                     });
                     egui::CollapsingHeader::new("Stage or unstage a file").show(ui, |ui| {
@@ -762,26 +952,62 @@ impl Desktop {
                             }
                         });
                     });
-                    let diff = if self.staged {
-                        &review.staged
-                    } else {
-                        &review.diff
-                    };
+                    if let Some(file) = &self.file_review {
+                        if file.file.binary {
+                            ui.label("Binary file");
+                        }
+                        for hunk in file.hunks.iter().filter(|hunk| {
+                            hunk.side
+                                == if self.local.view.staged {
+                                    "index"
+                                } else {
+                                    "worktree"
+                                }
+                        }) {
+                            ui.horizontal(|ui| {
+                                let (kind, label) = if self.local.view.staged { ("unstage", "Unstage hunk") } else { ("stage", "Stage hunk") };
+                                if ui.add_enabled(!self.loading_side, Button::new(label)).clicked() {
+                                    index_change = Some(json!({"kind":kind,"path":file.file.path,"token":file.token,"hunk":hunk.id}));
+                                }
+                                ui.add(Label::new(&hunk.header).truncate());
+                            });
+                        }
+                    }
+                    let diff =
+                        review_diff(review, self.file_review.as_ref(), self.local.view.staged);
                     if diff.trim().is_empty() {
                         ui.label(
                             RichText::new("No changes in this view.")
                                 .color(super::render::tint(ui, MUTED)),
                         );
                     } else {
-                        ScrollArea::both()
-                            .id_salt(("git-diff", self.staged))
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| render::code(ui, diff, true));
+                        let area = if self.local.view.split_diff {
+                            ScrollArea::vertical()
+                        } else {
+                            ScrollArea::both()
+                        };
+                        area.id_salt((
+                            "git-diff",
+                            &self.local.view.selected.root,
+                            self.local.view.staged,
+                            self.local.view.split_diff,
+                        ))
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            if self.local.view.split_diff {
+                                render::split_diff(ui, &render::split_rows(diff));
+                            } else {
+                                render::code(ui, diff, true);
+                            }
+                        });
                     }
                 }
             }
             SideTab::Files => self.files(ui),
             SideTab::Terminal => self.terminal_ui(ui),
+        }
+        if let Some(path) = review_selection {
+            self.load_review_file(path);
         }
         if let Some(payload) = index_change {
             self.request_number += 1;
@@ -790,8 +1016,8 @@ impl Desktop {
                 Reply::Review(self.request_number),
                 format!(
                     "/v1/workspaces/{}/roots/{}/review",
-                    api::segment(&self.selected.workspace),
-                    api::segment(&self.selected.root),
+                    api::segment(&self.local.view.selected.workspace),
+                    api::segment(&self.local.view.selected.root),
                 ),
                 None,
                 Some(payload),
@@ -800,7 +1026,8 @@ impl Desktop {
     }
 
     fn files(&mut self, ui: &mut Ui) {
-        let mut next_path = None;
+        let search_pick = self.file_search(ui);
+        let mut next_path = search_pick.as_ref().map(|(path, _)| path.clone());
         let mut editor_path = None;
         ui.horizontal(|ui| {
             if !self.file_path.is_empty() && ui.button("Up").clicked() {
@@ -855,8 +1082,12 @@ impl Desktop {
                 if let Some(root) = self
                     .workspaces
                     .iter()
-                    .find(|item| item.id == self.selected.workspace)
-                    .and_then(|item| item.roots.iter().find(|root| root.id == self.selected.root))
+                    .find(|item| item.id == self.local.view.selected.workspace)
+                    .and_then(|item| {
+                        item.roots
+                            .iter()
+                            .find(|root| root.id == self.local.view.selected.root)
+                    })
                     && ui.small_button("Copy qualified path").clicked()
                 {
                     let qualified = if root.environment == "windows" {
@@ -895,7 +1126,7 @@ impl Desktop {
         }
         if let Some(path) = next_path {
             self.file_path = path;
-            self.editor_line = 1;
+            self.editor_line = search_pick.map_or(1, |(_, line)| line);
             self.files = None;
             self.refresh_side();
         }
@@ -904,8 +1135,8 @@ impl Desktop {
                 Reply::EditorOpened,
                 format!(
                     "/v1/workspaces/{}/roots/{}/editor",
-                    api::segment(&self.selected.workspace),
-                    api::segment(&self.selected.root)
+                    api::segment(&self.local.view.selected.workspace),
+                    api::segment(&self.local.view.selected.root)
                 ),
                 None,
                 Some(json!({"path":path,"line":self.editor_line})),
@@ -965,17 +1196,17 @@ impl Desktop {
                         input(ui, "Session name", name);
                         input(ui, "OMP session path to resume (optional)", resume);
                         input(ui, "Model selector (optional, provider/id)", model);
-                        if let Some(ws) = self.workspaces.iter().find(|ws| ws.id == self.selected.workspace) {
-                            for root in ws.roots.iter().filter(|root| root.id != self.selected.root) {
+                        if let Some(ws) = self.workspaces.iter().find(|ws| ws.id == self.local.view.selected.workspace) {
+                            for root in ws.roots.iter().filter(|root| root.id != self.local.view.selected.root) {
                                 let mut include = context.contains(&root.id);
                                 if ui.checkbox(&mut include, &root.path).changed() {
                                     if include { context.insert(root.id.clone()); } else { context.remove(&root.id); }
                                 }
                             }
                         }
-                        if ui.add_enabled(!name.trim().is_empty() && !self.selected.root.is_empty(), Button::new("Create session")).clicked() {
+                        if ui.add_enabled(!name.trim().is_empty() && !self.local.view.selected.root.is_empty(), Button::new("Create session")).clicked() {
                             let mut data = json!({
-                                "workspace_id": self.selected.workspace, "root_id": self.selected.root,
+                                "workspace_id": self.local.view.selected.workspace, "root_id": self.local.view.selected.root,
                                 "name": name.trim(), "context_root_ids": context,
                             });
                             if !resume.trim().is_empty() { data["resume"] = json!(resume.trim()); }
@@ -1180,6 +1411,7 @@ impl Desktop {
         }
         if let Some(data) = &self.engine {
             let mut open = true;
+            let mut check_release = false;
             egui::Window::new("Manage OMP")
                 .open(&mut open)
                 .collapsible(false)
@@ -1200,6 +1432,70 @@ impl Desktop {
                                     .color(super::render::tint(ui, MUTED)),
                             );
                             render::text(ui, &data[key].to_string());
+                        }
+                    }
+                    let checking = self
+                        .release_check
+                        .as_ref()
+                        .is_some_and(|(_, result)| result.is_none());
+                    check_release = ui
+                        .add_enabled(
+                            !checking,
+                            Button::new(if checking {
+                                "Checking upstream…"
+                            } else {
+                                "Check upstream release"
+                            }),
+                        )
+                        .clicked();
+                    if let Some((_, Some(result))) = &self.release_check {
+                        match result {
+                            Err(error) => {
+                                ui.label(error);
+                            }
+                            Ok(release) => {
+                                let environment = field(release, "environment");
+                                let installed =
+                                    release["installed"].as_str().unwrap_or("unavailable");
+                                ui.label(format!(
+                                    "{environment} · Installed {installed} · Pinned {}",
+                                    field(release, "pinned")
+                                ));
+                                for key in ["probe_error", "release_error"] {
+                                    if let Some(error) = release[key].as_str() {
+                                        ui.label(error);
+                                    }
+                                }
+                                let available = &release["available"];
+                                if let Some(version) = available["version"].as_str() {
+                                    let support = if available["compatible"] == true {
+                                        "compatible"
+                                    } else {
+                                        "incompatible with this app version"
+                                    };
+                                    ui.label(format!("Latest upstream {version} · {support}"));
+                                    if let Some(url) = available["url"]
+                                        .as_str()
+                                        .filter(|url| url.starts_with("https://github.com/"))
+                                    {
+                                        ui.hyperlink_to("Upstream release notes", url);
+                                    }
+                                }
+                                let external = &release["external_check"];
+                                if let Some(executable) = external["executable"].as_str() {
+                                    let args = external["args"]
+                                        .as_array()
+                                        .into_iter()
+                                        .flatten()
+                                        .filter_map(Value::as_str)
+                                        .collect::<Vec<_>>()
+                                        .join(" ");
+                                    render::text(
+                                        ui,
+                                        &format!("External version check: \"{executable}\" {args}"),
+                                    );
+                                }
+                            }
                         }
                     }
                     input(ui, "Absolute OMP executable path", &mut self.engine_path);
@@ -1229,6 +1525,37 @@ impl Desktop {
                 });
             if !open {
                 self.engine = None;
+                self.release_check = None;
+            } else if check_release {
+                let id = uuid::Uuid::new_v4().to_string();
+                let selection = &self.local.view.selected;
+                let wsl = self
+                    .workspaces
+                    .iter()
+                    .find(|workspace| workspace.id == selection.workspace)
+                    .and_then(|workspace| {
+                        workspace
+                            .roots
+                            .iter()
+                            .find(|root| root.id == selection.root)
+                    })
+                    .is_some_and(|root| root.environment.starts_with("wsl"));
+                let query = if wsl {
+                    vec![
+                        ("workspace_id", selection.workspace.clone()),
+                        ("root_id", selection.root.clone()),
+                    ]
+                } else {
+                    Vec::new()
+                };
+                if self.enqueue(api::Request::Http {
+                    reply: Reply::EngineRelease(id.clone()),
+                    path: "/v1/engine/releases".into(),
+                    query,
+                    body: None,
+                }) {
+                    self.release_check = Some((id, None));
+                }
             }
         }
         if let Some((operation, data)) = self.engine_confirm.take() {
@@ -1263,6 +1590,19 @@ impl Desktop {
     }
 }
 
+fn review_diff<'a>(
+    review: &'a api::Review,
+    file: Option<&'a api::FileReview>,
+    staged: bool,
+) -> &'a str {
+    match (file, staged) {
+        (Some(file), true) => &file.staged,
+        (Some(file), false) => &file.diff,
+        (None, true) => &review.staged,
+        (None, false) => &review.diff,
+    }
+}
+
 fn input(ui: &mut Ui, label: &str, value: &mut String) {
     let label = ui.label(label);
     ui.add(TextEdit::singleline(value).desired_width(380.0))
@@ -1277,13 +1617,7 @@ fn row(ui: &mut Ui, selected: bool, label: &str) -> egui::Response {
     )
 }
 
-fn detail(ui: &mut Ui, title: &str, content: &str) {
-    egui::CollapsingHeader::new(title).show(ui, |ui| {
-        ScrollArea::horizontal().show(ui, |ui| render::code(ui, content, false));
-    });
-}
-
-fn busy(status: &str) -> bool {
+pub(super) fn busy(status: &str) -> bool {
     matches!(
         status,
         "busy"

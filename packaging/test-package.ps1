@@ -12,8 +12,11 @@ $ErrorActionPreference = 'Stop'
 if ($DesktopAutoStart -and !$EnginePath) { throw '-DesktopAutoStart requires -EnginePath.' }
 $PackageDir = (Resolve-Path -LiteralPath $PackageDir).Path
 $BinDir = (Resolve-Path -LiteralPath $BinDir).Path
-$setup = Join-Path $PackageDir 'omp-gui-0.1.0-windows-x64-setup.exe'
-$archive = Join-Path $PackageDir 'omp-gui-0.1.0-windows-x64-portable.zip'
+$manifest = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../Cargo.toml') -Raw
+if ($manifest -notmatch '(?m)^version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"') { throw 'Missing numeric package version.' }
+$version = $Matches[1]
+$setup = Join-Path $PackageDir "omp-gui-$version-windows-x64-setup.exe"
+$archive = Join-Path $PackageDir "omp-gui-$version-windows-x64-portable.zip"
 $appFiles = @('omp-gui.exe', 'omp-host.exe', 'install.md')
 $scratch = Join-Path ([IO.Path]::GetTempPath()) "omp-gui-smoke-$([guid]::NewGuid())"
 $portable = Join-Path $scratch 'Portable OMP GUI'
@@ -165,14 +168,14 @@ try {
                 $previous = (Resolve-Path -LiteralPath $PreviousInstaller).Path
                 Invoke-Installer $previous "/S /D=$installDir"
                 $old = Get-ItemProperty -LiteralPath $uninstallKey
-                if ($old.DisplayVersion -eq '0.1.0' -or $old.InstallLocation -ne $installDir) {
+                if ($old.DisplayVersion -eq $version -or $old.InstallLocation -ne $installDir) {
                     throw 'The upgrade fixture did not register a different version.'
                 }
             }
             Invoke-Installer $setup "/S /D=$installDir"
             Assert-Payload $installDir
             $registration = Get-ItemProperty -LiteralPath $uninstallKey
-            if ($registration.InstallLocation -ne $installDir -or $registration.DisplayVersion -ne '0.1.0' -or !(Test-Path -LiteralPath $shortcut)) {
+            if ($registration.InstallLocation -ne $installDir -or $registration.DisplayVersion -ne $version -or !(Test-Path -LiteralPath $shortcut)) {
                 throw 'Missing or incorrect installer registration or Start Menu shortcut.'
             }
             if ((Get-Content -LiteralPath $dataFile) -ne 'synthetic app data') { throw 'Installation changed user data.' }

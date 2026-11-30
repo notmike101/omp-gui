@@ -109,7 +109,7 @@ pub(super) fn install(ctx: &egui::Context) {
 }
 
 pub(super) fn text(ui: &mut Ui, body: &str) {
-    ui.add(Label::new(body).wrap().selectable(true));
+    selectable(ui, Label::new(body).wrap());
 }
 
 pub(super) fn code(ui: &mut Ui, body: &str, diff: bool) {
@@ -117,22 +117,8 @@ pub(super) fn code(ui: &mut Ui, body: &str, diff: bool) {
     for line in body.split_inclusive('\n') {
         let dark = ui.visuals().dark_mode;
         let (color, background) = match line.as_bytes().first() {
-            Some(b'+') if diff && !line.starts_with("+++") => (
-                GREEN,
-                if dark {
-                    Color32::from_rgb(35, 55, 47)
-                } else {
-                    Color32::from_rgb(222, 244, 232)
-                },
-            ),
-            Some(b'-') if diff && !line.starts_with("---") => (
-                RED,
-                if dark {
-                    Color32::from_rgb(60, 39, 48)
-                } else {
-                    Color32::from_rgb(253, 225, 230)
-                },
-            ),
+            Some(b'+') if diff && !line.starts_with("+++") => diff_colors('+', dark),
+            Some(b'-') if diff && !line.starts_with("---") => diff_colors('-', dark),
             Some(b'@') if diff => (ACCENT, tint(ui, CARD)),
             _ => (TEXT, Color32::TRANSPARENT),
         };
@@ -148,7 +134,7 @@ pub(super) fn code(ui: &mut Ui, body: &str, diff: bool) {
             },
         );
     }
-    ui.add(Label::new(job).extend().selectable(true));
+    selectable(ui, Label::new(job).extend());
 }
 
 pub(super) fn markdown(ui: &mut Ui, body: &str) {
@@ -296,6 +282,190 @@ fn format_text(size: f32, color: Color32) -> TextFormat {
 
 fn flush(ui: &mut Ui, job: &mut LayoutJob) {
     if !job.text.is_empty() {
-        ui.add(Label::new(std::mem::take(job)).wrap().selectable(true));
+        selectable(ui, Label::new(std::mem::take(job)).wrap());
+    }
+}
+
+/// The virtual transcript keeps the selected rows alive even outside the clip.
+fn selectable(ui: &mut Ui, label: Label) {
+    let (pos, galley, response) = label.selectable(true).layout_in_ui(ui);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), galley.text())
+    });
+    egui::text_selection::LabelSelectionState::label_text_selection(
+        ui,
+        &response,
+        pos,
+        galley,
+        ui.visuals().text_color(),
+        egui::Stroke::NONE,
+    );
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct DiffCell<'a> {
+    pub number: usize,
+    pub text: &'a str,
+    marker: char,
+}
+
+pub(super) enum DiffRow<'a> {
+    Header(&'a str),
+    Pair(Option<DiffCell<'a>>, Option<DiffCell<'a>>),
+}
+
+impl<'a> DiffRow<'a> {
+    #[cfg(test)]
+    pub fn pair(&self) -> Option<(Option<DiffCell<'a>>, Option<DiffCell<'a>>)> {
+        match self {
+            Self::Pair(left, right) => Some((*left, *right)),
+            Self::Header(_) => None,
+        }
+    }
+}
+
+fn hunk_range(token: &str, prefix: char) -> Option<(usize, usize)> {
+    let span = token.strip_prefix(prefix)?;
+    if let Some((start, count)) = span.split_once(',') {
+        Some((start.parse().ok()?, count.parse().ok()?))
+    } else {
+        Some((span.parse().ok()?, 1))
+    }
+}
+
+pub(super) fn split_rows(diff: &str) -> Vec<DiffRow<'_>> {
+    let mut rows = Vec::new();
+    let mut removed = Vec::new();
+    let mut added = Vec::new();
+    let flush = |rows: &mut Vec<_>, removed: &mut Vec<_>, added: &mut Vec<_>| {
+        for index in 0..removed.len().max(added.len()) {
+            rows.push(DiffRow::Pair(
+                removed.get(index).copied(),
+                added.get(index).copied(),
+            ));
+        }
+        removed.clear();
+        added.clear();
+    };
+    let (mut old, mut new) = ((0usize, 0usize), (0usize, 0usize));
+    for line in diff.lines() {
+        if (old.1 != 0 || new.1 != 0)
+            && let Some(marker @ (' ' | '-' | '+')) = line.chars().next()
+        {
+            let next = |counter: &mut (usize, usize)| {
+                let cell = DiffCell {
+                    number: counter.0,
+                    text: &line[1..],
+                    marker,
+                };
+                counter.0 += 1;
+                counter.1 = counter.1.saturating_sub(1);
+                cell
+            };
+            match marker {
+                '-' => removed.push(next(&mut old)),
+                '+' => added.push(next(&mut new)),
+                _ => {
+                    flush(&mut rows, &mut removed, &mut added);
+                    rows.push(DiffRow::Pair(Some(next(&mut old)), Some(next(&mut new))));
+                }
+            }
+        } else if line.starts_with('\\') && (old.1 != 0 || new.1 != 0) {
+            // The marker describes one side of a pending change; keep the replacement paired.
+            continue;
+        } else {
+            flush(&mut rows, &mut removed, &mut added);
+            if let Some(hunk) = line.strip_prefix("@@ ") {
+                let mut ranges = hunk.split_whitespace();
+                old = ranges
+                    .next()
+                    .and_then(|part| hunk_range(part, '-'))
+                    .unwrap_or_default();
+                new = ranges
+                    .next()
+                    .and_then(|part| hunk_range(part, '+'))
+                    .unwrap_or_default();
+            } else {
+                old = (0, 0);
+                new = (0, 0);
+            }
+            rows.push(DiffRow::Header(line));
+        }
+    }
+    flush(&mut rows, &mut removed, &mut added);
+    rows
+}
+
+pub(super) fn split_diff(ui: &mut Ui, rows: &[DiffRow<'_>]) {
+    ui.columns(2, |columns| {
+        for (index, ui) in columns.iter_mut().enumerate() {
+            let left_side = index == 0;
+            ui.strong(if left_side { "Before" } else { "After" });
+            egui::ScrollArea::horizontal()
+                .id_salt(index)
+                .min_scrolled_width(0.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    let mut job = LayoutJob::default();
+                    let dark = ui.visuals().dark_mode;
+                    for row in rows {
+                        let (text, color, background) = match row {
+                            DiffRow::Header(text) => {
+                                (format!("{text}\n"), MUTED, Color32::TRANSPARENT)
+                            }
+                            DiffRow::Pair(left, right) => {
+                                match if left_side { left } else { right } {
+                                    Some(cell) => {
+                                        let (color, background) = diff_colors(cell.marker, dark);
+                                        (
+                                            format!(
+                                                "{:>4} {}{}\n",
+                                                cell.number, cell.marker, cell.text
+                                            ),
+                                            color,
+                                            background,
+                                        )
+                                    }
+                                    None => ("\n".into(), TEXT, Color32::TRANSPARENT),
+                                }
+                            }
+                        };
+                        job.append(
+                            &text,
+                            0.0,
+                            TextFormat {
+                                font_id: FontId::monospace(13.0),
+                                color: tint(ui, color),
+                                background,
+                                line_height: Some(18.0),
+                                ..Default::default()
+                            },
+                        );
+                    }
+                    selectable(ui, Label::new(job).extend());
+                });
+        }
+    });
+}
+
+fn diff_colors(marker: char, dark: bool) -> (Color32, Color32) {
+    match marker {
+        '+' => (
+            GREEN,
+            if dark {
+                Color32::from_rgb(35, 55, 47)
+            } else {
+                Color32::from_rgb(222, 244, 232)
+            },
+        ),
+        '-' => (
+            RED,
+            if dark {
+                Color32::from_rgb(60, 39, 48)
+            } else {
+                Color32::from_rgb(253, 225, 230)
+            },
+        ),
+        _ => (TEXT, Color32::TRANSPARENT),
     }
 }

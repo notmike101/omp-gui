@@ -1,0 +1,365 @@
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
+
+use eframe::egui::text_selection::LabelSelectionState;
+use eframe::egui::{self, Key, RichText, ScrollArea, Ui, UiBuilder};
+
+use super::{
+    Desktop,
+    render::{self, ACCENT, CARD, MUTED},
+    state::Position,
+    transcript::{self, Message},
+};
+
+#[derive(Default)]
+pub(super) struct TranscriptView {
+    pub search: Option<Find>,
+    restored: HashSet<(String, bool)>,
+    selections: HashMap<String, Range<usize>>,
+}
+
+impl TranscriptView {
+    pub fn reset_scroll(&mut self) {
+        self.restored.clear();
+        self.selections.clear();
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Find {
+    query: String,
+    matches: Vec<usize>,
+    current: Option<usize>,
+    generation: Option<u64>,
+    focus: bool,
+    jump: Option<usize>,
+}
+
+impl Find {
+    pub fn open() -> Self {
+        Self {
+            focus: true,
+            ..Self::default()
+        }
+    }
+
+    fn update(&mut self, transcript: &transcript::Transcript) {
+        self.generation = Some(transcript.generation);
+        let needle = self.query.trim().to_lowercase();
+        self.matches.clear();
+        if !needle.is_empty() {
+            self.matches
+                .extend(
+                    transcript
+                        .messages
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(index, message)| {
+                            (message.text.to_lowercase().contains(&needle)
+                                || message.details.iter().any(|(title, text)| {
+                                    title.to_lowercase().contains(&needle)
+                                        || text.to_lowercase().contains(&needle)
+                                }))
+                            .then_some(index)
+                        }),
+                );
+        }
+        self.current = self.current.filter(|index| *index < self.matches.len());
+    }
+
+    fn advance(&mut self, reverse: bool) {
+        let count = self.matches.len();
+        if count == 0 {
+            return;
+        }
+        let next = match (self.current, reverse) {
+            (None, false) => 0,
+            (None, true) => count - 1,
+            (Some(index), false) => (index + 1) % count,
+            (Some(index), true) => (index + count - 1) % count,
+        };
+        self.current = Some(next);
+        self.jump = Some(self.matches[next]);
+    }
+}
+
+impl Desktop {
+    pub(super) fn show_transcript(&mut self, ui: &mut Ui, session: &str) {
+        let Some(transcript) = self.transcripts.get_mut(session) else {
+            return;
+        };
+        if transcript.gap {
+            ui.label(
+                RichText::new("Some events expired. Recovering history from OMP.")
+                    .small()
+                    .color(render::tint(ui, MUTED)),
+            );
+        }
+        if let Some(notice) = &transcript.notice {
+            ui.label(RichText::new(notice).color(render::tint(ui, ACCENT)));
+        }
+        let event_log = self.local.view.event_log;
+        let mut area = ScrollArea::vertical()
+            .id_salt((session, event_log))
+            .auto_shrink([false, false]);
+        if event_log {
+            let prior = self.local.view.event_scroll.get(session).copied();
+            if !transcript.events.is_empty()
+                && self.transcript_view.restored.insert((session.into(), true))
+                && let Some(offset) = prior
+            {
+                area = area.vertical_scroll_offset(offset);
+            }
+            let output = area.stick_to_bottom(prior.is_none()).show(ui, |ui| {
+                for (seq, event) in &transcript.events {
+                    let title = format!("{seq}  {}", transcript::field(event, "type"));
+                    egui::CollapsingHeader::new(title)
+                        .id_salt(seq)
+                        .show(ui, |ui| {
+                            ScrollArea::horizontal().show(ui, |ui| {
+                                render::code(
+                                    ui,
+                                    &serde_json::to_string_pretty(event).unwrap_or_default(),
+                                    false,
+                                )
+                            });
+                        });
+                }
+            });
+            if !transcript.events.is_empty() {
+                let offset = output.state.clamped_offset().y;
+                save_position(
+                    &mut self.local.view.event_scroll,
+                    session,
+                    (!at_end(&output)).then_some(offset),
+                );
+            }
+            return;
+        }
+
+        let mut jump = None;
+        let mut active = None;
+        let mut close = false;
+        if let Some(find) = &mut self.transcript_view.search {
+            ui.horizontal(|ui| {
+                let field = ui.add(
+                    egui::TextEdit::singleline(&mut find.query)
+                        .hint_text("Find in transcript")
+                        .desired_width(175.0),
+                );
+                if std::mem::take(&mut find.focus) {
+                    field.request_focus();
+                }
+                if field.changed() || find.generation != Some(transcript.generation) {
+                    if field.changed() {
+                        find.current = None;
+                    }
+                    find.update(transcript);
+                    if field.changed() {
+                        find.advance(false);
+                    }
+                }
+                let enter = (field.has_focus() || field.lost_focus())
+                    && ui.input(|i| i.key_pressed(Key::Enter));
+                let previous = ui
+                    .add_enabled(!find.matches.is_empty(), egui::Button::new("Previous"))
+                    .clicked();
+                let next = ui
+                    .add_enabled(!find.matches.is_empty(), egui::Button::new("Next"))
+                    .clicked();
+                if previous || next || enter {
+                    find.advance(previous || (enter && ui.input(|i| i.modifiers.shift)));
+                    if enter {
+                        field.request_focus();
+                    }
+                }
+                ui.label(format!(
+                    "{} / {}",
+                    find.current.map_or(0, |index| index + 1),
+                    find.matches.len()
+                ));
+                close = ui.small_button("Close").clicked()
+                    || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
+            });
+            jump = find.jump.take();
+            active = find.current.map(|index| find.matches[index]);
+        }
+        if close {
+            self.transcript_view.search = None;
+            active = None;
+        }
+        if transcript.messages.is_empty() {
+            let text = if transcript.snapshot_ready {
+                "Send a prompt to begin."
+            } else {
+                "Loading transcript…"
+            };
+            ui.label(RichText::new(text).color(render::tint(ui, MUTED)));
+            return;
+        }
+
+        let count = transcript.messages.len();
+        let changed = transcript.heights.prepare(ui.available_width(), count);
+        let heights = &mut transcript.heights;
+        let prior = self
+            .local
+            .view
+            .scroll
+            .get(session)
+            .copied()
+            .map(|position| Position {
+                row: position.row.min(count - 1),
+                ..position
+            });
+        // A replay can temporarily contain fewer rows than the canonical snapshot.
+        let first = transcript.snapshot_ready
+            && self
+                .transcript_view
+                .restored
+                .insert((session.into(), false));
+        if let Some(row) = jump {
+            area = area.vertical_scroll_offset(heights.top(row));
+        } else if (first
+            || (changed
+                && self
+                    .transcript_view
+                    .restored
+                    .contains(&(session.into(), false))))
+            && let Some(position) = prior
+        {
+            area = area.vertical_scroll_offset(
+                heights.top(position.row) + position.within.min(heights.height(position.row) - 1.0),
+            );
+        }
+
+        let selection = self
+            .transcript_view
+            .selections
+            .entry(session.into())
+            .or_default();
+        let selecting = ui
+            .ctx()
+            .plugin::<LabelSelectionState>()
+            .lock()
+            .has_selection();
+        let (pressed, down) = ui.input(|i| (i.pointer.any_pressed(), i.pointer.any_down()));
+        let output = area
+            .stick_to_bottom(prior.is_none() && jump.is_none())
+            .show_viewport(ui, |ui, viewport| {
+                let visible = heights.row_at(viewport.min.y).saturating_sub(4)
+                    ..(heights.row_at(viewport.max.y) + 5).min(count);
+                if !selecting && !down || pressed && !ui.input(|i| i.modifiers.shift) {
+                    *selection = visible.clone();
+                } else if down {
+                    *selection = selection.start.min(visible.start)..selection.end.max(visible.end);
+                }
+                let mut ranges = [
+                    visible,
+                    if selecting {
+                        selection.start.min(count)..selection.end.min(count)
+                    } else {
+                        0..0
+                    },
+                ];
+                ranges.sort_by_key(|range| range.start);
+                if !ranges[0].is_empty() && ranges[0].end >= ranges[1].start {
+                    ranges[1] = ranges[0].start..ranges[0].end.max(ranges[1].end);
+                    ranges[0] = 0..0;
+                }
+                let bounds = ui.max_rect();
+                ui.set_height(heights.top(count));
+                let mut measured = false;
+                for row in ranges.into_iter().flatten() {
+                    let top = bounds.top() + heights.top(row);
+                    let rect = egui::Rect::from_x_y_ranges(bounds.x_range(), top..=top);
+                    let response = ui
+                        .scope_builder(UiBuilder::new().id_salt(row).max_rect(rect), |ui| {
+                            show_message(ui, &transcript.messages[row], active == Some(row));
+                        })
+                        .response;
+                    measured |= heights.measure(
+                        row,
+                        (response.rect.height() + ui.spacing().item_spacing.y).max(1.0),
+                    );
+                }
+                if measured {
+                    ui.ctx().request_repaint();
+                }
+            });
+        if transcript.snapshot_ready {
+            let offset = output.state.clamped_offset().y;
+            let row = heights.row_at(offset);
+            let anchor = Position {
+                row,
+                within: (offset - heights.top(row)).max(0.0),
+            };
+            save_position(
+                &mut self.local.view.scroll,
+                session,
+                (!at_end(&output)).then_some(anchor),
+            );
+        }
+    }
+}
+
+fn at_end<T>(output: &egui::scroll_area::ScrollAreaOutput<T>) -> bool {
+    output.content_size.y - output.inner_rect.height() - output.state.clamped_offset().y <= 1.0
+}
+
+fn save_position<T>(positions: &mut HashMap<String, T>, session: &str, position: Option<T>) {
+    if let Some(position) = position {
+        positions.insert(session.into(), position);
+    } else {
+        positions.remove(session);
+    }
+}
+
+fn show_message(ui: &mut Ui, message: &Message, found: bool) {
+    if message.text.is_empty() && message.details.is_empty() {
+        return;
+    }
+    let (role, color) = match message.role.as_str() {
+        "user" => ("You", MUTED),
+        "assistant" => ("OMP", ACCENT),
+        "toolResult" => ("Tool result", MUTED),
+        "" => ("Message", MUTED),
+        other => (other, MUTED),
+    };
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(role)
+                .small()
+                .strong()
+                .color(render::tint(ui, color)),
+        );
+        if found {
+            ui.label(
+                RichText::new("Search result")
+                    .small()
+                    .color(render::tint(ui, ACCENT)),
+            );
+        }
+    });
+    if message.role == "user" {
+        render::card(ui, CARD, 12).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            render::text(ui, &message.text);
+        });
+    } else if message.role == "toolResult" {
+        detail(ui, "Output", &message.text);
+    } else {
+        render::markdown(ui, &message.text);
+    }
+    for (index, (title, content)) in message.details.iter().enumerate() {
+        ui.push_id(index, |ui| detail(ui, title, content));
+    }
+    ui.add_space(14.0);
+}
+
+fn detail(ui: &mut Ui, title: &str, content: &str) {
+    egui::CollapsingHeader::new(title).show(ui, |ui| {
+        ScrollArea::horizontal().show(ui, |ui| render::code(ui, content, false));
+    });
+}

@@ -1,10 +1,18 @@
 mod api;
 mod dialogs;
+mod file_search;
+mod history;
+mod management;
+mod native;
 mod pairing;
+mod palette;
 mod providers;
 mod render;
+mod shared_draft;
+mod state;
 mod terminal;
 mod transcript;
+mod transcript_view;
 mod view;
 mod worktrees;
 
@@ -18,8 +26,9 @@ use std::{
 
 use api::{Files, Hello, Reply, Request, Review, Session, Workspace};
 use eframe::egui;
-use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
+use state::{ClientState, Draft, StateStore, ViewState};
 use transcript::Transcript;
 use uuid::Uuid;
 
@@ -40,13 +49,13 @@ pub fn run() -> eframe::Result {
     )
 }
 
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Selection {
-    workspace: String,
-    root: String,
+    pub workspace: String,
+    pub root: String,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 enum SideTab {
     #[default]
     Review,
@@ -76,99 +85,156 @@ enum Form {
 
 struct Desktop {
     worker: api::Worker,
+    context: egui::Context,
+    native: native::NativeDialogs,
+    export_saved: Option<std::path::PathBuf>,
     hello: Option<Hello>,
     connecting: bool,
     error: Option<String>,
     workspaces: Vec<Workspace>,
     environments: Option<Value>,
     sessions: Vec<Session>,
-    selected: Selection,
-    session: Option<String>,
     auto_select: bool,
+    navigator_restored: bool,
     transcripts: HashMap<String, Transcript>,
     initialized: HashSet<String>,
     fetching: HashSet<String>,
     next_poll: Instant,
     next_refresh: Instant,
-    drafts: HashMap<String, String>,
-    pending: HashMap<String, (String, String)>,
+    local: ClientState,
+    store: Option<StateStore>,
+    saved_view: ViewState,
+    drafts_dirty: bool,
+    shared_drafts: shared_draft::SharedDrafts,
+    next_save: Instant,
+    transcript_view: transcript_view::TranscriptView,
+    palette: palette::Palette,
+    focus_composer: bool,
+    history: history::History,
+    pending: HashMap<String, (String, Draft)>,
     mode: &'static str,
-    navigator_open: bool,
-    side_open: bool,
-    side_tab: SideTab,
     terminals: terminal::Terminals,
     request_number: u64,
     review: Option<Review>,
-    staged: bool,
+    file_review: Option<api::FileReview>,
+    review_file_path: Option<String>,
+    file_search: file_search::FileSearch,
     review_path: String,
     files: Option<Files>,
     file_path: String,
     editor_line: u32,
     review_error: Option<String>,
     loading_side: bool,
-    event_log: bool,
     form: Option<Form>,
     form_pending: bool,
     shutdown: Option<api::ShutdownPreview>,
     engine: Option<Value>,
+    release_check: Option<(String, Option<Result<Value, String>>)>,
     engine_path: String,
     engine_confirm: Option<(&'static str, Value)>,
     providers: Option<providers::ProviderWindow>,
     pairing: pairing::PairingPanel,
     worktrees: Option<worktrees::WorktreeWindow>,
+    management: management::ManagementWindow,
     dialog_value: (String, String),
     dialog_form: dialogs::DialogForm,
 }
 
 impl Desktop {
     fn new(ctx: egui::Context) -> Self {
+        let (store, local, state_error) = match state::data_dir()
+            .ok_or_else(|| "Desktop data directory is unavailable".to_owned())
+            .and_then(|dir| StateStore::open(&dir))
+            .and_then(|store| Ok((store.load()?, store)))
+        {
+            Ok((local, store)) => (Some(store), local.unwrap_or_default(), None),
+            Err(error) => (
+                None,
+                ClientState::default(),
+                Some(format!("Desktop state: {error}")),
+            ),
+        };
+        ctx.set_theme(local.view.theme.preference());
         let mut app = Self {
-            worker: api::Worker::start(ctx),
+            worker: api::Worker::start(ctx.clone()),
+            context: ctx,
+            native: Default::default(),
+            export_saved: None,
+            auto_select: local.view.session.is_none() && local.view.selected.root.is_empty(),
+            navigator_restored: false,
+            saved_view: local.view.clone(),
+            local,
+            store,
+            drafts_dirty: false,
+            shared_drafts: Default::default(),
+            next_save: Instant::now(),
+            transcript_view: Default::default(),
+            palette: Default::default(),
+            focus_composer: false,
+            history: Default::default(),
             hello: None,
             connecting: false,
             error: None,
             workspaces: Vec::new(),
             environments: None,
             sessions: Vec::new(),
-            selected: Selection::default(),
-            session: None,
-            auto_select: true,
             transcripts: HashMap::new(),
             initialized: HashSet::new(),
             fetching: HashSet::new(),
             next_poll: Instant::now(),
             next_refresh: Instant::now(),
-            drafts: HashMap::new(),
             pending: HashMap::new(),
             mode: "prompt",
-            navigator_open: true,
-            side_open: true,
-            side_tab: SideTab::Review,
             terminals: terminal::Terminals::default(),
             request_number: 0,
             review: None,
-            staged: false,
+            file_review: None,
+            review_file_path: None,
+            file_search: Default::default(),
             review_path: String::new(),
             files: None,
             file_path: String::new(),
             editor_line: 1,
             review_error: None,
             loading_side: false,
-            event_log: false,
             form: None,
             form_pending: false,
             shutdown: None,
             engine: None,
+            release_check: None,
             engine_path: String::new(),
             engine_confirm: None,
             providers: None,
             pairing: pairing::PairingPanel::default(),
             worktrees: None,
+            management: Default::default(),
             dialog_value: (String::new(), String::new()),
             dialog_form: dialogs::DialogForm::default(),
         };
         app.connect();
+        app.error = state_error;
         app
+    }
+
+    fn save_local(&mut self, force: bool) {
+        if !self.drafts_dirty && self.local.view == self.saved_view {
+            return;
+        }
+        let now = Instant::now();
+        if !force && !self.drafts_dirty && now < self.next_save {
+            self.context.request_repaint_after(self.next_save - now);
+            return;
+        }
+        self.next_save = now + Duration::from_millis(350);
+        if let Some(store) = &mut self.store {
+            match store.save(&self.local) {
+                Ok(()) => {
+                    self.saved_view = self.local.view.clone();
+                    self.drafts_dirty = false;
+                }
+                Err(error) => self.error = Some(format!("Saving desktop state: {error}")),
+            }
+        }
     }
 
     fn enqueue(&mut self, request: Request) -> bool {
@@ -209,15 +275,18 @@ impl Desktop {
         self.request_number += 1;
         self.review_error = None;
         self.loading_side = false;
-        if self.selected.root.is_empty() || self.hello.is_none() || !self.side_open {
+        if self.local.view.selected.root.is_empty()
+            || self.hello.is_none()
+            || !self.local.view.side_open
+        {
             return;
         }
         let base = format!(
             "/v1/workspaces/{}/roots/{}",
-            api::segment(&self.selected.workspace),
-            api::segment(&self.selected.root)
+            api::segment(&self.local.view.selected.workspace),
+            api::segment(&self.local.view.selected.root)
         );
-        self.loading_side = match self.side_tab {
+        self.loading_side = match self.local.view.side_tab {
             SideTab::Review => self.http(
                 Reply::Review(self.request_number),
                 format!("{base}/review"),
@@ -237,13 +306,33 @@ impl Desktop {
         };
     }
 
+    fn load_review_file(&mut self, path: Option<String>) {
+        self.request_number += 1;
+        self.review_error = None;
+        self.file_review = None;
+        self.review_file_path = path.clone();
+        self.loading_side = if let Some(path) = path {
+            self.http(
+                Reply::ReviewFile(self.request_number),
+                self.root_route("review/file"),
+                Some(("path", path)),
+                None,
+            )
+        } else {
+            false
+        };
+    }
+
     fn choose_root(&mut self, selection: Selection) {
-        if self.selected != selection {
-            self.selected = selection;
+        if self.local.view.selected != selection {
+            self.local.view.selected = selection;
             self.file_path.clear();
             self.editor_line = 1;
             self.review_path.clear();
             self.review = None;
+            self.file_review = None;
+            self.review_file_path = None;
+            self.file_search = Default::default();
             self.files = None;
             self.refresh_side();
         }
@@ -254,9 +343,10 @@ impl Desktop {
             workspace: session.workspace_id.clone(),
             root: session.root_id.clone(),
         });
-        if self.session.as_deref() != Some(&session.id) {
-            self.session = Some(session.id.clone());
+        if self.local.view.session.as_deref() != Some(&session.id) {
+            self.local.view.session = Some(session.id.clone());
             self.next_poll = Instant::now();
+            self.transcript_view.search = None;
             self.mode = "prompt";
         }
     }
@@ -280,21 +370,36 @@ impl Desktop {
             return;
         }
         let Some(draft) = self
+            .local
             .drafts
             .get(session)
-            .filter(|draft| !draft.trim().is_empty())
+            .filter(|draft| !draft.is_empty())
             .cloned()
         else {
             return;
         };
-        if let Some(id) = self.action(session, self.mode, json!({"message": draft})) {
+        let images: Vec<_> = draft
+            .images
+            .iter()
+            .map(|image| json!({"type":"image","data":image.data,"mimeType":image.mime}))
+            .collect();
+        let payload = if images.is_empty() {
+            json!({"message":draft.text})
+        } else {
+            json!({"message":draft.text,"images":images})
+        };
+        if payload.to_string().len() > 1024 * 1024 - 256 {
+            self.error = Some("The prompt and attachments exceed the host request limit".into());
+            return;
+        }
+        if let Some(id) = self.action(session, self.mode, payload) {
             self.pending.insert(id, (session.to_owned(), draft));
         }
     }
 
     fn hydrate(&mut self, session: &str) {
         self.action(session, "get_state", json!({}));
-        self.action(session, "get_messages", json!({}));
+        self.begin_history(session);
     }
 
     fn decode<T: DeserializeOwned>(value: Result<Value, String>) -> Result<T, String> {
@@ -309,8 +414,11 @@ impl Desktop {
                 self.connecting = false;
                 self.hello = Some(Self::decode(result)?);
                 self.transcripts.clear();
+                self.transcript_view.reset_scroll();
                 self.initialized.clear();
                 self.fetching.clear();
+                self.shared_drafts = Default::default();
+                self.history.drains.clear();
                 self.terminals = terminal::Terminals::default();
                 self.next_poll = Instant::now();
                 self.refresh();
@@ -318,16 +426,27 @@ impl Desktop {
             }
             Reply::Workspaces => {
                 self.workspaces = Self::decode(result)?;
-                if self.selected.root.is_empty()
-                    && let Some(selection) = self.workspaces.iter().find_map(|workspace| {
-                        workspace.roots.first().map(|root| Selection {
-                            workspace: workspace.id.clone(),
-                            root: root.id.clone(),
-                        })
+                if !self.workspaces.iter().any(|workspace| {
+                    workspace.id == self.local.view.selected.workspace
+                        && workspace
+                            .roots
+                            .iter()
+                            .any(|root| root.id == self.local.view.selected.root)
+                }) && let Some(selection) = self.workspaces.iter().find_map(|workspace| {
+                    workspace.roots.first().map(|root| Selection {
+                        workspace: workspace.id.clone(),
+                        root: root.id.clone(),
                     })
-                {
+                }) {
                     self.choose_root(selection);
                 }
+            }
+            Reply::HistoryList(id) => self.history_listing(id, result),
+            Reply::SharedDraftRead(id) => self.shared_draft_reply(id, false, result),
+            Reply::SharedDraftWrite(id) => self.shared_draft_reply(id, true, result),
+            Reply::HistoryExport => {
+                let export: history::Export = Self::decode(result)?;
+                self.save_export(export);
             }
             Reply::Environments => {
                 self.environments = result.ok();
@@ -335,14 +454,16 @@ impl Desktop {
             Reply::Sessions => {
                 self.sessions = Self::decode(result)?;
                 if self
+                    .local
+                    .view
                     .session
                     .as_ref()
                     .is_some_and(|id| !self.sessions.iter().any(|session| &session.id == id))
                 {
-                    self.session = None;
+                    self.local.view.session = None;
                 }
                 if self.auto_select
-                    && self.session.is_none()
+                    && self.local.view.session.is_none()
                     && let Some(session) = self.sessions.first().cloned()
                 {
                     self.choose_session(&session);
@@ -354,13 +475,13 @@ impl Desktop {
                 let workspace: Workspace = Self::decode(result)?;
                 self.form = None;
                 self.auto_select = false;
-                let retain = workspace.id == self.selected.workspace
+                let retain = workspace.id == self.local.view.selected.workspace
                     && workspace
                         .roots
                         .iter()
-                        .any(|root| root.id == self.selected.root);
+                        .any(|root| root.id == self.local.view.selected.root);
                 if !retain {
-                    self.session = None;
+                    self.local.view.session = None;
                     self.choose_root(Selection {
                         workspace: workspace.id.clone(),
                         root: workspace
@@ -405,37 +526,54 @@ impl Desktop {
                 transcript.attached = page.attached;
                 let recover = page.gap;
                 transcript.gap |= page.gap;
+                let mut history_events = Vec::new();
                 for event in page.events {
+                    if matches!(
+                        transcript::field(&event.event, "type"),
+                        "response" | "host_session_forked" | "host_fork_error" | "host_engine_exit"
+                    ) && event.seq > transcript.cursor
+                    {
+                        history_events.push(event.event.clone());
+                    }
                     transcript.apply(event.seq, event.event);
                 }
                 transcript.cursor = transcript.cursor.max(page.cursor);
                 transcript.dialogs = page.pending.into();
                 if let Some(editor_text) = transcript.editor_text.take() {
-                    let draft = self.drafts.entry(session.clone()).or_default();
+                    let draft = self.local.drafts.entry(session.clone()).or_default();
                     if draft.is_empty() {
-                        *draft = editor_text;
+                        draft.text = editor_text;
+                        self.drafts_dirty = true;
                     }
                 }
                 if let Some(record) = self.sessions.iter_mut().find(|item| item.id == session) {
                     record.status = page.status;
                 }
+                for event in &history_events {
+                    self.history_event(&session, event);
+                }
                 if self.initialized.insert(session.clone()) {
                     self.hydrate(&session);
                 } else if recover {
-                    self.action(&session, "get_messages", json!({}));
+                    self.begin_history(&session);
                 }
             }
             Reply::Action { session, id } => {
                 let pending = self.pending.remove(&id);
-                let response = result?;
+                let response = match result {
+                    Ok(response) => response,
+                    Err(error) if self.history_http_error(&session, &id, &error) => return Ok(()),
+                    Err(error) => return Err(error),
+                };
                 if response["accepted"] != true {
                     return Err("Host did not accept the action".into());
                 }
                 if let Some((_, sent)) = pending
-                    && let Some(draft) = self.drafts.get_mut(&session)
+                    && let Some(draft) = self.local.drafts.get_mut(&session)
                     && *draft == sent
                 {
-                    draft.clear();
+                    self.local.drafts.remove(&session);
+                    self.drafts_dirty = true;
                 }
             }
             Reply::Detach(session) => {
@@ -461,6 +599,15 @@ impl Desktop {
             Reply::Engine => {
                 self.engine = Some(result?);
             }
+            Reply::EngineRelease(id) => {
+                if let Some((_, status)) = self
+                    .release_check
+                    .as_mut()
+                    .filter(|(request, _)| *request == id)
+                {
+                    *status = Some(result);
+                }
+            }
             Reply::EngineChanged => {
                 let engine = result?;
                 if let Some(hello) = &mut self.hello {
@@ -473,8 +620,14 @@ impl Desktop {
                     providers.apply(result);
                 }
             }
+            Reply::ProviderChecked => {
+                if let Some(providers) = &mut self.providers {
+                    providers.apply_check(result);
+                }
+            }
             Reply::Remote { .. } => self.pairing.on_reply(result),
             Reply::Worktrees(operation) => self.apply_worktrees(operation, result),
+            Reply::Management(id) => self.apply_management(id, result),
             reply @ (Reply::Terminals
             | Reply::TerminalCreated
             | Reply::TerminalEvents(_)
@@ -484,7 +637,20 @@ impl Desktop {
             Reply::Review(number) if number == self.request_number => {
                 self.loading_side = false;
                 match Self::decode(result) {
-                    Ok(review) => self.review = Some(review),
+                    Ok(review) => {
+                        self.review = Some(review);
+                        if let Some(path) = self.review_file_path.clone() {
+                            self.load_review_file(Some(path));
+                        }
+                    }
+                    Err(error) => self.review_error = Some(error),
+                }
+            }
+            Reply::FileSearch(id) => self.apply_file_search(id, result),
+            Reply::ReviewFile(number) if number == self.request_number => {
+                self.loading_side = false;
+                match Self::decode(result) {
+                    Ok(file) => self.file_review = Some(file),
                     Err(error) => self.review_error = Some(error),
                 }
             }
@@ -506,6 +672,7 @@ impl Desktop {
 
 impl eframe::App for Desktop {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.native_reply();
         while let Ok((reply, result)) = self.worker.receive.try_recv() {
             if let Err(error) = self.apply_reply(reply, result) {
                 self.error = Some(error);
@@ -516,47 +683,72 @@ impl eframe::App for Desktop {
         }
         let now = Instant::now();
         self.terminal_poll(now);
+        self.poll_shared_draft(now);
         if now >= self.next_refresh {
             self.refresh();
         }
+        let history_loading = !self.history.drains.is_empty();
+        let poll_interval = Duration::from_millis(if history_loading { 85 } else { 450 });
         if now >= self.next_poll
-            && let Some(id) = self.session.clone()
-            && !self.fetching.contains(&id)
-            && !self
-                .sessions
-                .iter()
-                .any(|session| session.id == id && session.archived)
+            || (history_loading && self.next_poll.saturating_duration_since(now) > poll_interval)
         {
-            let cursor = self.transcripts.get(&id).map_or(0, |item| item.cursor);
-            let mut query = vec![("after", cursor.to_string())];
-            if let Some(transcript) = self
-                .transcripts
-                .get(&id)
-                .filter(|item| !item.epoch.is_empty())
-            {
-                query.push(("epoch", transcript.epoch.clone()));
+            let mut sessions: HashSet<_> = self.history.forks.values().cloned().collect();
+            sessions.extend(self.local.view.session.iter().cloned());
+            sessions.extend(self.history.drains.keys().cloned());
+            for id in sessions {
+                if self.fetching.contains(&id)
+                    || !self
+                        .sessions
+                        .iter()
+                        .any(|row| row.id == id && !row.archived)
+                {
+                    continue;
+                }
+                let mut query = vec![(
+                    "after",
+                    self.transcripts
+                        .get(&id)
+                        .map_or(0, |item| item.cursor)
+                        .to_string(),
+                )];
+                if let Some(transcript) = self
+                    .transcripts
+                    .get(&id)
+                    .filter(|item| !item.epoch.is_empty())
+                {
+                    query.push(("epoch", transcript.epoch.clone()));
+                }
+                if self.enqueue(Request::Http {
+                    reply: Reply::Events(id.clone()),
+                    path: format!("/v1/sessions/{}/events", api::segment(&id)),
+                    query,
+                    body: None,
+                }) {
+                    self.fetching.insert(id);
+                }
             }
-            if self.enqueue(Request::Http {
-                reply: Reply::Events(id.clone()),
-                path: format!("/v1/sessions/{}/events", api::segment(&id)),
-                query,
-                body: None,
-            }) {
-                self.fetching.insert(id);
-            }
-            self.next_poll = now + Duration::from_millis(450);
+            self.next_poll = now + poll_interval;
         }
-        let interval = if self.side_open && self.side_tab == SideTab::Terminal {
-            85
-        } else {
-            450
-        };
-        ctx.request_repaint_after(Duration::from_millis(interval));
+        let refresh_interval =
+            if self.local.view.side_open && self.local.view.side_tab == SideTab::Terminal {
+                Duration::from_millis(85)
+            } else {
+                poll_interval
+            };
+        ctx.request_repaint_after(refresh_interval);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.draw(ui);
         self.pairing.show(ui.ctx(), &self.worker);
         self.worktree_window(ui.ctx());
+        self.management_window(ui.ctx());
+        self.history_windows(ui.ctx());
+        self.palette_window(ui.ctx());
+        self.save_local(false);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.save_local(true);
     }
 }

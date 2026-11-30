@@ -161,13 +161,13 @@ impl WorktreeWindow {
 impl Desktop {
     pub(super) fn open_worktrees(&mut self) {
         if let Some(view) = &mut self.worktrees
-            && (view.pending.is_some() || view.target == self.selected)
+            && (view.pending.is_some() || view.target == self.local.view.selected)
         {
             view.open = true;
             return;
         }
         let mut view = WorktreeWindow {
-            target: self.selected.clone(),
+            target: self.local.view.selected.clone(),
             open: true,
             ..Default::default()
         };
@@ -187,8 +187,8 @@ impl Desktop {
         match view.apply(operation, result) {
             Ok(removed) => {
                 if let Some(removed) = removed
-                    && self.selected.workspace == removed.workspace_id
-                    && self.selected.root == removed.root_id
+                    && self.local.view.selected.workspace == removed.workspace_id
+                    && self.local.view.selected.root == removed.root_id
                 {
                     self.choose_root(Selection {
                         workspace: removed.workspace_id,
