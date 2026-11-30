@@ -34,8 +34,26 @@ pub enum TerminalShell {
 pub struct SpawnRequest {
     pub cwd: PathBuf,
     pub shell: TerminalShell,
+    pub resume: Option<OmpResume>,
     pub cols: u16,
     pub rows: u16,
+}
+
+#[derive(Clone, Debug)]
+pub struct OmpResume {
+    pub path: String,
+    pub contexts: Vec<PathBuf>,
+}
+
+impl OmpResume {
+    fn configure(&self, command: &mut CommandBuilder) {
+        command.arg(format!("--session={}", self.path));
+        for root in &self.contexts {
+            let mut arg = std::ffi::OsString::from("--add-dir=");
+            arg.push(root);
+            command.arg(arg);
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -85,12 +103,19 @@ impl TerminalManager {
 
     pub fn spawn(&self, request: SpawnRequest) -> io::Result<TerminalId> {
         let size = pty_size(request.cols, request.rows)?;
-        let omp_config = matches!(
+        let is_omp = matches!(
             &request.shell,
             TerminalShell::Omp { .. } | TerminalShell::WslWorkspace { omp: true, .. }
-        )
-        .then(FreshConfig::new)
-        .transpose()?;
+        );
+        if request.resume.is_some() && !is_omp {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Only OMP can open OMP history",
+            ));
+        }
+        let omp_config = (is_omp && request.resume.is_none())
+            .then(FreshConfig::new)
+            .transpose()?;
         let command = shell_command(request, omp_config.as_ref())?;
         let mut sessions = self.sessions.lock().unwrap();
         if sessions.entries.len() >= MAX_SESSIONS {
@@ -337,6 +362,9 @@ fn shell_command(
         } else if !omp {
             command.arg("-il");
         }
+        if let Some(resume) = &request.resume {
+            resume.configure(&mut command);
+        }
         return Ok(command);
     }
     if !request.cwd.is_absolute() || !request.cwd.is_dir() {
@@ -407,6 +435,9 @@ fn shell_command(
     if let Some(config) = omp_config {
         command.arg("--config");
         command.arg(config.path());
+    }
+    if let Some(resume) = &request.resume {
+        resume.configure(&mut command);
     }
     command.cwd(request.cwd);
     Ok(command)
@@ -479,6 +510,7 @@ mod tests {
         let request = |shell| SpawnRequest {
             cwd: cwd.clone(),
             shell,
+            resume: None,
             cols: 80,
             rows: 24,
         };
@@ -529,6 +561,7 @@ mod tests {
         let request = || SpawnRequest {
             cwd: cwd.clone(),
             shell: TerminalShell::PowerShell,
+            resume: None,
             cols: 80,
             rows: 24,
         };

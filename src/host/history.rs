@@ -74,7 +74,7 @@ pub(super) fn same_root(header: &Header, root: &Root) -> io::Result<bool> {
     }
 }
 
-fn selected_program(host: &Host, root: &Root) -> Result<Command> {
+pub(super) fn selected_program(host: &Host, root: &Root) -> Result<Command> {
     if let Some(target) = root.wsl()? {
         return Ok(target.command("omp")?);
     }
@@ -91,7 +91,7 @@ fn selected_program(host: &Host, root: &Root) -> Result<Command> {
     Ok(command)
 }
 
-fn probe(command: Command, args: &[&str]) -> Result<Vec<u8>> {
+pub(super) fn probe(command: Command, args: &[&str]) -> Result<Vec<u8>> {
     let program = command.get_program().to_owned();
     let cwd = command.get_current_dir().map(FsPath::to_path_buf);
     let prefix: Vec<_> = command.get_args().map(std::ffi::OsStr::to_owned).collect();
@@ -289,6 +289,7 @@ pub(super) async fn export(State(app): State<App>, Path(id): Path<String>) -> Re
     let (root, source, program) = {
         let host = app.lock()?;
         let session = store::session(&host.db, &id)?;
+        terminals::require_unbound(&app, &id)?;
         if session.omp_environment != session.environment {
             return Err(ApiError::conflict(
                 "This saved OMP history belongs to the root's previous environment",

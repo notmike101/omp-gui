@@ -1,5 +1,5 @@
 use super::*;
-use crate::terminal::{SpawnRequest, TerminalId, TerminalShell};
+use crate::terminal::{OmpResume, SpawnRequest, TerminalId, TerminalShell};
 
 #[derive(Clone, Serialize)]
 pub(super) struct Terminal {
@@ -8,6 +8,9 @@ pub(super) struct Terminal {
     pub(super) root_id: String,
     pub(super) cwd: PathBuf,
     shell: String,
+    session_id: Option<String>,
+    #[serde(skip)]
+    pub(super) context_ids: Vec<String>,
     #[serde(skip)]
     internal: TerminalId,
 }
@@ -20,6 +23,31 @@ pub(super) struct Create {
     shell: String,
     cols: u16,
     rows: u16,
+}
+
+#[derive(Deserialize)]
+pub(super) struct Resume {
+    id: Uuid,
+    session_id: String,
+    cols: u16,
+    rows: u16,
+}
+
+pub(super) fn require_unbound(app: &App, id: &str) -> Result<()> {
+    // Terminal creation takes the records lock before the host lock.
+    let records = app
+        .terminal_records
+        .try_lock()
+        .map_err(|_| ApiError::conflict("Terminal state is changing. Try again."))?;
+    if records
+        .values()
+        .any(|record| record.session_id.as_deref() == Some(id))
+    {
+        return Err(ApiError::conflict(
+            "Exit and remove the OMP terminal before reopening this session",
+        ));
+    }
+    Ok(())
 }
 
 pub(super) async fn list(State(app): State<App>) -> Json<Vec<Terminal>> {
@@ -37,22 +65,89 @@ pub(super) async fn start(
     State(app): State<App>,
     Json(input): Json<Create>,
 ) -> Result<Json<Terminal>> {
-    let mut records = app.terminal_records.lock().await;
+    launch(app, input, None).await
+}
+
+pub(super) async fn resume(
+    State(app): State<App>,
+    Json(input): Json<Resume>,
+) -> Result<Json<Terminal>> {
+    let session = store::session(&app.lock()?.db, &input.session_id)?;
+    launch(
+        app,
+        Create {
+            id: input.id,
+            workspace_id: session.workspace_id,
+            root_id: session.root_id,
+            shell: "omp".into(),
+            cols: input.cols,
+            rows: input.rows,
+        },
+        Some(input.session_id),
+    )
+    .await
+}
+
+async fn launch(app: App, input: Create, session_id: Option<String>) -> Result<Json<Terminal>> {
+    let records = app.terminal_records.clone().lock_owned().await;
+    // Continue recording a spawned terminal if the client disconnects before receiving its reply.
+    tokio::task::spawn_blocking(move || launch_locked(app, records, input, session_id))
+        .await
+        .map_err(|_| ApiError::internal("Terminal start worker stopped"))?
+}
+
+fn launch_locked(
+    app: App,
+    mut records: tokio::sync::OwnedMutexGuard<HashMap<Uuid, Terminal>>,
+    input: Create,
+    session_id: Option<String>,
+) -> Result<Json<Terminal>> {
     if let Some(terminal) = records.get(&input.id) {
         if terminal.workspace_id == input.workspace_id
             && terminal.root_id == input.root_id
             && terminal.shell == input.shell
+            && terminal.session_id == session_id
         {
             return Ok(Json(terminal.clone()));
         }
         return Err(ApiError::conflict("Terminal identifier already used"));
     }
-    let (selected, shell) = {
+    let (selected, shell, resume, context_ids) = {
         let host = app.lock()?;
         if host.stopping {
             return Err(ApiError::conflict("Host is shutting down"));
         }
         let root = store::root(&host.db, &input.workspace_id, &input.root_id)?;
+        let mut context_ids = Vec::new();
+        let resume = session_id
+            .as_ref()
+            .map(|id| -> Result<OmpResume> {
+                let row = store::session(&host.db, id)?;
+                if row.archived || row.root_id != root.id || row.omp_environment != root.environment
+                {
+                    return Err(ApiError::conflict(
+                        "Restore the session and select its original environment",
+                    ));
+                }
+                if host.live.contains_key(id)
+                    || records
+                        .values()
+                        .any(|terminal| terminal.session_id.as_ref() == Some(id))
+                {
+                    return Err(ApiError::conflict(
+                        "Detach the workbench engine or close the terminal using this session",
+                    ));
+                }
+                let file = row.omp_file.as_deref().ok_or_else(|| {
+                    ApiError::conflict("Save an OMP turn before opening its history in a terminal")
+                })?;
+                let (path, canonical_id) = validate_resume(file, &root)?;
+                session::verify_free(history::selected_program(&host, &root)?, &canonical_id)?;
+                let contexts = session::context_paths(&host, &row)?;
+                context_ids = row.context_ids;
+                Ok(OmpResume { path, contexts })
+            })
+            .transpose()?;
         let shell = match (root.wsl()?, input.shell.as_str()) {
             (Some(target), "powershell" | "wsl") => {
                 TerminalShell::WslWorkspace { target, omp: false }
@@ -76,7 +171,7 @@ pub(super) async fn start(
                 ));
             }
         };
-        (root, shell)
+        (root, shell, resume, context_ids)
     };
     let cwd = if selected.environment == "windows" {
         workspace::canonical_dir(&selected.path)?
@@ -86,19 +181,19 @@ pub(super) async fn start(
     let request = SpawnRequest {
         cwd: cwd.clone(),
         shell,
+        resume,
         cols: input.cols,
         rows: input.rows,
     };
-    let manager = app.terminals.clone();
-    let internal = tokio::task::spawn_blocking(move || manager.spawn(request))
-        .await
-        .map_err(|_| ApiError::internal("Terminal start worker stopped"))??;
+    let internal = app.terminals.spawn(request)?;
     let terminal = Terminal {
         id: input.id,
         workspace_id: input.workspace_id,
         root_id: input.root_id,
         cwd,
         shell: input.shell,
+        session_id,
+        context_ids,
         internal,
     };
     records.insert(terminal.id, terminal.clone());

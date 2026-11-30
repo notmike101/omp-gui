@@ -286,7 +286,11 @@ impl Remote {
         let device = cookie(headers, SESSION_COOKIE)
             .and_then(|token| access.devices.get(token))
             .ok_or(StatusCode::UNAUTHORIZED)?;
-        if !device.scopes.contains(&scope) {
+        if !device.scopes.contains(&scope)
+            || method == Method::POST
+                && path == "/v1/terminals/resume"
+                && !device.scopes.contains(&Scope::SessionActions)
+        {
             return Err(StatusCode::FORBIDDEN);
         }
         Ok(())
@@ -329,6 +333,7 @@ fn api_scope(method: &Method, path: &str) -> Option<Scope> {
         | (&Method::GET | &Method::POST | &Method::DELETE, ["v1", "providers", "custom"])
         | (&Method::POST, ["v1", "providers", "check"]) => Some(Scope::Admin),
         (&Method::GET | &Method::POST, ["v1", "terminals"])
+        | (&Method::POST, ["v1", "terminals", "resume"])
         | (&Method::GET | &Method::DELETE, ["v1", "terminals", _])
         | (&Method::POST, ["v1", "terminals", _, "input" | "resize"]) => Some(Scope::Terminal),
         (&Method::GET, ["v1", "worktrees"])
@@ -828,6 +833,7 @@ mod tests {
                 .route("/v1/hello", get(|| async { Json(json!({"version": 1})) }))
                 .route("/v1/engine", get(|| async { StatusCode::OK }))
                 .route("/v1/terminals", get(|| async { StatusCode::OK }))
+                .route("/v1/terminals/resume", post(|| async { StatusCode::OK }))
                 .route("/v1/sessions", post(|| async { StatusCode::CREATED }))
                 .route("/v1/private", get(|| async { StatusCode::OK })),
         );
@@ -910,6 +916,7 @@ mod tests {
             ("GET", "/v1/hello", StatusCode::OK),
             ("GET", "/v1/engine", StatusCode::OK),
             ("GET", "/v1/terminals", StatusCode::OK),
+            ("POST", "/v1/terminals/resume", StatusCode::FORBIDDEN),
             ("POST", "/v1/sessions", StatusCode::FORBIDDEN),
             ("GET", "/v1/private", StatusCode::NOT_FOUND),
         ] {

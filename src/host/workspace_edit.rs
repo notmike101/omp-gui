@@ -107,10 +107,13 @@ pub(super) async fn edit(
                     .context_ids
                     .iter()
                     .any(|id| changed.contains(id.as_str()))
-        }) || terminals
-            .values()
-            .any(|terminal| changed.contains(terminal.root_id.as_str()))
-        {
+        }) || terminals.values().any(|terminal| {
+            changed.contains(terminal.root_id.as_str())
+                || terminal
+                    .context_ids
+                    .iter()
+                    .any(|id| changed.contains(id.as_str()))
+        }) {
             return Err(ApiError::conflict(
                 "Detach engines and close terminals using the roots to remove or relocate",
             ));

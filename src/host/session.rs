@@ -7,6 +7,41 @@ pub(super) struct Fork {
     switched: bool,
 }
 
+pub(super) fn context_paths(host: &Host, session: &store::Session) -> Result<Vec<PathBuf>> {
+    session
+        .context_ids
+        .iter()
+        .map(|id| {
+            let root = store::root(&host.db, &session.workspace_id, id)?;
+            if root.environment != session.environment {
+                return Err(ApiError::conflict("The context root environment changed"));
+            }
+            if let Some(target) = root.wsl()? {
+                Ok(PathBuf::from(target.real_directory()?))
+            } else {
+                Ok(workspace::canonical_dir(&root.path)?)
+            }
+        })
+        .collect()
+}
+
+pub(super) fn verify_free(command: std::process::Command, omp_id: &str) -> Result<()> {
+    let output = history::probe(command, &["session", "lease", "--json", "--", omp_id])
+        .map_err(|_| ApiError::conflict("OMP could not verify ownership of this session"))?;
+    let lease: Value = serde_json::from_slice(&output)
+        .map_err(|_| ApiError::conflict("OMP could not verify ownership of this session"))?;
+    if ["held", "unknown"].iter().any(|key| {
+        lease[key]
+            .as_array()
+            .is_none_or(|ids| ids.iter().any(|id| id == omp_id))
+    }) {
+        return Err(ApiError::conflict(
+            "Another OMP process owns this session or its lease status is unknown",
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn ensure_live(app: &App, host: &mut Host, session: &store::Session) -> Result<()> {
     if host.live.contains_key(&session.id) {
         return Ok(());
@@ -47,27 +82,14 @@ pub(super) fn ensure_live(app: &App, host: &mut Host, session: &store::Session) 
             )));
         }
     }
-    let contexts = session
-        .context_ids
-        .iter()
-        .map(|id| {
-            let root = store::root(&host.db, &session.workspace_id, id)?;
-            if root.environment != session.environment {
-                return Err(ApiError::conflict("The context root environment changed"));
-            }
-            if let Some(target) = root.wsl()? {
-                Ok(PathBuf::from(target.real_directory()?))
-            } else {
-                Ok(workspace::canonical_dir(&root.path)?)
-            }
-        })
-        .collect::<Result<Vec<_>>>()?;
+    let contexts = context_paths(host, session)?;
     let resume = session
         .omp_file
         .as_deref()
         .map(|file| validate_resume(file, &root))
         .transpose()?;
     if let Some((file, omp_id)) = &resume {
+        terminals::require_unbound(app, &session.id)?;
         // OMP can report a busy canonical session itself. This catches duplicate GUI attachment first.
         let other: bool = host.db.query_row(
             "SELECT EXISTS(SELECT 1 FROM session WHERE omp_environment=?3 AND id!=?2
@@ -80,27 +102,7 @@ pub(super) fn ensure_live(app: &App, host: &mut Host, session: &store::Session) 
                 "This OMP history is already associated with a GUI session",
             ));
         }
-        let mut probe = command()?;
-        let output = workspace::hidden(&mut probe)
-            .args(["session", "lease", "--json", "--", omp_id])
-            .output()?;
-        let held = serde_json::from_slice::<Value>(&output.stdout)
-            .ok()
-            .filter(|_| output.status.success());
-        let Some(held) = held else {
-            return Err(ApiError::conflict(
-                "OMP could not verify ownership of this session",
-            ));
-        };
-        if ["held", "unknown"].iter().any(|key| {
-            held[key]
-                .as_array()
-                .is_some_and(|ids| ids.iter().any(|id| id == omp_id))
-        }) {
-            return Err(ApiError::conflict(
-                "Another OMP process owns this session or its lease status is unknown",
-            ));
-        }
+        verify_free(command()?, omp_id)?;
     }
 
     let generation = Uuid::new_v4();
@@ -785,6 +787,9 @@ pub(super) async fn metadata(
         return Err(ApiError::conflict(
             "Detach the settled engine before archiving",
         ));
+    }
+    if input.archived == Some(true) {
+        terminals::require_unbound(&app, &id)?;
     }
     if input.archived == Some(false) {
         store::root(&host.db, &session.workspace_id, &session.root_id)?;

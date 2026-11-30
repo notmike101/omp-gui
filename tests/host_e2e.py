@@ -29,6 +29,15 @@ def wait_for(predicate, label, timeout=35):
     raise AssertionError(f"Timed out waiting for {label}")
 
 
+def rejects(status, request):
+    try:
+        request()
+    except urllib.error.HTTPError as error:
+        assert error.code == status, (error.code, error.read())
+        return
+    raise AssertionError(f"Expected HTTP {status}")
+
+
 class Host:
     def __init__(self, exe, env, root):
         self.process = subprocess.Popen([exe], cwd=root, env=env)
@@ -248,6 +257,37 @@ def main():
             frames = [json.loads(line) for line in cli.stdout.splitlines() if line.startswith("{")]
             assert any(frame.get("id") == "cli" and frame.get("success") and "Synthetic answer received." in json.dumps(frame)
                        for frame in frames), (cli.returncode, [frame.get("type") for frame in frames])
+
+            if args.terminal:
+                request = {"id": str(uuid.uuid4()), "session_id": session["id"], "rows": 35, "cols": 120}
+                terminal = host.request("/v1/terminals/resume", request)
+                assert terminal["session_id"] == session["id"]
+                assert host.request("/v1/terminals/resume", request) == terminal
+                rejects(409, lambda: host.request("/v1/terminals/resume", {**request, "id": str(uuid.uuid4())}))
+                rejects(409, lambda: send("get_state"))
+                rejects(409, lambda: host.request(base, {"archived": True}, method="PATCH"))
+                terminal_route = "/v1/terminals/" + terminal["id"]
+                position, screen, cursor_answered = 0, bytearray(), False
+
+                def read_resume():
+                    nonlocal position, cursor_answered
+                    page = host.request(f"{terminal_route}?after={position}")
+                    position = page["cursor"]
+                    screen.extend(page["bytes"])
+                    if not cursor_answered and b"\x1b[6n" in screen:
+                        host.request(terminal_route + "/input", {"text": "\x1b[1;1R"})
+                        cursor_answered = True
+                    return page
+
+                wait_for(lambda: read_resume() and b"Synthetic answer received." in screen, "saved history rendered in real OMP TUI")
+                host.request(terminal_route + "/input", {"text": "/rename Fixture TUI handoff\r"})
+                wait_for(lambda: read_resume() and "Fixture TUI handoff" in path.read_text(encoding="utf-8"),
+                         "OMP TUI writes to the same canonical history")
+                host.request(terminal_route + "/input", {"text": "/quit\r"})
+                wait_for(lambda: (page := read_resume())["closed"] and page["exit_code"] is not None, "OMP terminal exits")
+                assert host.request(terminal_route, method="DELETE")["closed"]
+                assert Path(primary_session()["omp_file"]).samefile(path)
+                print("PASS: canonical history handoff to real OMP TUI and exclusive ownership", flush=True)
 
             # Kill the host while another real OMP turn awaits input. Recovery must never replay it.
             second_id = str(uuid.uuid4())
