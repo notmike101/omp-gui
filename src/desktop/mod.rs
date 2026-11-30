@@ -537,6 +537,8 @@ impl Desktop {
                 self.hello = Some(Self::decode(result)?);
                 self.transcripts.clear();
                 self.transcript_view.reset_scroll();
+                self.history.drains.clear();
+                self.history.waiting.clear();
                 self.subagents = Default::default();
                 self.initialized.clear();
                 self.fetching.clear();
@@ -701,6 +703,8 @@ impl Desktop {
                     }
                 } else if recover && !detached {
                     self.begin_history(&session);
+                } else if settled && page.attached && self.history.waiting.contains(&session) {
+                    self.hydrate(&session);
                 } else if settled
                     && page.attached
                     && self.local.view.session.as_deref() == Some(&session)

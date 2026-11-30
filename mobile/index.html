@@ -182,7 +182,7 @@
             <button type="button" id="open-saved-terminal" hidden>Open same saved history in OMP terminal</button>
             <p id="saved-terminal-help" class="muted" hidden>Exit OMP and remove its terminal before reattaching in the workbench.</p>
           </div>
-          <p id="event-gap" class="warning" hidden>The host dropped some events from this stream.</p>
+          <p id="event-gap" class="warning" role="status" hidden></p>
           <div id="messages" class="messages" aria-label="Conversation"></div>
 
           <div id="session-controls" hidden>
@@ -250,7 +250,7 @@
               <summary>Session controls</summary>
               <div class="actions diagnostics">
                 <button type="button" data-action="get_state">State</button>
-                <button type="button" data-action="get_messages">Load messages</button>
+                <button type="button" id="restore-conversation">Refresh transcript</button>
                 <button type="button" data-action="get_session_stats">Session statistics</button>
                 <button type="button" data-action="get_available_thinking_levels">Thinking levels</button>
                 <button type="button" data-action="get_commands">Commands</button>

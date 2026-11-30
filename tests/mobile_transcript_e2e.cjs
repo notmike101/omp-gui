@@ -12,6 +12,11 @@ const root = {id: "r", path: "D:/synthetic", environment: "windows"};
 const session = {id: "s", workspace_id: "w", root_id: "r", name: "Synthetic transcript",
   cwd: root.path, environment: root.environment, status: "idle"};
 const events = [];
+const messages = Array.from({length: 3000}, (_, index) => ({
+  role: index % 2 === 0 ? "user" : "assistant",
+  content: `Synthetic row #${index} with selectable output`,
+}));
+const historyRequests = [];
 let revoked = false;
 
 function emit(event) {
@@ -36,7 +41,26 @@ const server = http.createServer(async (request, response) => {
   if (route === "/v1/workspaces") return reply([{id: "w", project: "Synthetic", name: "Root", roots: [root]}]);
   if (route === "/v1/sessions") return reply([session]);
   if (route === "/v1/sessions/s/draft") return reply({revision: 0, text: ""});
-  if (route === "/v1/sessions/s/actions") return reply({accepted: true});
+  if (route === "/v1/sessions/s/actions") {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const {id, action, data} = JSON.parse(Buffer.concat(chunks));
+    assert.notEqual(action, "get_messages", "client must not request an unbounded snapshot");
+    if (action === "get_messages_page") {
+      historyRequests.push(data);
+      if (data.cursor === "stale-fixture-cursor") {
+        emit({type: "response", id, command: action, success: false, code: "stale_cursor"});
+      } else {
+        const offset = Number(data.cursor || 0);
+        const next = offset + data.limit;
+        emit({type: "response", id, command: action, success: true, data: {
+          messages: messages.slice(offset, next), totalMessages: messages.length,
+          ...(next < messages.length ? {nextCursor: String(next)} : {}),
+        }});
+      }
+    }
+    return reply({accepted: true});
+  }
   if (route === "/v1/sessions/s/events") {
     if (revoked) return reply({error: "Device revoked"}, 401);
     return reply({epoch: "fixture", cursor: events.length, status: "idle", attached: true,
@@ -55,15 +79,14 @@ async function main() {
     page.on("pageerror", error => errors.push(error.message));
     await page.goto(`http://127.0.0.1:${server.address().port}`);
     await page.getByRole("button", {name: /Synthetic transcript/}).tap();
-    const messages = Array.from({length: 3000}, (_, index) => ({
-      role: index % 2 === 0 ? "user" : "assistant",
-      content: `Synthetic row #${index} with selectable output`,
-    }));
     const transcript = page.locator("#messages");
     const firstStart = performance.now();
-    emit({type: "response", command: "get_messages", success: true, data: {messages}});
+    emit({type: "response", id: "host:history", command: "get_messages_page", success: true,
+      data: {messages: messages.slice(0, 128), nextCursor: "stale-fixture-cursor", totalMessages: messages.length}});
     await transcript.getByText(/Synthetic row #2999/).waitFor();
     const firstMs = performance.now() - firstStart;
+    assert.deepEqual(historyRequests.slice(0, 2), [{limit: 128, cursor: "stale-fixture-cursor"}, {limit: 128}]);
+    assert.equal(historyRequests.length, 25);
     assert.equal(await transcript.locator("article").count(), 150);
     await transcript.evaluate(list => {
       const text = list.children[143].querySelector("p").firstChild;

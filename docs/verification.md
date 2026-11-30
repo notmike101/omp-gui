@@ -24,7 +24,7 @@ py -3 tests/checkouts_e2e.py "$bins/omp-host.exe"
 ./packaging/test-package.ps1 -PackageDir dist -BinDir $bins -EnginePath $engine -InstallerLifecycle -DesktopAutoStart
 ```
 
-The tests use generated files and a synthetic model. They establish the OMP integration boundary and local host lifecycle. Cloud provider sign-in, production endpoint behavior, a separate clean Windows OS profile, screen-reader and CJK IME checks, native transcript performance, and the complete parity scenarios remain open. See [capabilities](capabilities.md) for individual surfaces.
+The tests use generated files and a synthetic model. They establish the OMP integration boundary and local host lifecycle. Cloud provider sign-in, production endpoint behavior, a separate clean Windows OS profile, screen-reader and CJK IME checks, and the complete parity scenarios remain open. See [capabilities](capabilities.md) for individual surfaces.
 
 One local release-package smoke run measured 2,059 ms from standalone host launch to authenticated `hello`, and 1,406 ms from desktop launch to its sibling host's authenticated `hello`. Each run used new synthetic app data and the installed OMP 19.3.0 version probe. The measurements include polling and HTTP-client overhead. Windows file caches were neither cleared nor calibrated.
 
@@ -85,11 +85,21 @@ The workbench keeps `interrupted` as the turn status and records a durable reaso
 
 ## Mobile transcript selection and responsiveness
 
-The browser fixture passes a 3,000-message synthetic snapshot to the mobile client. At 390 × 844 with touch enabled, Chrome 158.0.8127.37 mounted 150 messages. It retained selected text in an existing row when a new row arrived and in the active row when a streamed delta appended text. Revocation cleared the visible transcript. On Windows 11 Pro x64 build 26300, an i9-12900KF and 32 GiB RAM, one run observed the snapshot after 1,335 ms and the next row after 829 ms. These are loopback fixture publish-to-visible timings that include the one-second session poll. The fixture uses installed desktop Chrome.
+The browser fixture restores 3,000 synthetic messages through 128-message pages after one simulated stale cursor. At 390 × 844 with touch enabled, Chrome 158.0.8127.37 mounted the last 150 messages. It retained selected text in an existing row when a new row arrived and in the active row when a streamed delta appended text. Revocation cleared the visible transcript. On Windows 11 Pro x64 build 26300, an i9-12900KF and 32 GiB RAM, one run observed the paged snapshot after 3,863 ms and the next row after 1,330 ms. These are loopback fixture publish-to-visible timings that include polling. The fixture uses installed desktop Chrome.
 
 ```powershell
 $fixtureTools = Join-Path $env:TEMP 'omp-gui-browser-tools'
 npm install --prefix $fixtureTools --ignore-scripts --no-audit --no-fund playwright@1.66.0-alpha-2026-11-18
 $env:NODE_PATH = Join-Path $fixtureTools 'node_modules'
 node tests/mobile_transcript_e2e.cjs
+```
+
+## Native large history
+
+The native fixture opens an OMP session with 8,192 messages and observes the app’s paginated requests. The synthetic JSONL was 5,709,673 bytes in one Windows run. All 64 pages arrived in 7.36 seconds, including process startup and host polling. In a separate native reattach run with variable-height paragraphs and code, OMP returned one stale cursor. The client discarded the partial snapshot, restarted once, and loaded all 8,192 messages. The successful page sequence spanned 6.66 seconds. Native Find then showed all five synthetic anchors with no transport error. These are observed interaction timings, and include fixture overhead.
+
+```powershell
+$engine = (Get-Command omp.exe).Source
+$bins = 'target/x86_64-pc-windows-msvc/release'
+py -3 -B tests/long_history_e2e.py $bins $engine
 ```

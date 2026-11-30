@@ -146,12 +146,30 @@ fn a_busy_or_inconsistent_history_page_never_replaces_the_transcript() {
     let mut drain = PageDrain::new("request".into());
     assert!(matches!(
         drain.receive(&json!({"id":"request","success":false,"code":"session_busy"})),
-        Some(PageStep::Fallback)
+        Some(PageStep::Wait)
     ));
     assert!(matches!(
         drain.receive(&json!({"id":"request","success":true,"data":{"totalMessages":2,"messages":[{"role":"user","content":"partial"}]}})),
         Some(PageStep::Failed(_))
     ));
+}
+
+#[test]
+fn a_stale_history_cursor_discards_partial_pages_and_restarts_once() {
+    use super::history::{PageDrain, PageStep};
+    let first = json!({"id":"first","success":true,"data":{"totalMessages":2,"nextCursor":"more","messages":[{"role":"user","content":"stale"}]}});
+    let mut drain = PageDrain::new("first".into());
+    assert!(matches!(drain.receive(&first), Some(PageStep::Next(_))));
+    drain.expect("next".into());
+    let stale =
+        json!({"id":"next","success":false,"code":"stale_cursor","error":"History changed"});
+    assert!(matches!(drain.receive(&stale), Some(PageStep::Restart)));
+    assert!(matches!(drain.receive(&stale), Some(PageStep::Failed(_))));
+    drain.expect("restart".into());
+    let current = json!({"id":"restart","success":true,"data":{"totalMessages":1,"messages":[{"role":"user","content":"current"}]}});
+    assert!(
+        matches!(drain.receive(&current), Some(PageStep::Complete(rows)) if rows.len() == 1 && rows[0].text == "current")
+    );
 }
 
 #[test]

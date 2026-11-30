@@ -14,6 +14,7 @@ use super::{
 #[derive(Default)]
 pub(super) struct History {
     pub drains: HashMap<String, PageDrain>,
+    pub waiting: HashSet<String>,
     pub forks: HashMap<String, String>,
     pending: HashMap<String, (String, &'static str)>,
     listing: Option<Listing>,
@@ -25,11 +26,14 @@ pub(super) struct PageDrain {
     total: Option<usize>,
     messages: Vec<Message>,
     cursors: HashSet<String>,
+    restarted: bool,
 }
 
 pub(super) enum PageStep {
     Next(String),
     Complete(Vec<Message>),
+    Restart,
+    Wait,
     Fallback,
     Failed(String),
 }
@@ -41,6 +45,7 @@ impl PageDrain {
             total: None,
             messages: Vec::new(),
             cursors: HashSet::new(),
+            restarted: false,
         }
     }
 
@@ -58,7 +63,15 @@ impl PageDrain {
         }
         if event["success"] != true {
             return Some(match field(event, "code") {
-                "session_busy" | "stale_cursor" | "unknown_command" => PageStep::Fallback,
+                "stale_cursor" if !self.restarted => {
+                    self.restarted = true;
+                    self.total = None;
+                    self.messages.clear();
+                    self.cursors.clear();
+                    PageStep::Restart
+                }
+                "session_busy" => PageStep::Wait,
+                "unknown_command" => PageStep::Fallback,
                 _ => PageStep::Failed(format!("Loading transcript: {}", field(event, "error"))),
             });
         }
@@ -171,6 +184,7 @@ impl Desktop {
     }
 
     pub(super) fn begin_history(&mut self, session: &str) {
+        self.history.waiting.remove(session);
         if let Some(id) = self.action(session, "get_messages_page", json!({"limit":128})) {
             self.history
                 .drains
@@ -197,7 +211,9 @@ impl Desktop {
             .is_some_and(|drain| drain.matches(id))
         {
             self.history.drains.remove(session);
-            self.action(session, "get_messages", json!({}));
+            let transcript = self.transcripts.entry(session.into()).or_default();
+            transcript.notice = Some(error.to_owned());
+            transcript.snapshot_ready = true;
             return true;
         }
         false
@@ -207,6 +223,7 @@ impl Desktop {
         let id = field(event, "id");
         match field(event, "type") {
             "host_engine_exit" => {
+                self.history.waiting.remove(session);
                 self.history.drains.remove(session);
                 self.history.forks.retain(|_, owner| owner != session);
                 let transcript = self.transcripts.entry(session.into()).or_default();
@@ -246,6 +263,17 @@ impl Desktop {
                             {
                                 drain.expect(next);
                             }
+                        }
+                        PageStep::Restart => {
+                            if let Some(next) = self.action(session, command, json!({"limit":128}))
+                                && let Some(drain) = self.history.drains.get_mut(session)
+                            {
+                                drain.expect(next);
+                            }
+                        }
+                        PageStep::Wait => {
+                            self.history.drains.remove(session);
+                            self.history.waiting.insert(session.into());
                         }
                         PageStep::Complete(rows) => {
                             self.history.drains.remove(session);

@@ -47,7 +47,7 @@ Reference implementation is the Rust host. Desktop reads `%LOCALAPPDATA%\OMP GUI
 
 See [the remote setup and local pairing endpoints](remote.md) for cookie handling, invitations and device scopes. Browser access covers the method/path pairs allowed by that device's scopes.
 
-HTTP errors from host handlers carry `{error}`. Client input rejection by the HTTP framework may return a text error. Polling `hello` is a heartbeat. Polling events never starts an engine. Send `get_state` to attach and use `get_messages` for the canonical history snapshot. Attaching can run OMP startup hooks selected by the user’s existing configuration.
+HTTP errors from host handlers carry `{error}`. Client input rejection by the HTTP framework may return a text error. Polling `hello` is a heartbeat. Polling events never starts an engine. Send `get_state` to attach and use `get_messages_page` for canonical history. For an attached saved session, `host:history` delivers the first page. When the first page holds the entire snapshot, it uses the legacy `get_messages` response shape. Attaching can run OMP startup hooks selected by the user’s existing configuration.
 
 ## Sequencing and retries
 

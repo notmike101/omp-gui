@@ -658,7 +658,8 @@ async function poll(active) {
       active.mcpResult = "";
       resetSubagentPanel(false);
       resetSessionHistory();
-      active.recovering = false;
+      active.recovering = null;
+      active.historyAfterSettle = false;
       $("extensions").replaceChildren();
     }
     if (active.draft.submission?.epoch && page.epoch !== active.draft.submission.epoch) {
@@ -682,13 +683,21 @@ async function poll(active) {
       renderQueue();
     }
     active.gap = active.gap || page.gap;
-    if (page.gap) active.live.clear();
+    if (page.gap) {
+      active.live.clear();
+      active.recovering = null;
+    }
     let changed = Boolean(epochChanged || page.gap);
     for (const row of page.events) {
       if (row.seq > active.cursor) {
         applyEvent(active, row.event);
         if (state.active !== active) return;
-        active.events.push(row);
+        const frame = row.event;
+        const messages = ["get_messages", "get_messages_page"].includes(frame.command) && frame.data?.messages;
+        if (Array.isArray(messages)) {
+          const {messages: _, ...data} = frame.data;
+          active.events.push({...row, event: {...frame, data: {...data, messageCount: messages.length}}});
+        } else active.events.push(row);
         changed = true;
       }
     }
@@ -710,12 +719,10 @@ async function poll(active) {
       active.initialState = false;
       if (!savedDetached) await sendAction("get_state", {}, active);
     }
-    if (!active.archived && !active.metadataBusy && has("session_actions") && page.gap && !active.recovering && !savedDetached) {
-      active.recovering = true;
-      await sendAction("get_messages", {}, active).catch((error) => {
-        active.recovering = false;
-        throw error;
-      });
+    if (has("session_actions") && !active.archived && !active.metadataBusy && !savedDetached && !active.recovering &&
+        (page.gap || active.historyAfterSettle && active.status === "idle")) {
+      active.historyAfterSettle = false;
+      restoreConversation(active);
     }
     if (state.active === active) $("connection").textContent = `${state.device.name} · ${location.host}`;
   } catch (error) {
@@ -730,7 +737,7 @@ async function poll(active) {
       }
     }
   }
-  if (state.active === active) window.setTimeout(() => poll(active), document.hidden ? 5000 : 1000);
+  if (state.active === active) window.setTimeout(() => poll(active), document.hidden ? 5000 : active.recovering ? 100 : 1000);
 }
 
 function contentBlocks(content) {
@@ -807,6 +814,9 @@ function applyEvent(active, event) {
     } else if (!state.forks.has(active.id)) {
       setStatus("history-status", event.message || "OMP returned an unreadable history response.");
     }
+  } else if (event.type === "host_protocol_error" && active.recovering) {
+    active.recovering = null;
+    active.actionStatus = event.message || "OMP returned an unreadable history response.";
   } else if (event.type === "host_fork_error" && isCurrentFork(active, event)) {
     state.forks.delete(active.id);
     active.historyRequest = null;
@@ -825,11 +835,28 @@ function isCurrentFork(active, event) {
 function handleResponse(active, event) {
   const request = active.pendingActions.get(event.id);
   active.pendingActions.delete(event.id);
+  if (event.command === "get_messages_page" && request?.restore) {
+    if (active.recovering === request.restore) {
+      if (event.success) restoreConversation(active, event.data);
+      else if (event.code === "stale_cursor" && !request.restore.restarted) {
+        active.recovering = {rows: [], restarted: true};
+        restoreConversation(active);
+      } else {
+        active.recovering = null;
+        active.historyAfterSettle = event.code === "session_busy";
+        active.actionStatus = event.error || "OMP could not restore the conversation.";
+      }
+    }
+    return;
+  }
+  if (event.command === "get_messages_page" && event.id === "host:history") {
+    if (event.success && has("session_actions") && !active.recovering) restoreConversation(active, event.data);
+    return;
+  }
   if (request?.subagent) {
     handleSubagentResponse(active, request.subagent, event);
     return;
   }
-  if (event.command === "get_messages") active.recovering = false;
   if (active.queueRequest && active.queueRequest === event.id) {
     active.queueRequest = null;
     renderQueue(active);
@@ -855,17 +882,7 @@ function handleResponse(active, event) {
     active.mcpResult = [data?.message, ...(data?.tools || []).map((tool) => `  • ${tool}`)].filter(Boolean).join("\n");
   } else if (event.command === "get_messages") {
     const messages = data?.messages || data;
-    if (Array.isArray(messages)) {
-      const incoming = messages.map((message) => ({role: message.role, blocks: contentBlocks(message.content)}));
-      for (const [key, row] of active.live) {
-        const match = incoming.findLast((message) => message.role === row.role &&
-          blockText(message).startsWith(blockText(row)));
-        if (match) active.live.set(key, match);
-        else incoming.push(row);
-      }
-      active.messages = incoming;
-      active.gap = false;
-    }
+    if (Array.isArray(messages)) replaceConversation(active, messages);
   } else if (event.command === "get_available_models") {
     active.models = (data?.models || data || []).filter((model) => model.id && model.provider);
     options($("models"), active.models.map((model, index) =>
@@ -924,6 +941,52 @@ function handleResponse(active, event) {
   if (request && event.command !== "prompt") active.actionStatus = `${event.command.replaceAll("_", " ")} completed.`;
 }
 
+function replaceConversation(active, messages) {
+  const incoming = messages.map((message) => ({role: message.role, blocks: contentBlocks(message.content)}));
+  for (const [key, row] of active.live) {
+    const match = incoming.findLast((message) => message.role === row.role &&
+      blockText(message).startsWith(blockText(row)));
+    if (match) active.live.set(key, match);
+    else incoming.push(row);
+  }
+  active.messages = incoming;
+  active.gap = false;
+}
+
+function restoreConversation(active, page) {
+  const restore = active.recovering ||= {rows: [], restarted: false};
+  if (page) {
+    const seen = (restore.seen || 0) + (page.messages?.length || 0);
+    if (!Array.isArray(page.messages) || !Number.isSafeInteger(page.totalMessages) ||
+        (restore.total !== undefined && restore.total !== page.totalMessages) ||
+        (page.nextCursor ? !page.messages.length || seen >= page.totalMessages : seen !== page.totalMessages)) {
+      active.recovering = null;
+      active.actionStatus = "OMP returned an inconsistent transcript snapshot.";
+      return;
+    }
+    restore.seen = seen;
+    restore.total = page.totalMessages;
+    restore.rows = restore.rows.concat(page.messages).slice(-150);
+    if (!page.nextCursor) {
+      replaceConversation(active, restore.rows);
+      active.recovering = null;
+      active.actionStatus = "";
+      return;
+    }
+  }
+  restore.cursor = page?.nextCursor;
+  const data = {limit: 128, ...(restore.cursor ? {cursor: restore.cursor} : {})};
+  sendAction("get_messages_page", data, active, {restore}).catch(error => {
+    if (state.active !== active || active.recovering !== restore) return;
+    active.recovering = null;
+    if (error.status === 401) showPair("This device’s access expired or was revoked.");
+    else {
+      active.actionStatus = error.message;
+      renderSession(false);
+    }
+  });
+}
+
 function renderThinkingLevels(active) {
   const levels = active?.thinkingLevels || ["off", "minimal", "low", "medium", "high", "xhigh", "auto"];
   const selected = active?.thinkingLevel || "off";
@@ -968,6 +1031,7 @@ function renderSession(changed = true) {
     `Context: ${tokens.toLocaleString()} / ${contextWindow.toLocaleString()} tokens` : "");
   const writable = Boolean(active && has("session_actions"));
   $("session-controls").hidden = !writable || active.archived;
+  $("restore-conversation").disabled = Boolean(active?.recovering);
   $("mcp-check-form").hidden = !writable || active.archived || !supports("mcp-check");
   $("mcp-check-submit").disabled = !active?.attached || ["starting", "working", "waiting"].includes(active.status) ||
     [...active.pendingActions.values()].some(({action}) => action === "mcp_check");
@@ -989,7 +1053,8 @@ function renderSession(changed = true) {
   for (const id of ["save-session-name", "pin-session", "archive-session"]) {
     $(id).disabled = Boolean(active?.metadataBusy);
   }
-  $("event-gap").hidden = !active?.gap;
+  setStatus("event-gap", active?.recovering ? "Loading saved conversation…" :
+    active?.gap ? "Some live events expired. Refresh the transcript to recover saved messages." : "");
   $("event-details").hidden = !active;
   $("abort").disabled = active?.attached === false;
   $("detach").hidden = !(active?.attached && supports("detach"));
@@ -1682,8 +1747,8 @@ function handleHistoryResponse(active, request, event) {
   const data = event.data;
   if (event.success === false) {
     if (event.command === "fork") state.forks.delete(active.id);
-    if (event.command === "get_messages_page" && ["session_busy", "stale_cursor"].includes(event.code)) {
-      run(() => requestHistory("get_messages"));
+    if (event.command === "get_messages_page" && event.code === "stale_cursor" && request.history.index > 0) {
+      run(() => requestHistory("get_messages_page", {limit: 50}));
     } else if (event.command === "get_tree") {
       run(() => requestHistory("get_entries", {}, 0, true));
     } else {
@@ -1772,7 +1837,7 @@ async function sendAction(action, data = {}, active = state.active, context = {}
   try {
     const reply = await api(`${sessionPath(active.id)}/actions`, "POST", {id, action, data});
     if (!reply.accepted) throw new Error("The host did not accept the action.");
-    if (!context.subagent && state.active === active && active.pendingActions.has(id)) {
+    if (!context.subagent && !context.restore && state.active === active && active.pendingActions.has(id)) {
       active.actionStatus = "Accepted. Waiting for OMP.";
       renderSession(false);
     }
@@ -2759,6 +2824,12 @@ $("navigation-toggle").addEventListener("click", () => {
 for (const control of document.querySelectorAll("[data-action]")) {
   control.addEventListener("click", () => run(() => sendAction(control.dataset.action), control));
 }
+$("restore-conversation").addEventListener("click", () => {
+  if (state.active && !state.active.recovering) {
+    restoreConversation(state.active);
+    renderSession(false);
+  }
+});
 onForm("model-form", () => {
   const model = state.active.models[Number($("models").value)];
   return sendAction("set_model", {provider: model.provider, modelId: model.id});

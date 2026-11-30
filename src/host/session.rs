@@ -192,7 +192,7 @@ pub(super) fn ensure_live(app: &App, host: &mut Host, session: &store::Session) 
     engine.send(&json!({"type":"set_ask_dialog","id":"host:enable-ask","enabled":true}))?;
     engine.send(&json!({"type":"get_state","id":"host:initial-state"}))?;
     if resume.is_some() {
-        engine.send(&json!({"type":"get_messages","id":"host:history"}))?;
+        engine.send(&json!({"type":"get_messages_page","id":"host:history","limit":128}))?;
     }
     host.live.insert(
         session.id.clone(),
@@ -226,7 +226,7 @@ fn receive(host: &mut Host, id: &str, generation: Uuid, event: EngineEvent) {
     else {
         return;
     };
-    let frame = match event {
+    let mut frame = match event {
         EngineEvent::Frame(frame) => frame,
         EngineEvent::Exited => {
             let status = if live.is_settled() {
@@ -259,6 +259,14 @@ fn receive(host: &mut Host, id: &str, generation: Uuid, event: EngineEvent) {
             return;
         }
     };
+    if frame["id"] == "host:history"
+        && frame["command"] == "get_messages_page"
+        && frame["success"] == true
+        && frame["data"]["nextCursor"].is_null()
+    {
+        // Preserve the existing complete-history event when the saved session fits in one page.
+        frame["command"] = json!("get_messages");
+    }
     let kind = frame["type"].as_str().unwrap_or_default();
     let frame_id = frame["id"].as_str().unwrap_or_default();
     if kind == "command_output"
