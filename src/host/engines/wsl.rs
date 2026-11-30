@@ -110,7 +110,7 @@ impl WslSelection {
         };
         let (version, error) = match result {
             Ok(version) if version == PINNED_VERSION => (Some(version), None),
-            Ok(version) if !install::valid_version(&version) => (
+            Ok(version) if !observed_version(&version) => (
                 None,
                 Some("The selected WSL OMP did not report a release version".into()),
             ),
@@ -168,6 +168,20 @@ pub(super) fn status(root: &Root, target: &WslTarget, selection: &WslSelection) 
         "release_page":UPSTREAM_RELEASES,
         "remediation":"Install or select the pinned Linux OMP in this distro."
     })
+}
+
+pub(super) fn external_installation(
+    target: &WslTarget,
+    executable: Option<&str>,
+) -> ExternalInstallation {
+    let Some((resolved, manifest)) =
+        executable.and_then(|path| target.external_installation(path, MANAGER_LIMIT).ok())
+    else {
+        return ExternalInstallation::describe(None, None);
+    };
+    let owner = manager_name(&manifest)
+        .or_else(|| resolved.starts_with("/nix/store/").then(|| "Nix".into()));
+    ExternalInstallation::describe(Some(PathBuf::from(resolved)), owner)
 }
 
 pub(super) enum Operation {

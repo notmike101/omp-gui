@@ -2429,7 +2429,7 @@ async function checkEngineRelease() {
     if (request !== state.releaseRead) return;
     const release = result.available;
     const version = (value) => value?.version || value || "Unavailable";
-    const installed = result.probe_error || version(result.installed);
+    const installed = version(result.installed);
     status.replaceChildren(elem("p", `${result.environment} · Installed ${installed} · Pinned ${version(result.pinned)}`),
       elem("p", release ? `Upstream ${release.version} · ${release.compatible ? "Compatible" : "Incompatible with this app"}` :
         result.release_error || "No upstream release information."));
@@ -2442,10 +2442,15 @@ async function checkEngineRelease() {
       link.rel = "noopener noreferrer";
       status.append(link);
     }
-    const external = result.external_check;
-    if (external?.executable && Array.isArray(external.args)) {
-      status.append(elem("p", `External OMP executable: ${external.executable}`),
-        elem("p", `Version check arguments: ${external.args.join(" ")}`));
+    if (result.probe_error) status.append(elem("p", result.probe_error));
+    if (result.path) status.append(elem("p", `Selected executable · ${result.path}`));
+    const external = result.external_installation;
+    if (external) {
+      if (external.resolved_path && external.resolved_path !== result.path) {
+        status.append(elem("p", `Resolved executable · ${external.resolved_path}`));
+      }
+      status.append(elem("p", `Installation owner · ${external.owner || "Unconfirmed"}`));
+      if (external.remediation) status.append(elem("p", external.remediation));
     }
   } catch (error) {
     if (request === state.releaseRead && error.status !== 401) status.textContent = error.message;

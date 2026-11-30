@@ -216,6 +216,11 @@ def exercise(executable, scratch, env, data, linux, distro, fixture, selected, r
         assert chosen["version"] == VERSION and chosen["error"] is None
         assert request(engine_route)["engine"] == chosen
         assert request("/v1/engine")["engine"] == windows
+        releases = request("/v1/engine/releases?" + urlencode(scope))
+        assert releases["environment"] == "wsl:" + distro and releases["installed"] == VERSION
+        assert releases["external_installation"]["resolved_path"] == selected
+        assert releases["external_installation"]["owner"] == "Guest fixture manager"
+        assert not releases.get("external_check")
 
         root_route = f"/v1/workspaces/{workspace['id']}/roots/{root['id']}"
         review = request(root_route + "/review")
@@ -356,14 +361,16 @@ def main():
     assert re.fullmatch(r"/tmp/omp-session-[A-Za-z0-9]{8}", fixture), fixture
     assert linux("readlink", "-f", "--", fixture).strip() == fixture
     try:
-        repo, selected = fixture + "/repo & space", fixture + "/selected OMP"
+        repo, selected = fixture + "/repo & space", fixture + "/selected install/bin/selected OMP"
         linux("mkdir", "--", repo, fixture + "/home", fixture + "/agent")
+        linux("mkdir", "-p", "--", fixture + "/selected install/bin")
         linux("ln", "-s", "--", repo, fixture + "/source alias")
 
         def put(path, text):
             linux("/bin/sh", "-c", 'umask 077; cat > "$1"', "fixture", path, payload=text)
 
         put(selected, launcher(fixture, args.linux_omp))
+        put(fixture + "/selected install/manager.json", '{"name":"Guest fixture manager"}')
         linux("chmod", "700", selected)
         assert linux(selected, "--version").strip() == "omp/" + VERSION
         put(fixture + "/model.py", MODEL_SOURCE.read_text(encoding="utf-8"))

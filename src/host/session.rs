@@ -65,11 +65,19 @@ pub(super) fn ensure_live(app: &App, host: &mut Host, session: &store::Session) 
             engines::probe_wsl_selection(target, &selection)
         })
         .transpose()?;
+    let native_executable = if wsl.is_none() {
+        Some(host.engine.native_launch_path()?.to_path_buf())
+    } else {
+        None
+    };
     let command = || -> Result<std::process::Command> {
         if let Some((target, executable)) = wsl.as_ref().zip(wsl_executable.as_deref()) {
             return Ok(target.command(executable)?);
         }
-        history::selected_program(host, &root)
+        let path = native_executable
+            .as_deref()
+            .ok_or_else(|| ApiError::conflict("OMP is unavailable"))?;
+        history::native_program(path, &root)
     };
     let contexts = context_paths(host, session)?;
     let resume = session

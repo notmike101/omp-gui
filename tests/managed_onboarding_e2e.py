@@ -166,9 +166,10 @@ def run(host_exe, root, model, rollback):
 
         if rollback:
             # A scoped external copy avoids probing or selecting a real user's OMP.
-            external = root / "external" / "omp.exe"
-            external.parent.mkdir()
+            external = root / "selected installation" / "bin" / "omp.exe"
+            external.parent.mkdir(parents=True)
             shutil.copyfile(executable, external)
+            (external.parents[1] / "manager.json").write_text('{"name":"Fixture selected manager"}', encoding="utf-8")
             chosen = host.request("/v1/engine/path", {"path": str(external), "confirmed": True})["engine"]
             assert Path(chosen["path"]).samefile(external)
             assert chosen["version"] == VERSION
@@ -178,6 +179,31 @@ def run(host_exe, root, model, rollback):
             assert restored["source"] == "configured path" and restored["version"] == VERSION
             assert Path(restored["path"]).samefile(external) and executable.exists()
             print("Selected a disposable external copy, reused the managed pin, and rolled back to the copy", flush=True)
+
+            # OMP's own update command resolves PATH independently of its running file.
+            path_install = root / "different PATH installation" / "bin" / "omp.exe"
+            path_install.parent.mkdir(parents=True)
+            shutil.copyfile(executable, path_install)
+            (path_install.parents[1] / "manager.json").write_text('{"name":"Different PATH manager"}', encoding="utf-8")
+            host.close()
+            env["PATH"] = str(path_install.parent) + os.pathsep + env["PATH"]
+            host = start()
+            release = host.request("/v1/engine/releases")
+            assert release["installed"] == VERSION and not release["probe_error"]
+            assert Path(release["path"]).samefile(external)
+            owner = release["external_installation"]
+            assert Path(owner["resolved_path"]).samefile(external)
+            assert owner["owner"] == "Fixture selected manager" and not release.get("external_check")
+            external.rename(external.with_suffix(".saved"))
+            unavailable = host.request("/v1/engine/releases")
+            assert unavailable["installed"] is None and unavailable["probe_error"]
+            assert unavailable["external_installation"]["resolved_path"] is None
+            rejects(409, lambda: action("get_state"))
+            rejects(409, lambda: host.request("/v1/terminals", {
+                **target, "id": str(uuid.uuid4()), "shell": "omp", "cols": 80, "rows": 24,
+            }))
+            assert not view()["attached"] and Path(path_install).is_file()
+            print("Release inspection used the selected executable and owner despite another OMP on PATH. New launches refused a removed external executable.", flush=True)
         host.close()
 
 

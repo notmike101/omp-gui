@@ -1558,7 +1558,7 @@ impl Desktop {
                             Button::new(if checking {
                                 "Checking upstream…"
                             } else {
-                                "Check upstream release"
+                                "Check OMP version and releases"
                             }),
                         )
                         .clicked();
@@ -1595,19 +1595,21 @@ impl Desktop {
                                         ui.hyperlink_to("Upstream release notes", url);
                                     }
                                 }
-                                let external = &release["external_check"];
-                                if let Some(executable) = external["executable"].as_str() {
-                                    let args = external["args"]
-                                        .as_array()
-                                        .into_iter()
-                                        .flatten()
-                                        .filter_map(Value::as_str)
-                                        .collect::<Vec<_>>()
-                                        .join(" ");
-                                    render::text(
-                                        ui,
-                                        &format!("External version check: \"{executable}\" {args}"),
-                                    );
+                                if let Some(path) = release["path"].as_str() {
+                                    render::text(ui, &format!("Selected executable · {path}"));
+                                }
+                                let external = &release["external_installation"];
+                                if external.is_object() {
+                                    if let Some(path) = external["resolved_path"].as_str()
+                                        && Some(path) != release["path"].as_str()
+                                    {
+                                        render::text(ui, &format!("Resolved executable · {path}"));
+                                    }
+                                    let owner = external["owner"].as_str().unwrap_or("Unconfirmed");
+                                    ui.label(format!("Installation owner · {owner}"));
+                                    if let Some(remediation) = external["remediation"].as_str() {
+                                        ui.label(remediation);
+                                    }
                                 }
                             }
                         }

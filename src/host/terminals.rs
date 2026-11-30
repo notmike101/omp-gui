@@ -206,14 +206,7 @@ fn launch_locked(
             }
             (None, "powershell") => TerminalShell::PowerShell,
             (None, "omp" | "omp-login") => {
-                if let Some(error) = &host.engine.error {
-                    return Err(ApiError::conflict(error));
-                }
-                let executable = host
-                    .engine
-                    .path
-                    .clone()
-                    .ok_or_else(|| ApiError::conflict("OMP is unavailable"))?;
+                let executable = host.engine.native_launch_path()?.to_path_buf();
                 TerminalShell::Omp { executable }
             }
             _ => {

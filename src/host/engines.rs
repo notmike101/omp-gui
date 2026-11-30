@@ -7,6 +7,101 @@ use std::time::Duration;
 
 const UPSTREAM_RELEASES: &str = "https://github.com/can1357/oh-my-pi/releases";
 const LATEST_RELEASE: &str = "https://api.github.com/repos/can1357/oh-my-pi/releases/latest";
+const MANAGER_LIMIT: u64 = 8192;
+
+#[derive(Serialize)]
+struct ExternalInstallation {
+    resolved_path: Option<PathBuf>,
+    owner: Option<String>,
+    remediation: &'static str,
+}
+
+impl ExternalInstallation {
+    fn describe(resolved_path: Option<PathBuf>, owner: Option<String>) -> Self {
+        let remediation = if owner.is_some() {
+            "Use the detected manager to update this installation, then check again. Select or install the app's pinned version if the manager installs an incompatible release."
+        } else {
+            "Identify the original installer for this exact path before updating it. Install the app's pin side by side if ownership is unclear."
+        };
+        Self {
+            resolved_path,
+            owner,
+            remediation,
+        }
+    }
+
+    fn native(path: &FsPath) -> Self {
+        let resolved = path
+            .is_absolute()
+            .then(|| workspace::canonical(path).ok())
+            .flatten()
+            .filter(|file| file.is_file());
+        let owner = resolved.as_deref().and_then(|exe| {
+            let manifest = exe.parent()?.parent()?.join("manager.json");
+            let read_manifest = || {
+                if !manifest.is_file() {
+                    return None;
+                }
+                let mut bytes = Vec::new();
+                fs::File::open(manifest)
+                    .ok()?
+                    .take(MANAGER_LIMIT + 1)
+                    .read_to_end(&mut bytes)
+                    .ok()?;
+                manager_name(&bytes)
+            };
+            read_manifest().or_else(|| {
+                exe.with_extension("bunx")
+                    .is_file()
+                    .then(|| "Bun (launcher sidecar)".into())
+            })
+        });
+        Self::describe(resolved, owner)
+    }
+}
+
+fn manager_name(bytes: &[u8]) -> Option<String> {
+    if bytes.len() as u64 > MANAGER_LIMIT {
+        return None;
+    }
+    let data: Value = serde_json::from_slice(bytes).ok()?;
+    ["name", "manager"].into_iter().find_map(|key| {
+        let name = data[key].as_str()?.trim();
+        (!name.is_empty() && name.len() <= 128 && !name.chars().any(char::is_control))
+            .then(|| name.to_owned())
+    })
+}
+
+fn observed_version(version: &str) -> bool {
+    let (stable, prerelease) = version.split_once('-').unwrap_or((version, ""));
+    install::valid_version(stable)
+        && (version == stable
+            || (!prerelease.is_empty()
+                && prerelease.len() <= 32
+                && prerelease
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-'))))
+}
+
+fn inspect_native_release(engine: &EngineInfo) -> (Option<String>, Option<String>) {
+    let Some(path) = engine.path.as_deref().filter(|path| path.is_absolute()) else {
+        return (None, engine.error.clone());
+    };
+    match install::read_version(path) {
+        Ok(version) if version == PINNED_VERSION => (Some(version), None),
+        Ok(version) if observed_version(&version) => {
+            let error = format!(
+                "Selected Windows OMP reports {version}. This workbench requires {PINNED_VERSION}."
+            );
+            (Some(version), Some(error))
+        }
+        Ok(_) => (
+            None,
+            Some("The selected Windows OMP did not report a release version".into()),
+        ),
+        Err(error) => (None, Some(error)),
+    }
+}
 
 #[derive(Clone, Serialize)]
 pub(super) struct EngineInfo {
@@ -109,6 +204,22 @@ impl Selection {
 impl EngineInfo {
     pub(super) fn discover(root: &FsPath, db: &Connection) -> Result<Self> {
         Ok(Selection::load(db)?.probe(root))
+    }
+
+    pub(super) fn native_launch_path(&self) -> Result<&FsPath> {
+        let path = self
+            .path
+            .as_deref()
+            .filter(|path| path.is_absolute())
+            .ok_or_else(|| ApiError::conflict("Configure an absolute OMP executable path first"))?;
+        if self.source == "app-managed" {
+            if let Some(error) = &self.error {
+                return Err(ApiError::conflict(error));
+            }
+        } else if let (_, Some(error)) = inspect_native_release(self) {
+            return Err(ApiError::conflict(error));
+        }
+        Ok(path)
     }
 
     fn from_probe(
@@ -248,19 +359,22 @@ pub(super) async fn releases(
     let result = tokio::task::spawn_blocking(move || -> Result<Value> {
         let target = root.as_ref().map(Root::wsl).transpose()?.flatten();
         let environment = root.as_ref().map_or("windows", |root| root.environment.as_str());
-        let (installed, probe_error, source, external_check, path) =
+        let (installed, probe_error, source, external_installation, path) =
             if let Some((target, selection)) = target.as_ref().zip(selection.as_ref()) {
                 let engine = selection.inspect(target, environment);
-                let check = (engine.source != "app-managed" && engine.version.is_some())
-                    .then(|| json!({"executable":engine.path,"args":["update","--check"]}));
-                (engine.version, engine.error, engine.source, check, Some(PathBuf::from(engine.path)))
-            } else {
-                let check = engine.path.as_ref().filter(|_| engine.source != "app-managed")
-                    .map(|path| json!({"executable":path,"args":["update","--check"]}));
-                let version = engine.version.or_else(|| {
-                    engine.path.as_deref().and_then(|path| install::read_version(path).ok())
+                let external = (engine.source != "app-managed").then(|| {
+                    wsl::external_installation(target, engine.version.as_ref().map(|_| engine.path.as_str()))
                 });
-                (version, engine.error, engine.source, check, engine.path)
+                (engine.version, engine.error, engine.source, external, Some(PathBuf::from(engine.path)))
+            } else {
+                let (version, error) = if engine.source == "app-managed" {
+                    (engine.version.clone(), engine.error.clone())
+                } else {
+                    inspect_native_release(&engine)
+                };
+                let external = engine.path.as_deref().filter(|_| engine.source != "app-managed")
+                    .map(ExternalInstallation::native);
+                (version, error, engine.source, external, engine.path)
             };
         let (available, release_error) = match latest_release() {
             Ok(release) => (Some(release), None),
@@ -269,7 +383,7 @@ pub(super) async fn releases(
         Ok(
             json!({"environment":environment,"installed":installed,"probe_error":probe_error,
             "source":source,"path":path,"app_version":env!("CARGO_PKG_VERSION"),"pinned":PINNED_VERSION,
-            "available":available,"release_error":release_error,"external_check":external_check}),
+            "available":available,"release_error":release_error,"external_installation":external_installation}),
         )
     })
     .await
@@ -291,6 +405,24 @@ fn release_tags_are_scoped_and_compatibility_is_exact() {
     );
     assert_eq!(release("v99.0.0").unwrap()["compatible"], false);
     assert!(release("../v19.3.0").is_err());
+}
+
+#[test]
+fn owner_metadata_and_reported_versions_are_bounded() {
+    assert_eq!(
+        manager_name(br#"{"manager":"fallback","name":"Fixture Owner"}"#).as_deref(),
+        Some("Fixture Owner")
+    );
+    assert_eq!(
+        manager_name(br#"{"manager":"fixture","name":"\n"}"#).as_deref(),
+        Some("fixture")
+    );
+    assert!(manager_name(br#"{"name":"ab\u0000cd"}"#).is_none());
+    let oversized = format!("{{\"name\":\"x\"{}}}", " ".repeat(MANAGER_LIMIT as usize));
+    assert!(manager_name(oversized.as_bytes()).is_none());
+    assert!(observed_version("19.3.0-canary.1"));
+    assert!(!observed_version("19.3.0-"));
+    assert!(!observed_version("19.3.0-env:KEY"));
 }
 
 #[derive(Deserialize)]

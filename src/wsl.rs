@@ -118,6 +118,36 @@ impl WslTarget {
         Ok(version.to_owned())
     }
 
+    pub(crate) fn external_installation(
+        &self,
+        executable: &str,
+        manifest_limit: u64,
+    ) -> io::Result<(String, Vec<u8>)> {
+        let script = r#"
+            launcher=$1
+            if [ "$launcher" = omp ]; then launcher=$(command -v omp) || exit 1; fi
+            resolved=$(readlink -f -- "$launcher") || exit 1
+            [ -f "$resolved" ] || exit 1
+            printf '%s\0' "$resolved"
+            manifest=$(dirname -- "$(dirname -- "$resolved")")/manager.json
+            if [ -f "$manifest" ]; then head -c "$2" -- "$manifest" || :; fi
+        "#;
+        let output = capture(
+            self.command("/bin/sh")?
+                .args(["-c", script, "omp-gui", executable])
+                .arg((manifest_limit + 1).to_string()),
+            "WSL external OMP ownership probe",
+        )?;
+        let separator = output
+            .iter()
+            .position(|byte| *byte == 0)
+            .ok_or_else(|| invalid("WSL did not return the resolved OMP path"))?;
+        Ok((
+            linux_path_output(&output[..separator])?,
+            output[separator + 1..].to_vec(),
+        ))
+    }
+
     /// Translates a Windows path in this distro. The returned PathBuf represents a Linux path.
     pub fn translate_windows_path(&self, path: &Path) -> io::Result<PathBuf> {
         if !path.is_absolute() {
