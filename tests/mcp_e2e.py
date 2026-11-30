@@ -200,6 +200,23 @@ def run(host_exe, omp, root, model):
                    ("initialize", "notifications/initialized", "tools/list"))
         print(f"OMP initialized and listed MCP tools; get_state exposed {tool}", flush=True)
 
+        starts = methods(trace).count("started")
+        check_id = action("mcp_check", {"server": SERVER})
+        response = wait_for(lambda: find_event(lambda event: event.get("id") == check_id),
+                            "correlated MCP test response")
+        assert response["success"] and response["command"] == "mcp_check"
+        assert response["data"]["status"] == "connected" and response["data"]["tools"] == ["echo"]
+        assert methods(trace).count("started") == starts + 1
+        assert find_event(lambda event: event.get("type") == "command_output") is None
+        wait_for(lambda: host.request(base + "/events")["status"] == "idle", "MCP check settles")
+        retry = {"id": check_id, "action": "mcp_check", "data": {"server": SERVER}}
+        assert host.request(base + "/actions", retry)["duplicate"]
+        missing_id = action("mcp_check", {"server": "fixture-missing"})
+        missing = wait_for(lambda: find_event(lambda event: event.get("id") == missing_id),
+                           "missing MCP fixture result")
+        assert missing["data"]["status"] == "not_found" and methods(trace).count("started") == starts + 1
+        print("OMP /mcp test opened a temporary connection and returned its tool list", flush=True)
+
         prompt_id = action("prompt", {"message": PROMPT})
         wait_for(lambda: find_event(lambda event: event.get("type") == "agent_end"
                                    and "Fixture echo verified." in json.dumps(event)),

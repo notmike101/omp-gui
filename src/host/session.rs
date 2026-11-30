@@ -7,6 +7,61 @@ pub(super) struct Fork {
     switched: bool,
 }
 
+pub(super) struct McpCheck {
+    request: String,
+    server: String,
+    result: Option<Value>,
+}
+
+fn mcp_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c))
+}
+
+fn mcp_result(server: &str, output: &str) -> Option<Value> {
+    let mut lines = output.lines();
+    let heading = lines.next()?;
+    if let Some(count) = heading
+        .strip_prefix(&format!("Server \"{server}\" connected ("))
+        .and_then(|tail| tail.strip_suffix(" tools)."))
+        .and_then(|count| count.parse::<u64>().ok())
+    {
+        let tools: Vec<_> = lines
+            .filter_map(|line| line.strip_prefix("  - ").filter(|name| mcp_name(name)))
+            .take(50)
+            .collect();
+        return Some(json!({"status":"connected","tool_count":count,"tools":tools}));
+    }
+    if heading == format!("Server \"{server}\" not found. Run /mcp list to see configured servers.")
+    {
+        return Some(json!({"status":"not_found"}));
+    }
+    // OMP's error can include the configured endpoint, environment, or server diagnostics.
+    if heading.starts_with(&format!("Connection to \"{server}\" failed: ")) {
+        return Some(json!({"status":"connection_failed"}));
+    }
+    None
+}
+
+#[test]
+fn mcp_result_only_exposes_recognized_status_and_tool_names() {
+    let failure = "Connection to \"echo\" failed: https://example.invalid/?token=fixture-secret";
+    assert_eq!(
+        mcp_result("echo", failure),
+        Some(json!({"status":"connection_failed"}))
+    );
+    assert_eq!(mcp_result("other", failure), None);
+    let success = "Server \"echo\" connected (2 tools).\n  - fixture_echo\n  - https://example.invalid/?token=fixture-secret";
+    assert_eq!(
+        mcp_result("echo", success),
+        Some(json!({"status":"connected","tool_count":2,"tools":["fixture_echo"]}))
+    );
+    assert!(!mcp_name("echo\n/exit"));
+}
+
 pub(super) fn context_paths(host: &Host, session: &store::Session) -> Result<Vec<PathBuf>> {
     session
         .context_ids
@@ -147,6 +202,7 @@ pub(super) fn ensure_live(app: &App, host: &mut Host, session: &store::Session) 
             ready: false,
             environment: session.environment.clone(),
             fork: None,
+            mcp_check: None,
         },
     );
     store::status(&host.db, &session.id, "starting")?;
@@ -200,6 +256,38 @@ fn receive(host: &mut Host, id: &str, generation: Uuid, event: EngineEvent) {
     };
     let kind = frame["type"].as_str().unwrap_or_default();
     let frame_id = frame["id"].as_str().unwrap_or_default();
+    if kind == "command_output"
+        && let Some(check) = &mut live.mcp_check
+    {
+        if let Some(result) = frame["text"]
+            .as_str()
+            .and_then(|text| mcp_result(&check.server, text))
+        {
+            check.result = Some(result);
+        }
+        return;
+    }
+    let check_response = kind == "response"
+        && frame["command"] == "prompt"
+        && live
+            .mcp_check
+            .as_ref()
+            .is_some_and(|check| check.request == frame_id);
+    let checked = check_response.then(|| {
+        let check = live.mcp_check.take().expect("matched MCP check");
+        let mut result = check.result.filter(|_| frame["success"] == true && frame["data"]["agentInvoked"] == false)
+            .unwrap_or_else(|| json!({"status":"unconfirmed"}));
+        let server = check.server;
+        let message = match result["status"].as_str() {
+            Some("connected") => format!("Temporary connection to {server} succeeded. Tools: {}.", result["tool_count"]),
+            Some("not_found") => format!("OMP did not find {server}. Check the server name and effective configuration."),
+            Some("connection_failed") => format!("Connection to {server} failed. Check its configuration or run /mcp test in the saved-session OMP terminal for details."),
+            _ => format!("OMP did not confirm the connection check for {server}."),
+        };
+        result["server"] = json!(server);
+        result["message"] = json!(message);
+        json!({"type":"response","id":check.request,"command":"mcp_check","success":true,"data":result})
+    });
     if kind == "response" && live.fork.is_some() {
         let fork = live.fork.as_mut().expect("verified pending fork");
         if !fork.switched && frame_id == fork.request && frame["command"] == "fork" {
@@ -383,7 +471,7 @@ fn receive(host: &mut Host, id: &str, generation: Uuid, event: EngineEvent) {
     if let Some(status) = status {
         let _ = store::status(&host.db, id, status);
     }
-    publish(host, id, outgoing.unwrap_or(frame));
+    publish(host, id, checked.or(outgoing).unwrap_or(frame));
 }
 
 fn failed_fork(host: &mut Host, id: &str, message: &str) {
@@ -495,6 +583,7 @@ pub(super) struct Action {
 
 fn rpc(action: &Action) -> Result<Value> {
     let allowed: &[&str] = match action.action.as_str() {
+        "mcp_check" => &["server"],
         "prompt" => &["message", "images", "streamingBehavior"],
         "steer" | "follow_up" => &["message", "images"],
         "remove_queued_message" => &["message", "queue"],
@@ -532,6 +621,11 @@ fn rpc(action: &Action) -> Result<Value> {
         .any(|key| !allowed.contains(&key.as_str()))
     {
         return Err(ApiError::bad("Unexpected fields for OMP action"));
+    }
+    if action.action == "mcp_check" {
+        let server = action.data.get("server").and_then(Value::as_str).filter(|name| mcp_name(name))
+            .ok_or_else(|| ApiError::bad("Enter an MCP server name using letters, digits, periods, underscores or hyphens"))?;
+        return Ok(json!({"type":"prompt","id":action.id,"message":format!("/mcp test {server}")}));
     }
     let mut data = action.data.clone();
     if let Some(images) = data.get("images") {
@@ -637,6 +731,8 @@ pub(super) async fn action(
     let readonly = input.action.starts_with("get_");
     let digest = Sha256::digest(if input.action == "extension_ui_response" {
         frame["id"].as_str().unwrap_or_default().to_string()
+    } else if input.action == "mcp_check" {
+        format!("mcp_check\n{frame}")
     } else {
         frame.to_string()
     });
@@ -689,6 +785,26 @@ pub(super) async fn action(
             "Wait for OMP to finish forking this session",
         ));
     }
+    if !readonly
+        && host
+            .live
+            .get(&id)
+            .is_some_and(|live| live.mcp_check.is_some())
+    {
+        return Err(ApiError::conflict(
+            "Wait for the OMP MCP connection check to finish",
+        ));
+    }
+    let checking = input.action == "mcp_check";
+    if checking
+        && !host.live.get(&id).is_some_and(|live| {
+            live.ready && live.is_settled() && live.pending.is_empty() && live.prompts.is_empty()
+        })
+    {
+        return Err(ApiError::conflict(
+            "Open a settled OMP session before checking an MCP server",
+        ));
+    }
     let fork = if input.action == "fork" {
         if !host.live.get(&id).is_some_and(|live| {
             live.is_settled() && live.pending.is_empty() && live.prompts.is_empty()
@@ -721,7 +837,7 @@ pub(super) async fn action(
     let prior_status = store::session(&host.db, &id)?.status;
     // Persist the claim before touching stdin. A crash can make delivery uncertain, never repeat it.
     if !readonly {
-        let started = resume || matches!(input.action.as_str(), "prompt" | "compact");
+        let started = resume || checking || matches!(input.action.as_str(), "prompt" | "compact");
         let tx = host.db.transaction()?;
         tx.execute(
             "INSERT INTO mutation VALUES (?1,?2,?3)",
@@ -753,7 +869,17 @@ pub(super) async fn action(
     if ui {
         live.pending.remove(dialog);
     }
-    if input.action == "prompt" {
+    if checking {
+        live.mcp_check = Some(McpCheck {
+            request: key.clone(),
+            server: input.data["server"]
+                .as_str()
+                .expect("validated server name")
+                .into(),
+            result: None,
+        });
+    }
+    if checking || input.action == "prompt" {
         live.prompts.insert(key);
         live.settled = false;
     } else if resume {

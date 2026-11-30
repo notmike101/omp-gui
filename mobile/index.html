@@ -277,6 +277,13 @@
                 <input id="rename" required>
                 <button type="submit">Rename in OMP</button>
               </form>
+              <form id="mcp-check-form" hidden>
+                <label for="mcp-check-server">Configured MCP server name</label>
+                <input id="mcp-check-server" required maxlength="128" spellcheck="false" autocomplete="off">
+                <button type="submit" id="mcp-check-submit">Test MCP connection</button>
+                <p class="hint">OMP opens a temporary connection and lists the available tools.</p>
+                <pre id="mcp-check-result" role="status" hidden></pre>
+              </form>
               <p id="action-status" role="status" hidden></p>
               <div id="commands" class="command-list"></div>
             </details>

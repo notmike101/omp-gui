@@ -19,6 +19,7 @@ pub(super) struct Transcript {
     pub queued: [Vec<String>; 2],
     pub editor_text: Option<String>,
     pub notice: Option<String>,
+    pub mcp_result: Option<String>,
     pub gap: bool,
     pub snapshot_ready: bool,
     pub heights: RowHeights,
@@ -42,6 +43,7 @@ impl Transcript {
         self.queued.iter_mut().for_each(Vec::clear);
         self.snapshot_ready = false;
         self.context_usage = None;
+        self.mcp_result = None;
         self.detached = false;
     }
 
@@ -195,6 +197,16 @@ impl Transcript {
         }
         let data = &event["data"];
         match field(event, "command") {
+            "mcp_check" => {
+                let mut summary = field(data, "message").to_owned();
+                if let Some(tools) = data["tools"].as_array() {
+                    for tool in tools.iter().filter_map(Value::as_str) {
+                        summary.push_str("\n  • ");
+                        summary.push_str(tool);
+                    }
+                }
+                self.mcp_result = Some(summary);
+            }
             "get_messages" => {
                 if let Some(messages) = data["messages"].as_array().or_else(|| data.as_array()) {
                     self.replace_messages(messages.iter().map(Message::from_wire).collect());

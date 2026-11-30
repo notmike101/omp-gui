@@ -653,6 +653,7 @@ async function poll(active) {
       active.pendingActions.clear();
       active.historyRequest = active.queueRequest = null;
       active.contextUsage = null;
+      active.mcpResult = "";
       resetSubagentPanel(false);
       resetSessionHistory();
       active.recovering = false;
@@ -847,7 +848,10 @@ function handleResponse(active, event) {
     return;
   }
   const data = event.data;
-  if (event.command === "get_messages") {
+  if (event.command === "mcp_check") {
+    active.actionStatus = "";
+    active.mcpResult = [data?.message, ...(data?.tools || []).map((tool) => `  • ${tool}`)].filter(Boolean).join("\n");
+  } else if (event.command === "get_messages") {
     const messages = data?.messages || data;
     if (Array.isArray(messages)) {
       const incoming = messages.map((message) => ({role: message.role, blocks: contentBlocks(message.content)}));
@@ -962,6 +966,12 @@ function renderSession(changed = true) {
     `Context: ${tokens.toLocaleString()} / ${contextWindow.toLocaleString()} tokens` : "");
   const writable = Boolean(active && has("session_actions"));
   $("session-controls").hidden = !writable || active.archived;
+  $("mcp-check-form").hidden = !writable || active.archived || !supports("mcp-check");
+  $("mcp-check-submit").disabled = !active?.attached || ["starting", "working", "waiting"].includes(active.status) ||
+    [...active.pendingActions.values()].some(({action}) => action === "mcp_check");
+  if ($("mcp-check-result").textContent !== (active?.mcpResult || "")) {
+    setStatus("mcp-check-result", active?.mcpResult || "");
+  }
   const detached = writable && !active.archived && active.attached === false && Boolean(active.omp_file);
   $("detached-actions").hidden = !detached;
   const canHandoff = detached && has("terminal") && supports("terminal-resume");
@@ -2732,6 +2742,13 @@ onForm("model-form", () => {
 });
 onForm("thinking-form", () => sendAction("set_thinking_level", {level: $("thinking-level").value}));
 onForm("rename-form", () => sendAction("set_session_name", {name: $("rename").value.trim()}));
+$("mcp-check-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  if ($("mcp-check-submit").disabled) return;
+  const check = run(() => sendAction("mcp_check", {server: $("mcp-check-server").value.trim()}));
+  renderSession(false);
+  void check.finally(() => renderSession(false));
+});
 onForm("metadata-form", () => {
   const name = $("metadata-name").value.trim();
   if (!name) throw new Error("Enter a session name.");

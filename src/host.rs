@@ -203,6 +203,7 @@ struct Live {
     ready: bool,
     environment: String,
     fork: Option<session::Fork>,
+    mcp_check: Option<session::McpCheck>,
 }
 
 impl Live {
@@ -463,7 +464,7 @@ async fn hello(State(app): State<App>) -> Result<Json<Value>> {
             "terminals","providers","manage-engine","environments","detach","workspace-edit",
             "session-history","shared-draft","image-attachments","queue-actions","file-search",
             "file-review","management","provider-check","engine-release-check","terminal-resume","provider-login",
-            "terminal-terminate"]
+            "terminal-terminate","mcp-check"]
     })))
 }
 

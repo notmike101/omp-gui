@@ -533,6 +533,12 @@ impl Desktop {
                                     self.open_subagents(&session);
                                     ui.close();
                                 }
+                                if self.hello.as_ref().is_some_and(|hello| hello.capabilities.iter().any(|item| item == "mcp-check"))
+                                    && ui.add_enabled(attached && !busy(&session.status), Button::new("Test MCP connection…")).clicked()
+                                {
+                                    self.form = Some(Form::McpCheck { session: session.id.clone(), server: String::new() });
+                                    ui.close();
+                                }
                                 if ui.button("Session tree…").clicked() {
                                     self.open_entries(&session, true);
                                     ui.close();
@@ -1241,11 +1247,13 @@ impl Desktop {
         let mut open = true;
         let mut submission = None;
         let mut rename = None;
+        let mut mcp_check = None;
         let mut edit = None;
         let title = match form {
             Form::Workspace { .. } => "Add workspace",
             Form::Session { .. } => "New session",
             Form::Rename { .. } => "Rename session",
+            Form::McpCheck { .. } => "Test MCP connection",
             Form::EditWorkspace(_) => "Edit workspace",
         };
         egui::Window::new(title).open(&mut open).collapsible(false).resizable(false)
@@ -1322,6 +1330,16 @@ impl Desktop {
                             rename = Some((session.clone(), name.trim().to_owned()));
                         }
                     }
+                    Form::McpCheck { session, server } => {
+                        if let Some(row) = self.sessions.iter().find(|row| row.id == *session) {
+                            ui.label(format!("{} · {} · {}", row.name, row.environment, row.cwd));
+                        }
+                        ui.label("OMP opens a temporary connection and lists the available tools.");
+                        input(ui, "Configured MCP server name", server);
+                        if ui.add_enabled(!server.trim().is_empty(), Button::new("Test connection")).clicked() {
+                            mcp_check = Some((session.clone(), server.trim().to_owned()));
+                        }
+                    }
                     Form::EditWorkspace(workspace) => {
                         input(ui, "Project name (renames the collection)", &mut workspace.project);
                         input(ui, "Workspace name", &mut workspace.name);
@@ -1382,6 +1400,13 @@ impl Desktop {
                 None,
                 Some(json!({"name": name})),
             );
+        }
+        if let Some((session, server)) = mcp_check
+            && self
+                .action(&session, "mcp_check", json!({"server":server}))
+                .is_some()
+        {
+            open = false;
         }
         if open || self.form_pending {
             self.form = Some(form);

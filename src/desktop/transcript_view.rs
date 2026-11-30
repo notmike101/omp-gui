@@ -100,6 +100,19 @@ impl Desktop {
         if let Some(notice) = &transcript.notice {
             ui.label(RichText::new(notice).color(render::tint(ui, ACCENT)));
         }
+        if let Some(result) = &transcript.mcp_result {
+            egui::CollapsingHeader::new("MCP connection check")
+                .id_salt(session)
+                .default_open(true)
+                .show(ui, |ui| {
+                    ScrollArea::vertical()
+                        .id_salt("mcp-tools")
+                        .max_height(120.0)
+                        .show(ui, |ui| {
+                            ui.add(egui::Label::new(result).selectable(true));
+                        });
+                });
+        }
         let event_log = self.local.view.event_log;
         let mut area = ScrollArea::vertical()
             .id_salt((session, event_log))
