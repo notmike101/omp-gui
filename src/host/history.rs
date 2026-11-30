@@ -28,7 +28,11 @@ pub(super) struct Header {
 }
 
 pub(super) fn read_header(file: &FsPath) -> Result<Header> {
-    let mut reader = BufReader::new(fs::File::open(file)?).take(128 * 1024);
+    read_header_from(BufReader::new(fs::File::open(file)?))
+}
+
+pub(super) fn read_header_from(reader: impl BufRead) -> Result<Header> {
+    let mut reader = reader.take(128 * 1024);
     let mut line = || -> Result<Value> {
         let mut line = String::new();
         reader.read_line(&mut line)?;

@@ -280,10 +280,21 @@ def exercise(host, desktop, env, root, port, *, origin=ORIGIN, tls_connection=No
     assert len(following["messages"]) == 1 and following["messages"] != page["messages"]
     assert local(actions.removesuffix("/actions") + "/detach", "POST", {})[0] == 200
     assert remote(history_page, "POST", page_request, view_lease)[0] == 409
+    saved_route = actions.removesuffix("/actions") + "/saved-history"
+    assert remote(saved_route, "POST", {"limit": 50})[0] == 401
+    status, _, saved = remote(saved_route, "POST", {"limit": 50}, view_lease)
+    assert status == 200 and saved["source"] == "saved", (status, saved)
+    assert len(saved["messages"]) >= 4 and "Synthetic answer received." in json.dumps(saved["messages"])
+    status, _, archived = local(actions.removesuffix("/actions"), "PATCH", {"archived": True})
+    assert status == 200 and archived["archived"] is True
+    status, _, first_saved = remote(saved_route, "POST", {"limit": 1}, view_lease)
+    assert status == 200 and first_saved["messages"] == saved["messages"][:1]
+    status, _, next_saved = remote(saved_route, "POST", {"limit": 1, "cursor": first_saved["nextCursor"]}, view_lease)
+    assert status == 200 and next_saved["messages"] == saved["messages"][1:2]
     assert host.request(events)["attached"] is False
     assert local('/v1/remote/devices/' + viewer["id"], "DELETE")[0] == 200
     assert remote(events, lease=view_lease)[0] == 401
-    print("PASS: View device paged real OMP history and could not mutate or attach an engine", flush=True)
+    print("PASS: View device read live and saved OMP history and could not mutate or attach an engine", flush=True)
 
 
 def main():

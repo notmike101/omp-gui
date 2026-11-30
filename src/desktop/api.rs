@@ -277,6 +277,7 @@ pub(super) enum Reply {
     Environments,
     Sessions,
     HistoryList(String),
+    SavedHistory { request: uuid::Uuid, page: usize },
     HistoryExport,
     SharedDraftRead(String),
     SharedDraftWrite(String),

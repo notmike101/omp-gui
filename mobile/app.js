@@ -31,6 +31,8 @@ const button = (label, click) => {
 const has = (scope) => state.device?.scopes.includes(scope);
 const supports = (capability) => !state.capabilities || state.capabilities.includes(capability);
 const canViewHistory = (active) => active?.attached && has("view") && supports("view-history");
+const canViewSavedHistory = (active) => active?.attached === false && active.omp_file &&
+  has("view") && supports("saved-history");
 const encode = encodeURIComponent;
 const imageTypes = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 const maxImageBytes = 680 * 1024;
@@ -677,6 +679,7 @@ async function poll(active) {
     active.status = page.status;
     active.interruption_reason = page.interruption_reason;
     active.attached = page.attached;
+    if (wasAttached !== undefined && wasAttached !== active.attached) resetSessionHistory();
     if (!page.attached && wasAttached) {
       active.contextUsage = null;
       resetSubagentPanel();
@@ -1095,7 +1098,7 @@ function renderSession(changed = true) {
   if (!writable) renderSessionStats();
   if ((!writable || active.archived) && active?.subagents) resetSubagentPanel();
   $("session-metadata").hidden = !writable;
-  $("session-history").hidden = !(writable || canViewHistory(active)) || !supports("sessions");
+  $("session-history").hidden = !(writable || canViewHistory(active) || canViewSavedHistory(active)) || !supports("sessions");
   renderHistoryControls(active);
   $("pin-session").textContent = active?.pinned ? "Unpin" : "Pin";
   $("archive-session").textContent = active?.archived ? "Restore" : "Archive";
@@ -1760,8 +1763,10 @@ function resetSessionHistory() {
 function renderHistoryControls(active) {
   const busy = Boolean(active?.historyRequest || state.forks.has(active?.id));
   const writable = has("session_actions");
-  const readable = writable || canViewHistory(active);
-  $("load-transcript").hidden = !readable || Boolean(active?.archived);
+  const saved = canViewSavedHistory(active);
+  const readable = saved || ((writable || canViewHistory(active)) && !active?.archived);
+  $("load-transcript").hidden = !readable;
+  $("load-transcript").textContent = saved ? "Load saved transcript" : "Load transcript";
   $("load-transcript").disabled = busy;
   $("export-session").hidden = !writable;
   for (const id of ["load-entries", "load-tree", "fork-session"]) {
@@ -1771,17 +1776,30 @@ function renderHistoryControls(active) {
   const entry = $("tree-entry").value;
   $("navigate-tree").hidden = $("fork-entry").hidden = !writable;
   $("navigate-tree").disabled = $("fork-entry").disabled = !writable || busy || !entry;
-  $("history-previous").disabled = busy || !active?.historyIndex;
-  $("history-next").disabled = busy || !active?.pageCursors[active.historyIndex + 1];
+  $("history-previous").disabled = !readable || busy || !active?.historyIndex;
+  $("history-next").disabled = !readable || busy || !active?.pageCursors[active.historyIndex + 1];
 }
 
 async function requestHistory(action, data = {}, index = 0, flatTree = false) {
   const active = state.active;
   if (!active || active.historyRequest || state.forks.has(active.id)) return;
-  if (!has("session_actions") && !(action === "get_messages_page" && canViewHistory(active))) return;
+  const saved = action === "get_messages_page" && canViewSavedHistory(active);
+  if (!has("session_actions") && !saved && !(action === "get_messages_page" && canViewHistory(active))) return;
   setStatus("history-status", "Waiting for OMP…");
   try {
-    await sendAction(action, data, active, {history: {index, flatTree}});
+    if (saved) {
+      const id = crypto.randomUUID();
+      active.historyRequest = id;
+      renderHistoryControls(active);
+      try {
+        const result = await api(`${sessionPath(active.id)}/saved-history`, "POST", data);
+        if (state.active === active) handleHistoryResponse(active, {history: {index}},
+          {id, command: action, success: true, data: result});
+      } finally {
+        if (active.historyRequest === id) active.historyRequest = null;
+        if (state.active === active) renderHistoryControls(active);
+      }
+    } else await sendAction(action, data, active, {history: {index, flatTree}});
   } catch (error) {
     if (state.active === active && error.status !== 401) setStatus("history-status", error.message);
     else throw error;
@@ -1856,7 +1874,8 @@ function handleHistoryResponse(active, request, event) {
     $("history-transcript").scrollTop = 0;
     $("history-pages").hidden = !paged || !(index || data?.nextCursor);
     const count = data?.totalMessages ?? messages.length;
-    setStatus("history-status", count ? (paged ? `Page ${index + 1} · ${count} messages` :
+    const saved = data?.source === "saved" ? "Saved transcript · " : "";
+    setStatus("history-status", count ? (paged ? `${saved}Page ${index + 1} · ${count} messages` :
       `${count} messages`) : "No messages.");
   } else if (event.command === "get_entries") {
     const entries = data?.entries || [];

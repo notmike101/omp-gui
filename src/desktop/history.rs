@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use eframe::egui::{self, Button, ScrollArea};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use super::{
     Desktop, Selection,
@@ -19,6 +20,25 @@ pub(super) struct History {
     pending: HashMap<String, (String, &'static str)>,
     listing: Option<Listing>,
     entries: Option<Entries>,
+    saved: Option<SavedHistory>,
+}
+
+struct SavedHistory {
+    session: Session,
+    request: Option<Uuid>,
+    page: usize,
+    cursors: Vec<Option<String>>,
+    messages: Vec<Message>,
+    total: usize,
+    error: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SavedPage {
+    messages: Vec<Value>,
+    total_messages: usize,
+    next_cursor: Option<String>,
 }
 
 pub(super) struct PageDrain {
@@ -373,7 +393,147 @@ impl Desktop {
         );
     }
 
+    pub(super) fn open_saved_history(&mut self, session: Session) {
+        self.history.saved = Some(SavedHistory {
+            session,
+            request: None,
+            page: 0,
+            cursors: vec![None],
+            messages: Vec::new(),
+            total: 0,
+            error: None,
+        });
+        self.request_saved_history(0);
+    }
+
+    fn request_saved_history(&mut self, page: usize) {
+        let Some(saved) = self
+            .history
+            .saved
+            .as_ref()
+            .filter(|saved| saved.request.is_none())
+        else {
+            return;
+        };
+        let Some(cursor) = saved.cursors.get(page) else {
+            return;
+        };
+        let request = Uuid::new_v4();
+        let route = format!(
+            "/v1/sessions/{}/saved-history",
+            api::segment(&saved.session.id)
+        );
+        let body = json!({"limit":50,"cursor":cursor});
+        if self.http(
+            Reply::SavedHistory { request, page },
+            route,
+            None,
+            Some(body),
+        ) && let Some(saved) = self.history.saved.as_mut()
+        {
+            saved.request = Some(request);
+            saved.error = None;
+        }
+    }
+
+    pub(super) fn saved_history_reply(
+        &mut self,
+        request: Uuid,
+        page: usize,
+        result: Result<Value, String>,
+    ) {
+        let Some(saved) = self
+            .history
+            .saved
+            .as_mut()
+            .filter(|saved| saved.request == Some(request))
+        else {
+            return;
+        };
+        saved.request = None;
+        match Self::decode::<SavedPage>(result) {
+            Ok(result) => {
+                saved.page = page;
+                saved.cursors.truncate(page + 1);
+                if let Some(cursor) = result.next_cursor {
+                    saved.cursors.push(Some(cursor));
+                }
+                saved.total = result.total_messages;
+                saved.messages = result.messages.iter().map(Message::from_wire).collect();
+            }
+            Err(error) => saved.error = Some(error),
+        }
+    }
+
+    fn saved_history_window(&mut self, ctx: &egui::Context) {
+        let Some(saved) = &self.history.saved else {
+            return;
+        };
+        let mut open = true;
+        let mut next = None;
+        egui::Window::new("Saved transcript")
+            .open(&mut open)
+            .default_width(620.0)
+            .show(ctx, |ui| {
+                ui.label(format!(
+                    "{} · {} · {}",
+                    saved.session.name, saved.session.environment, saved.session.cwd
+                ));
+                let loading = saved.request.is_some();
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(!loading, Button::new("First page"))
+                        .clicked()
+                    {
+                        next = Some(0);
+                    }
+                    if ui
+                        .add_enabled(!loading && saved.page > 0, Button::new("Previous page"))
+                        .clicked()
+                    {
+                        next = Some(saved.page - 1);
+                    }
+                    if ui
+                        .add_enabled(
+                            !loading && saved.page + 1 < saved.cursors.len(),
+                            Button::new("Next page"),
+                        )
+                        .clicked()
+                    {
+                        next = Some(saved.page + 1);
+                    }
+                });
+                if loading {
+                    ui.label("Loading saved transcript…");
+                } else if let Some(error) = &saved.error {
+                    ui.label(error);
+                } else {
+                    ui.label(format!(
+                        "Page {} · {} messages",
+                        saved.page + 1,
+                        saved.total
+                    ));
+                }
+                ScrollArea::vertical()
+                    .id_salt((&saved.session.id, saved.page))
+                    .max_height(460.0)
+                    .show(ui, |ui| {
+                        for (index, message) in saved.messages.iter().enumerate() {
+                            ui.push_id(index, |ui| {
+                                super::transcript_view::show_message(ui, message, false)
+                            });
+                        }
+                    });
+            });
+        if !open {
+            self.history.saved = None;
+        } else if let Some(page) = next {
+            self.request_saved_history(page);
+        }
+    }
+
     pub(super) fn history_windows(&mut self, ctx: &egui::Context) {
+        self.saved_history_window(ctx);
         if let Some(listing) = &self.history.listing {
             let mut open = true;
             let mut selected = None;

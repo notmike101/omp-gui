@@ -4,6 +4,7 @@ mod history;
 mod management;
 mod operations;
 mod providers;
+mod saved_history;
 mod session;
 mod store;
 mod terminals;
@@ -260,6 +261,7 @@ fn api() -> Router<App> {
             "/v1/sessions/{id}/history-page",
             post(session::history_page),
         )
+        .route("/v1/sessions/{id}/saved-history", post(saved_history::page))
         .route("/v1/sessions/{id}/detach", post(detach))
         .route("/v1/engine", get(engines::status))
         .route("/v1/engine/releases", get(engines::releases))
@@ -467,7 +469,7 @@ async fn hello(State(app): State<App>) -> Result<Json<Value>> {
         "version": 1, "epoch":app.epoch, "engine": host.engine,
         "capabilities":["workspaces","sessions","rpc-ui","files","review","worktrees",
             "terminals","providers","manage-engine","environments","detach","workspace-edit",
-            "session-history","view-history","shared-draft","image-attachments","queue-actions","file-search",
+            "session-history","view-history","saved-history","shared-draft","image-attachments","queue-actions","file-search",
             "file-review","management","provider-check","engine-release-check","terminal-resume","provider-login",
             "terminal-terminate","mcp-check"]
     })))

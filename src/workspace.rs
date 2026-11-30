@@ -281,7 +281,7 @@ fn checked_path(base: &Path, path: &str) -> io::Result<(PathBuf, Option<fs::Meta
     Ok((candidate, metadata))
 }
 
-fn open_checked(base: &Path, path: &Path) -> io::Result<File> {
+pub(crate) fn open_checked(base: &Path, path: &Path) -> io::Result<File> {
     let mut options = File::options();
     options.read(true);
     #[cfg(windows)]

@@ -19,6 +19,7 @@ const messages = Array.from({length: 3000}, (_, index) => ({
 const historyRequests = [];
 let revoked = false;
 let viewing = false;
+let detached = false;
 
 function emit(event) {
   events.push({seq: events.length + 1, event});
@@ -38,9 +39,9 @@ const server = http.createServer(async (request, response) => {
     return response.end(content);
   }
   if (route === "/v1/remote/me") return reply({name: "Fixture", scopes: viewing ? ["view"] : ["view", "session_actions"]});
-  if (route === "/v1/hello") return reply({version: 1, capabilities: ["workspaces", "sessions", "view-history"]});
+  if (route === "/v1/hello") return reply({version: 1, capabilities: ["workspaces", "sessions", "view-history", "saved-history"]});
   if (route === "/v1/workspaces") return reply([{id: "w", project: "Synthetic", name: "Root", roots: [root]}]);
-  if (route === "/v1/sessions") return reply([session]);
+  if (route === "/v1/sessions") return reply([detached ? {...session, omp_file: "D:/synthetic/saved.jsonl", status: "detached"} : session]);
   if (route === "/v1/sessions/s/draft") return reply({revision: 0, text: ""});
   if (route === "/v1/sessions/s/actions" || route === "/v1/sessions/s/history-page") {
     const chunks = [];
@@ -69,8 +70,18 @@ const server = http.createServer(async (request, response) => {
   }
   if (route === "/v1/sessions/s/events") {
     if (revoked) return reply({error: "Device revoked"}, 401);
-    return reply({epoch: "fixture", cursor: events.length, status: "idle", attached: true,
+    return reply({epoch: "fixture", cursor: events.length, status: detached ? "detached" : "idle", attached: !detached,
       events: events.slice(Number(url.searchParams.get("after") || 0)), pending: []});
+  }
+  if (route === "/v1/sessions/s/saved-history") {
+    assert(detached && viewing);
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const {limit, cursor} = JSON.parse(Buffer.concat(chunks));
+    const offset = Number(cursor || 0);
+    const next = offset + limit;
+    return reply({source: "saved", messages: messages.slice(offset, next), totalMessages: messages.length,
+      nextCursor: next < messages.length ? String(next) : null});
   }
   return reply({error: "Missing fixture route"}, 404);
 });
@@ -177,6 +188,22 @@ async function main() {
     await viewer.locator("#history-transcript").getByText(/Synthetic row #50 /).waitFor();
     assert.deepEqual(errors, []);
     console.log("PASS View device restored and browsed history without session controls");
+    await viewer.close();
+    detached = true;
+    events.length = 0;
+    const saved = await browser.newPage({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true});
+    saved.setDefaultTimeout(8000);
+    saved.on("pageerror", error => errors.push(error.message));
+    await saved.goto(`http://127.0.0.1:${server.address().port}`);
+    await saved.getByRole("button", {name: /Synthetic transcript/}).tap();
+    await saved.locator("#session-history summary").tap();
+    await saved.getByRole("button", {name: "Load saved transcript"}).tap();
+    await saved.locator("#history-transcript").getByText(/Synthetic row #49 /).waitFor();
+    await saved.getByRole("button", {name: "Next page"}).tap();
+    await saved.locator("#history-transcript").getByText(/Synthetic row #50 /).waitFor();
+    assert(await saved.locator("#composer").isHidden());
+    assert.deepEqual(errors, []);
+    console.log("PASS View device browsed saved transcript pages with engine detached");
   } finally {
     await browser.close();
   }

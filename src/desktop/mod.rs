@@ -567,6 +567,9 @@ impl Desktop {
                 }
             }
             Reply::HistoryList(id) => self.history_listing(id, result),
+            Reply::SavedHistory { request, page } => {
+                self.saved_history_reply(request, page, result)
+            }
             Reply::SharedDraftRead(id) => self.shared_draft_reply(id, false, result),
             Reply::SharedDraftWrite(id) => self.shared_draft_reply(id, true, result),
             Reply::HistoryExport => {

@@ -308,7 +308,7 @@ fn api_scope(method: &Method, path: &str) -> Option<Scope> {
     match (method, parts.as_slice()) {
         (&Method::GET, ["v1", "hello" | "workspaces" | "sessions" | "environments"])
         | (&Method::GET, ["v1", "sessions", _, "events"])
-        | (&Method::POST, ["v1", "sessions", _, "history-page"])
+        | (&Method::POST, ["v1", "sessions", _, "history-page" | "saved-history"])
         | (&Method::GET, ["v1", "workspaces", _, "roots", _, "sessions"]) => Some(Scope::View),
         (&Method::POST, ["v1", "workspaces"]) | (&Method::PATCH, ["v1", "workspaces", _]) => {
             Some(Scope::CreateWorkspaces)

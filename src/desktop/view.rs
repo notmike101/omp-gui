@@ -507,6 +507,13 @@ impl Desktop {
                                 self.hydrate(&session.id);
                                 ui.close();
                             }
+                            if !attached && !held && session.omp_file.is_some()
+                                && self.hello.as_ref().is_some_and(|hello| hello.capabilities.iter().any(|item| item == "saved-history"))
+                                && ui.button("Browse saved transcript…").clicked()
+                            {
+                                self.open_saved_history(session.clone());
+                                ui.close();
+                            }
                             if !session.archived
                                 && ui.add_enabled(
                                     self.can_resume_terminal(&session),
