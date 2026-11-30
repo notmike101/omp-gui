@@ -64,3 +64,5 @@ For a disposable WSL distro with the required runtime libraries installed, set `
     cargo test --lib install::wsl::tests::official_linux_release_installs_and_reuses -- --ignored --exact
 
 This test checks the official Linux asset through installation, an independent probe, and reuse of the verified copy. The published copy remains in the disposable distro.
+
+The live WSL session harness also covers side-by-side activation from an external 19.2.0 to managed 19.3.0. It checks a new RPC process against the managed binary, leaves the old executable on PATH for standalone use, and verifies that rollback to the incompatible version is rejected. See the `--upgrade-from-19-2` instructions in [WSL acceptance](wsl.md).

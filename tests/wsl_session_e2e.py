@@ -206,7 +206,7 @@ def terminal_smoke(request, scope, repo, distro):
     print("PASS WSL terminal input, canonical cwd, exit and removal", flush=True)
 
 
-def exercise(executable, scratch, env, data, linux, distro, fixture, selected, repo, port, terminal, managed):
+def exercise(executable, scratch, env, data, linux, distro, fixture, selected, repo, port, terminal, managed, upgrade):
     with host_process(executable, scratch, env, data) as request:
         windows = request("/v1/engine")["engine"]
         assert windows["environment"] == "windows"
@@ -223,6 +223,34 @@ def exercise(executable, scratch, env, data, linux, distro, fixture, selected, r
         assert root["path"] == repo and root["environment"] == "wsl:" + distro
         scope = {"workspace_id": workspace["id"], "root_id": root["id"]}
         engine_route = "/v1/engine?" + urlencode(scope)
+        if upgrade:
+            legacy = request(engine_route)["engine"]
+            assert legacy["path"] == "omp" and legacy["version"] == "19.2.0" and legacy["error"]
+            managed_engine = request("/v1/engine/install", {**scope, "confirmed": True})["engine"]
+            assert managed_engine["source"] == "app-managed"
+            assert managed_engine["environment"] == legacy["environment"]
+            assert managed_engine["version"] == VERSION and managed_engine["error"] is None
+            assert request(engine_route)["engine"] == managed_engine
+            assert request("/v1/engine")["engine"] == windows
+            assert linux("omp", "--version").strip() == "omp/19.2.0"
+            upgraded = request("/v1/sessions", {**scope, "name": "WSL managed upgrade fixture", "model": MODEL})
+            upgraded_route = "/v1/sessions/" + upgraded["id"]
+            snapshot = action(request, upgraded_route, "get_state")
+            reply = wait_for(lambda: event(request, upgraded_route, lambda frame:
+                             frame.get("id") == snapshot and frame["type"] == "response"),
+                             "new RPC session on the managed Linux engine")
+            assert reply["success"] and reply["data"]["sessionId"]
+            assert linux("/bin/sh", "-c",
+                         'for path in /proc/[0-9]*/exe; do '
+                         '[ "$(readlink -- "$path" 2>/dev/null)" = "$1" ] && { echo yes; exit; }; '
+                         'done', "fixture", managed_engine["path"]).strip() == "yes"
+            rejected = request("/v1/engine/rollback", {**scope, "confirmed": True}, status=409)
+            assert "19.2.0" in rejected["error"]
+            assert request(engine_route)["engine"] == managed_engine
+            assert request(upgraded_route + "/events")["attached"]
+            assert request(upgraded_route + "/detach", {})["detached"]
+            print("PASS WSL 19.2.0 switched to managed 19.3.0; incompatible rollback was rejected",
+                  flush=True)
         chosen = request("/v1/engine/path", {**scope, "path": selected, "confirmed": True})["engine"]
         assert chosen["path"] == selected and chosen["environment"] == "wsl:" + distro
         assert chosen["version"] == VERSION and chosen["error"] is None
@@ -414,6 +442,8 @@ def main():
     parser.add_argument("distro", nargs="?", help="Explicitly named disposable WSL distro")
     parser.add_argument("--linux-omp", default="/usr/local/bin/omp", help="Pinned Linux OMP path in the distro")
     parser.add_argument("--managed", action="store_true", help="activate the pinned managed WSL engine and roll back")
+    parser.add_argument("--upgrade-from-19-2", action="store_true",
+                        help="start with official OMP 19.2.0 on the disposable distro's PATH")
     parser.add_argument("--windows-omp", type=Path, help="Optional independent native OMP executable")
     parser.add_argument("--terminal", action="store_true")
     parser.add_argument("--check", action="store_true", help="Validate fixture preparation locally without WSL")
@@ -489,11 +519,13 @@ def main():
             env.update({key: str(home) for key in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA")})
             env.update(TEMP=temp, TMP=temp, OMP_GUI_DATA_DIR=str(data),
                        OMP_GUI_OMP=str(native or scratch / "unavailable Windows OMP.exe"))
+            if args.upgrade_from_19_2:
+                env.update(WSLENV="PI_CODING_AGENT_DIR/u", PI_CODING_AGENT_DIR=fixture + "/agent")
             env.update(OMP_GUI_EDITOR=str(editor_fixture(scratch)),
                        OMP_GUI_EDITOR_RESULT=str(scratch / "editor-args.txt"))
             executable = shutil.copy2(host, scratch / "omp-host.exe")
             exercise(executable, scratch, env, data, linux, args.distro, fixture, selected, repo,
-                     port, args.terminal, args.managed)
+                     port, args.terminal, args.managed, args.upgrade_from_19_2)
     finally:
         assert linux("readlink", "-f", "--", fixture).strip() == fixture
         linux("rm", "-rf", "--", fixture)
