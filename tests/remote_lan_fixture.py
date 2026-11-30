@@ -1,6 +1,7 @@
 """Provision a disposable OMP host and a LAN TLS proxy for manual Android acceptance."""
 
 import argparse
+from contextlib import closing
 import datetime as dt
 import http.client
 import http.server
@@ -11,6 +12,8 @@ import socket
 import ssl
 import subprocess
 import threading
+from urllib.error import HTTPError
+from urllib.request import HTTPSHandler, ProxyHandler, build_opener
 from pathlib import Path
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -22,6 +25,7 @@ parser.add_argument("bin_dir", type=Path, help="directory containing omp-host.ex
 parser.add_argument("omp", type=Path, help="pinned OMP executable")
 parser.add_argument("lan_ipv4", type=ipaddress.IPv4Address, help="assigned physical LAN address")
 parser.add_argument("scratch", type=Path, help="new directory for this test")
+parser.add_argument("--verify-tls", action="store_true", help="verify LAN HTTPS from Windows and exit")
 args = parser.parse_args()
 private_lans = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
 if not any(args.lan_ipv4 in ipaddress.IPv4Network(block) for block in private_lans):
@@ -44,11 +48,16 @@ def certificate(label, ca=None, ca_key=None):
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, label)])
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     now = dt.datetime.now(dt.timezone.utc)
+    is_ca = ca is None
     builder = (x509.CertificateBuilder().subject_name(name).issuer_name(ca.subject if ca else name)
         .public_key(key.public_key()).serial_number(x509.random_serial_number())
         .not_valid_before(now-dt.timedelta(hours=1)).not_valid_after(now+dt.timedelta(days=2))
-        .add_extension(x509.BasicConstraints(ca=ca is None, path_length=0 if ca is None else None), critical=True)
-        .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False))
+        .add_extension(x509.BasicConstraints(ca=is_ca, path_length=0 if is_ca else None), critical=True)
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
+        .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key((ca_key or key).public_key()), critical=False)
+        .add_extension(x509.KeyUsage(digital_signature=not is_ca, content_commitment=False,
+            key_encipherment=not is_ca, data_encipherment=False, key_agreement=False,
+            key_cert_sign=is_ca, crl_sign=is_ca, encipher_only=False, decipher_only=False), critical=True))
     if ca:
         builder = builder.add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.IPv4Address(ip))]), critical=False)
         builder = builder.add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
@@ -77,7 +86,7 @@ class Proxy(http.server.BaseHTTPRequestHandler):
             return
         headers = {key:self.headers[key] for key in ('Cookie','Origin','Content-Type','Accept') if key in self.headers}
         headers.update({'Host':authority,'X-Forwarded-Proto':'https'})
-        with http.client.HTTPConnection('127.0.0.1', remote_port, timeout=12) as conn:
+        with closing(http.client.HTTPConnection('127.0.0.1', remote_port, timeout=12)) as conn:
             try:
                 conn.request(self.command,self.path,body=self.rfile.read(length) if length else None,headers=headers)
                 res = conn.getresponse()
@@ -127,7 +136,20 @@ with http.server.ThreadingHTTPServer((ip, 0),Proxy) as proxy, http.server.Thread
         (root/'ready.json').write_text(json.dumps({'origin':origin,'pid':desktop.pid,'host':host.process.pid,'remote_port':remote_port}))
         print(f'LAN proxy ready at {origin}', flush=True)
         print("Android user CA:", root / "OMP-LAN-acceptance-CA.crt", flush=True)
-        threading.Event().wait()
+        if args.verify_tls:
+            tls = ssl.create_default_context(cafile=str(root / 'ca.pem'))
+            client = build_opener(ProxyHandler({}), HTTPSHandler(context=tls))
+            with client.open(origin + '/', timeout=8) as response:
+                assert response.status == 200 and response.headers['Cache-Control'] == 'no-store'
+                assert b'OMP GUI' in response.read()
+            try:
+                client.open(origin + '/v1/hello', timeout=8)
+                raise AssertionError('An unpaired HTTPS client reached the workbench API')
+            except HTTPError as error:
+                assert error.code == 401
+            print('PASS: LAN TLS chain, IP subject alternative name, assets and unpaired denial', flush=True)
+        else:
+            threading.Event().wait()
     except KeyboardInterrupt:
         pass
     finally:

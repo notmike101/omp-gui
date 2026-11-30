@@ -189,7 +189,7 @@ pub(super) async fn check(State(app): State<App>, Json(input): Json<Check>) -> R
             ),
             _ => ApiError(
                 StatusCode::UNPROCESSABLE_ENTITY,
-                "OMP could not complete the provider connection check".into(),
+                "OMP could not complete the provider check. Verify the selected model, credentials, and endpoint in this OMP environment.".into(),
             ),
         })?;
         Ok(Json(json!({"ok": true, "model": model})))

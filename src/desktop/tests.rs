@@ -216,3 +216,67 @@ fn queued_messages_only_change_on_authoritative_omp_snapshots() {
     log.new_epoch();
     assert!(log.queued.iter().all(Vec::is_empty));
 }
+
+#[test]
+fn subagent_progress_uses_nested_id_and_terminal_lifecycle_blocks_late_progress() {
+    use super::subagents::Roster;
+    let mut roster = Roster::default();
+    roster.apply(&json!({"type":"subagent_lifecycle","payload":{
+        "id":"worker","index":2,"agent":"task","status":"started","parentToolCallId":"call-a"
+    }}));
+    let progress = json!({"type":"subagent_progress","payload":{
+        "index":2,"agent":"task","task":"fixture","parentToolCallId":"call-a",
+        "progress":{"id":"worker","status":"running","stage":"Reading output","completionPercent":40}
+    }});
+    roster.apply(&progress);
+    assert_eq!(roster.rows["worker"].progress["stage"], "Reading output");
+    roster.apply(&json!({"type":"subagent_lifecycle","payload":{
+        "id":"worker","index":2,"agent":"task","status":"aborted","parentToolCallId":"call-a"
+    }}));
+    roster.apply(&progress);
+    assert_eq!(roster.rows["worker"].status, "aborted");
+}
+
+#[test]
+fn subagent_transcript_applies_only_matching_byte_ranges_and_replaces_on_reset() {
+    use super::subagents::{Log, TranscriptPage};
+    let mut log = Log::default();
+    let first: TranscriptPage = serde_json::from_value(json!({
+        "sessionFile":"fixture.jsonl","fromByte":0,"nextByte":130,"reset":false,
+        "entries":[],"messages":[{"role":"assistant","content":"first"}]
+    }))
+    .unwrap();
+    log.append(first).unwrap();
+    let wrong: TranscriptPage = serde_json::from_value(json!({
+        "sessionFile":"fixture.jsonl","fromByte":100,"nextByte":180,"reset":false,"messages":[]
+    }))
+    .unwrap();
+    assert!(log.append(wrong).is_err());
+    let reset: TranscriptPage = serde_json::from_value(json!({
+        "sessionFile":"fixture.jsonl","fromByte":0,"nextByte":52,"reset":true,
+        "messages":[{"role":"user","content":"replacement"}]
+    }))
+    .unwrap();
+    log.append(reset).unwrap();
+    assert_eq!(log.next, 52);
+    assert_eq!(log.messages.len(), 1);
+    assert_eq!(log.messages[0].text, "replacement");
+}
+
+#[test]
+fn context_usage_requires_both_upstream_values() {
+    let mut transcript = Transcript::default();
+    for (seq, usage) in [
+        (
+            1,
+            json!({"tokens":123,"contextWindow":32768,"percent":0.375}),
+        ),
+        (2, json!({"tokens":456})),
+    ] {
+        transcript.apply(seq, json!({"type":"response","command":"get_state","success":true,"data":{"contextUsage":usage}}));
+        assert_eq!(
+            transcript.context_usage,
+            if seq == 1 { Some((123, 32768)) } else { None }
+        );
+    }
+}

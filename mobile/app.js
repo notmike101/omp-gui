@@ -92,6 +92,8 @@ function onForm(id, work) {
 }
 
 function showPair(message = "") {
+  resetSubagentPanel();
+  setStatus("session-context");
   state.device = state.active = null;
   state.capabilities = null;
   state.workspaces = [];
@@ -535,6 +537,7 @@ function renderView() {
 }
 
 function selectRoot(workspaceId, rootId, load = true) {
+  resetSubagentPanel();
   if (workspaceId !== state.workspace) {
     $("worktree-list").replaceChildren();
     resetWorkspaceEdit();
@@ -566,6 +569,7 @@ function selectSession(session) {
   state.view = "session";
   renderView();
   if (state.active?.id === session.id) return;
+  resetSubagentPanel();
   const active = {
     ...session, cursor: 0, epoch: null, messages: [], live: new Map(), dialogs: new Map(),
     events: [], pendingActions: new Map(), attached: undefined, gap: false, actionStatus: "",
@@ -602,6 +606,7 @@ async function poll(active) {
     const page = await api(`${sessionPath(active.id)}/events?${query}`);
     if (state.active !== active) return;
     const epochChanged = active.epoch && page.epoch && active.epoch !== page.epoch;
+    const wasAttached = active.attached;
     if (epochChanged || page.cursor < active.cursor) {
       active.cursor = 0;
       active.events = [];
@@ -610,6 +615,8 @@ async function poll(active) {
       active.dialogs.clear();
       active.pendingActions.clear();
       active.historyRequest = active.queueRequest = null;
+      active.contextUsage = null;
+      resetSubagentPanel(false);
       resetSessionHistory();
       active.recovering = false;
       $("extensions").replaceChildren();
@@ -625,6 +632,10 @@ async function poll(active) {
     active.epoch = page.epoch || null;
     active.status = page.status;
     active.attached = page.attached;
+    if (!page.attached && wasAttached) {
+      active.contextUsage = null;
+      resetSubagentPanel();
+    }
     if (!page.attached && active.queue) {
       active.queue = null;
       renderQueue();
@@ -648,6 +659,11 @@ async function poll(active) {
       for (const item of page.pending) noteDialog(active, item);
     }
     renderSession(changed);
+    if (page.attached && $("subagent-panel").open && has("session_actions") && !active.archived &&
+        (epochChanged || page.gap || wasAttached === false)) {
+      if (page.gap && active.subagents) clearSubagentRequests(active.subagents);
+      await refreshSubagents(active);
+    }
     if (!active.archived && !active.metadataBusy && has("session_actions") && active.initialState) {
       active.initialState = false;
       await sendAction("get_state", {}, active);
@@ -724,6 +740,8 @@ function applyEvent(active, event) {
   } else if (event.type === "host_dialog_resolved") {
     active.dialogs.delete(event.id);
     active.actionStatus = "Extension response delivered.";
+  } else if (["subagent_lifecycle", "subagent_progress"].includes(event.type) && active.subagents && has("session_actions")) {
+    applySubagentEvent(active.subagents, event);
   } else if (event.type === "queue_update") {
     active.queue = event;
     renderQueue(active);
@@ -764,6 +782,10 @@ function isCurrentFork(active, event) {
 function handleResponse(active, event) {
   const request = active.pendingActions.get(event.id);
   active.pendingActions.delete(event.id);
+  if (request?.subagent) {
+    handleSubagentResponse(active, request.subagent, event);
+    return;
+  }
   if (event.command === "get_messages") active.recovering = false;
   if (active.queueRequest && active.queueRequest === event.id) {
     active.queueRequest = null;
@@ -816,6 +838,7 @@ function handleResponse(active, event) {
       renderQueue(active);
     }
     active.model = data?.model;
+    active.contextUsage = data?.contextUsage;
     if (data?.thinkingLevel) setThinking(data.thinkingLevel);
   } else if (event.command === "set_model") {
     active.model = data?.model || data || request?.data.modelId;
@@ -851,8 +874,12 @@ function renderSession(changed = true) {
   $("session-status").textContent = active?.archived ? "Archived" : active?.status || "";
   const model = active?.model?.name || active?.model?.id || (typeof active?.model === "string" ? active.model : "");
   $("session-meta").textContent = [model, active?.cwd].filter(Boolean).join(" · ");
+  const {tokens, contextWindow} = active?.contextUsage || {};
+  setStatus("session-context", Number.isFinite(tokens) && Number.isFinite(contextWindow) ?
+    `Context: ${tokens.toLocaleString()} / ${contextWindow.toLocaleString()} tokens` : "");
   const writable = Boolean(active && has("session_actions"));
   $("session-controls").hidden = !writable || active.archived;
+  if ((!writable || active.archived) && active?.subagents) resetSubagentPanel();
   $("session-metadata").hidden = !writable;
   $("session-history").hidden = !writable || !supports("sessions");
   renderHistoryControls(active);
@@ -877,6 +904,163 @@ function renderSession(changed = true) {
     renderEventLog();
   }
   renderDialogs(active);
+}
+
+function clearSubagentRequests(panel) {
+  for (const request of panel.requests.values()) clearTimeout(request.timer);
+  panel.requests.clear();
+}
+
+function resetSubagentPanel(close = true) {
+  if (state.active?.subagents) {
+    clearSubagentRequests(state.active.subagents);
+    state.active.subagents = null;
+  }
+  if (close) $("subagent-panel").open = false;
+  $("subagent-message").value = "";
+  renderSubagents();
+}
+
+function renderSubagents(panel) {
+  const select = $("subagent-picker");
+  const rows = [...(panel?.rows.values() || [])].sort((a, b) => a.index - b.index || a.id.localeCompare(b.id));
+  const choices = rows.map((row) => [row.id,
+    `${row.id} · ${row.agent} · ${row.status || "No longer listed"}`]);
+  if (!choices.length) choices.push(["", "No subagents"]);
+  if (choices.length !== select.length || choices.some(([id, label], i) =>
+    select.options[i].value !== id || select.options[i].text !== label)) {
+    options(select, choices, select.value);
+  }
+  const row = panel?.rows.get(select.value);
+  const transcript = panel?.transcript;
+  const progress = row?.progress;
+  setStatus("subagent-progress", [row?.description, row?.task, row?.assignment,
+    row?.status === "running" && progress?.currentTool && `Current tool: ${progress.currentTool}`,
+    Number.isFinite(progress?.toolCount) && `${progress.toolCount} tool calls`,
+    Number.isFinite(progress?.requests) && `${progress.requests} requests`,
+  ].filter(Boolean).join(" · "));
+  setStatus("subagent-status", [...new Set([panel?.status, panel?.subscriptionError].filter(Boolean))].join(" "));
+  const live = row?.status === "running" && state.active?.attached !== false;
+  const changing = panel?.requests.has("steer_subagent") || panel?.requests.has("cancel_subagent");
+  $("subagent-message").disabled = $("subagent-steer").querySelector("button").disabled = !live || changing;
+  $("subagent-cancel").disabled = !live || changing;
+  $("subagent-load").disabled = !row || state.active?.attached === false || Boolean(panel?.requests.has("get_subagent_messages"));
+  $("subagent-refresh").disabled = Boolean(panel?.requests.has("get_subagents"));
+  renderMessages($("subagent-transcript"), transcript?.id === row?.id ? transcript?.rows || [] : []);
+}
+
+function applySubagentEvent(panel, {type, payload}) {
+  const progress = type === "subagent_progress" ? payload?.progress : undefined;
+  const id = progress?.id || payload?.id;
+  if (!id) return;
+  const previous = panel.rows.get(id);
+  const {agent, index, description, task, assignment, sessionFile} = payload;
+  if (sessionFile && previous?.sessionFile && sessionFile !== previous.sessionFile && panel.transcript?.id === id) {
+    panel.transcript = null;
+  }
+  panel.rows.set(id, {...previous, id, agent, index,
+    description: description ?? progress?.description ?? previous?.description,
+    task: task ?? previous?.task, assignment: assignment ?? previous?.assignment,
+    sessionFile: sessionFile ?? previous?.sessionFile,
+    status: progress?.status ?? (payload.status === "started" ? "running" : payload.status),
+    progress: progress ?? (payload.status === "started" ? undefined : previous?.progress),
+  });
+  if ($("subagent-panel").open) renderSubagents(panel);
+}
+
+async function refreshSubagents(active = state.active) {
+  if (!active || state.active !== active || active.archived || !has("session_actions")) return;
+  active.subagents ||= {rows: new Map(), requests: new Map(), transcript: null, subscribed: false, status: ""};
+  const panel = active.subagents;
+  if (!panel.subscribed) await requestSubagent("set_subagent_subscription", {level: "progress"}, active);
+  if (active.subagents === panel) await requestSubagent("get_subagents", {}, active);
+}
+
+async function requestSubagent(action, data, active = state.active, transcript = null) {
+  const panel = active?.subagents;
+  if (!panel || active.archived || active !== state.active || !has("session_actions") || panel.requests.has(action)) return;
+  const request = {action, panel, data, transcript};
+  if (action !== "set_subagent_subscription") panel.status = "Waiting for OMP…";
+  request.timer = window.setTimeout(() => {
+    if (active !== state.active || active.subagents !== panel || panel.requests.get(action) !== request) return;
+    panel.requests.delete(action);
+    panel.status = "OMP did not confirm this request. Check the subagent state before retrying.";
+    renderSubagents(panel);
+  }, 20000);
+  panel.requests.set(action, request);
+  renderSubagents(panel);
+  try {
+    await sendAction(action, data, active, {subagent: request});
+  } catch (error) {
+    if (panel.requests.get(action) !== request) return;
+    clearTimeout(request.timer);
+    panel.requests.delete(action);
+    if (error.status === 401) throw error;
+    panel.status = error.message;
+    if (state.active === active && active.subagents === panel) renderSubagents(panel);
+  }
+}
+
+function handleSubagentResponse(active, request, event) {
+  const {action, panel, transcript} = request;
+  if (active.subagents !== panel || panel.requests.get(action) !== request) return;
+  clearTimeout(request.timer);
+  panel.requests.delete(action);
+  const data = event.data;
+  if (event.success === false) {
+    const message = event.error || "OMP rejected the subagent request.";
+    if (action === "set_subagent_subscription") panel.subscriptionError = message;
+    else panel.status = message;
+  } else if (action === "set_subagent_subscription") {
+    panel.subscribed = data?.level === "progress" || data?.level === "events";
+    panel.subscriptionError = panel.subscribed ? "" : "OMP did not confirm progress forwarding.";
+  } else if (action === "get_subagents") {
+    for (const [id, row] of panel.rows) {
+      if (row.status === "pending" || row.status === "running") panel.rows.set(id, {...row, status: null});
+    }
+    for (const row of data?.subagents || []) panel.rows.set(row.id, row);
+    if (panel.status === "Waiting for OMP…") panel.status = panel.rows.size ? "" : "No subagents reported by OMP.";
+  } else if (action === "get_subagent_messages") {
+    if (panel.transcript === transcript) {
+      const rows = (data?.messages || []).map(({role, content}) => ({role, blocks: contentBlocks(content)}));
+      transcript.rows = (data?.reset ? rows : transcript.rows.concat(rows)).slice(-150);
+      transcript.nextByte = data?.nextByte ?? transcript.nextByte;
+      panel.status = transcript.rows.length ? "" : "No subagent messages available.";
+    } else if (panel.status === "Waiting for OMP…") {
+      panel.status = "";
+    }
+  } else if (action === "steer_subagent") {
+    if ($("subagent-picker").value === request.data.subagentId && $("subagent-message").value === request.data.message) {
+      $("subagent-message").value = "";
+    }
+    panel.status = "Steering message accepted by OMP.";
+  } else if (action === "cancel_subagent") {
+    panel.status = data?.cancelled ? "OMP confirmed cancellation." : "OMP did not cancel this subagent.";
+  }
+  renderSubagents(panel);
+}
+
+function loadSubagentMessages() {
+  const active = state.active;
+  const panel = active?.subagents;
+  const id = $("subagent-picker").value;
+  if (!panel?.rows.has(id) || active.attached === false) return;
+  if (panel.transcript?.id !== id) panel.transcript = {id, nextByte: 0, rows: []};
+  return requestSubagent("get_subagent_messages", {subagentId: id, fromByte: panel.transcript.nextByte}, active, panel.transcript);
+}
+
+function changeSubagent(action) {
+  const active = state.active;
+  const panel = active?.subagents;
+  const subagentId = $("subagent-picker").value;
+  if (panel?.rows.get(subagentId)?.status !== "running" || active.attached === false ||
+      panel.requests.has("steer_subagent") || panel.requests.has("cancel_subagent")) return;
+  if (action === "cancel_subagent") {
+    if (window.confirm(`Cancel subagent “${subagentId}”?`)) return requestSubagent(action, {subagentId});
+  } else {
+    const message = $("subagent-message").value;
+    if (message.trim()) return requestSubagent(action, {subagentId, message});
+  }
 }
 
 const queueActions = ["remove_queued_message", "promote_queued_message", "abort_and_deliver_queue"];
@@ -1396,7 +1580,7 @@ async function sendAction(action, data = {}, active = state.active, context = {}
   try {
     const reply = await api(`${sessionPath(active.id)}/actions`, "POST", {id, action, data});
     if (!reply.accepted) throw new Error("The host did not accept the action.");
-    if (state.active === active && active.pendingActions.has(id)) {
+    if (!context.subagent && state.active === active && active.pendingActions.has(id)) {
       active.actionStatus = "Accepted. Waiting for OMP.";
       renderSession(false);
     }
@@ -1458,8 +1642,10 @@ async function updateMetadata(patch) {
 async function detachSession(active) {
   await api(`${sessionPath(active.id)}/detach`, "POST", {});
   active.attached = false;
+  active.contextUsage = null;
   active.queue = null;
   if (state.active === active) {
+    resetSubagentPanel();
     renderQueue();
     renderSession(false);
   }
@@ -2177,6 +2363,24 @@ $("tree-entry").addEventListener("change", () => renderHistoryControls(state.act
 $("history-previous").addEventListener("click", () => run(() => changeHistoryPage(-1)));
 $("history-next").addEventListener("click", () => run(() => changeHistoryPage(1)));
 $("export-session").addEventListener("click", () => run(exportSession, $("export-session")));
+$("subagent-panel").addEventListener("toggle", () => {
+  if ($("subagent-panel").open) run(() => refreshSubagents());
+});
+$("subagent-refresh").addEventListener("click", () => run(() => refreshSubagents()));
+$("subagent-picker").addEventListener("change", () => {
+  const panel = state.active?.subagents;
+  if (!panel) return;
+  panel.transcript = null;
+  panel.status = "";
+  $("subagent-message").value = "";
+  renderSubagents(panel);
+});
+$("subagent-load").addEventListener("click", () => run(loadSubagentMessages));
+$("subagent-cancel").addEventListener("click", () => run(() => changeSubagent("cancel_subagent")));
+$("subagent-steer").addEventListener("submit", (event) => {
+  event.preventDefault();
+  run(() => changeSubagent("steer_subagent"));
+});
 $("deliver-queue").addEventListener("click", () => run(() => queueAction("abort_and_deliver_queue")));
 $("abort").addEventListener("click", () => run(() => sendAction("abort"), $("abort")));
 $("detach").addEventListener("click", () => run(() => detachSession(state.active), $("detach")));

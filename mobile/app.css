@@ -162,3 +162,5 @@ main { max-width: 80rem; margin: 0 auto; padding: 1rem; }
 .diff-add { background-color: #1c3b32; }
 #providers-status, #review-status, #file-search-status { color: var(--muted); }
 .diff-legend { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); color: var(--muted); font-size: .85rem; }
+#subagent-panel > .actions, #subagent-panel > p, #subagent-panel > form { margin-block: .5rem; }
+#subagent-panel .messages:not(:empty) { margin-top: .65rem; max-height: 23rem; }

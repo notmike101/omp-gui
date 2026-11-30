@@ -476,6 +476,10 @@ impl Desktop {
                                     self.action(&session.id, "resume", json!({}));
                                     ui.close();
                                 }
+                                if ui.button("Subagents…").clicked() {
+                                    self.open_subagents(&session);
+                                    ui.close();
+                                }
                                 if ui.button("Session tree…").clicked() {
                                     self.open_entries(&session, true);
                                     ui.close();
@@ -782,6 +786,11 @@ impl Desktop {
                 } else {
                     MUTED
                 }));
+                if let Some((tokens, window)) =
+                    transcript.and_then(|transcript| transcript.context_usage)
+                {
+                    ui.label(RichText::new(format!("Context {tokens} / {window}")).small());
+                }
                 let enabled = connected && !pending && !draft.is_empty();
                 let send = Button::new(
                     RichText::new(if pending { "Sending…" } else { "Send" })

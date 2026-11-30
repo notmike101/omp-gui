@@ -134,6 +134,7 @@
             <span id="session-status" class="status"></span>
           </div>
           <p id="session-meta" class="muted"></p>
+          <p id="session-context" class="muted" hidden></p>
           <details id="session-metadata" hidden>
             <summary>Manage session</summary>
             <form id="metadata-form">
@@ -208,6 +209,27 @@
                 <button id="deliver-queue" type="button">Stop and deliver queue</button>
               </div>
               <p id="queue-status" role="status" hidden></p>
+            </details>
+
+            <details id="subagent-panel">
+              <summary>Subagents</summary>
+              <div class="actions">
+                <button type="button" id="subagent-refresh">Refresh subagents</button>
+              </div>
+              <label for="subagent-picker">Subagent</label>
+              <select id="subagent-picker"></select>
+              <p id="subagent-progress" class="muted" hidden></p>
+              <p id="subagent-status" role="status" hidden></p>
+              <div class="actions">
+                <button type="button" id="subagent-load">Load subagent messages</button>
+                <button type="button" id="subagent-cancel">Cancel subagent</button>
+              </div>
+              <form id="subagent-steer">
+                <label for="subagent-message">Steering message</label>
+                <textarea id="subagent-message" rows="2" required></textarea>
+                <button type="submit">Steer subagent</button>
+              </form>
+              <div id="subagent-transcript" class="messages" aria-label="Subagent transcript"></div>
             </details>
 
             <details class="session-tools">

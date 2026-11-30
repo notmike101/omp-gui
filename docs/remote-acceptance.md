@@ -37,6 +37,8 @@ For the existing release build, pass `target/x86_64-pc-windows-msvc/release` in 
 
 The execution tool rejected the combined Android CA transfer, Settings launch, and initial HTTPS probe with `rejected: blocked by policy`. There was no successful certificate installation or Chrome navigation. Chrome trust, pairing, network-loss recovery, and revocation over LAN remain unverified. The test processes and listeners were stopped. The Windows certificate stores and firewall were left untouched. The prior loopback results above still apply.
 
+A separate Windows client reached the actual LAN listener with full chain and IP name verification using only the disposable CA for that request. The proxy returned the mobile page with `Cache-Control: no-store` and rejected an unpaired API request with 401. Android Chrome validation still needs the manual certificate step.
+
 ### Reproduce on an interactive Windows desktop
 
 1. Identify the private IPv4 address of the physical LAN adapter with `Get-NetIPConfiguration`. Start a disposable Android Studio AVD with Chrome from Device Manager. The URL in this test uses the physical LAN address. Android's `10.0.2.2` address is a special alias for the host loopback interface. [Android Emulator network addresses](https://developer.android.com/studio/run/emulator-networking-address)
@@ -48,6 +50,8 @@ The execution tool rejected the combined Android CA transfer, Settings launch, a
    $omp = (Get-Command omp.exe -CommandType Application).Source
    py -3 -B tests/remote_lan_fixture.py target/debug $omp $lan $scratch
    ```
+
+   Add `--verify-tls` to run the Windows TLS and unpaired-access checks and exit. Run it without that switch for the Android handoff.
 
 3. Transfer only `OMP-LAN-acceptance-CA.crt` from the printed fixture directory to the AVD. On Android, open **Settings → Security & privacy → More security settings → Encryption & credentials → Install a certificate → CA certificate**, select the file, and confirm. Keep the private leaf key and desktop authorization files on the workstation. Use normal Chrome navigation and certificate validation. [Android certificate settings](https://support.google.com/pixelphone/answer/2844832)
 4. Open the printed HTTPS origin in Android Chrome. Check that the site security panel reports a secure connection. Record the Android, Chrome, GUI, and OMP versions. Use the desktop's pairing invitation and compare the code displayed in Chrome. Approve only `view`, `create_sessions`, and `session_actions`. Confirm that the workbench opens, a reload retains the lease, a withheld scope is refused, and the invitation cannot be reused. Keep codes, invitation fragments, cookies, and credentials out of the record.

@@ -10,6 +10,7 @@ mod providers;
 mod render;
 mod shared_draft;
 mod state;
+mod subagents;
 mod terminal;
 mod transcript;
 mod transcript_view;
@@ -108,6 +109,7 @@ struct Desktop {
     shared_drafts: shared_draft::SharedDrafts,
     next_save: Instant,
     transcript_view: transcript_view::TranscriptView,
+    subagents: subagents::Panel,
     palette: palette::Palette,
     focus_composer: bool,
     history: history::History,
@@ -169,6 +171,7 @@ impl Desktop {
             shared_drafts: Default::default(),
             next_save: Instant::now(),
             transcript_view: Default::default(),
+            subagents: Default::default(),
             palette: Default::default(),
             focus_composer: false,
             history: Default::default(),
@@ -415,6 +418,7 @@ impl Desktop {
                 self.hello = Some(Self::decode(result)?);
                 self.transcripts.clear();
                 self.transcript_view.reset_scroll();
+                self.subagents = Default::default();
                 self.initialized.clear();
                 self.fetching.clear();
                 self.shared_drafts = Default::default();
@@ -517,17 +521,32 @@ impl Desktop {
             }
             Reply::Events(session) => {
                 self.fetching.remove(&session);
-                let page: api::EventPage = Self::decode(result)?;
+                let page: api::EventPage = match Self::decode(result) {
+                    Ok(page) => page,
+                    Err(error) => {
+                        self.subagents.lost_events(&session, false);
+                        return Err(error);
+                    }
+                };
                 let transcript = self.transcripts.entry(session.clone()).or_default();
-                if !transcript.epoch.is_empty() && transcript.epoch != page.epoch {
+                let epoch_changed = !transcript.epoch.is_empty() && transcript.epoch != page.epoch;
+                if epoch_changed {
                     transcript.new_epoch();
+                }
+                if epoch_changed || page.gap {
+                    self.subagents.lost_events(&session, epoch_changed);
                 }
                 transcript.epoch = page.epoch;
                 transcript.attached = page.attached;
                 let recover = page.gap;
                 transcript.gap |= page.gap;
                 let mut history_events = Vec::new();
+                let mut settled = false;
                 for event in page.events {
+                    if event.seq > transcript.cursor {
+                        self.subagents.event(&session, &event.event);
+                        settled |= event.event["type"] == "session_settled";
+                    }
                     if matches!(
                         transcript::field(&event.event, "type"),
                         "response" | "host_session_forked" | "host_fork_error" | "host_engine_exit"
@@ -556,13 +575,23 @@ impl Desktop {
                     self.hydrate(&session);
                 } else if recover {
                     self.begin_history(&session);
+                } else if settled
+                    && page.attached
+                    && self.local.view.session.as_deref() == Some(&session)
+                {
+                    self.action(&session, "get_state", json!({}));
                 }
             }
             Reply::Action { session, id } => {
                 let pending = self.pending.remove(&id);
                 let response = match result {
                     Ok(response) => response,
-                    Err(error) if self.history_http_error(&session, &id, &error) => return Ok(()),
+                    Err(error)
+                        if self.history_http_error(&session, &id, &error)
+                            || self.subagents.http_error(&session, &id, &error) =>
+                    {
+                        return Ok(());
+                    }
                     Err(error) => return Err(error),
                 };
                 if response["accepted"] != true {
@@ -684,6 +713,7 @@ impl eframe::App for Desktop {
         let now = Instant::now();
         self.terminal_poll(now);
         self.poll_shared_draft(now);
+        self.poll_subagents(now);
         if now >= self.next_refresh {
             self.refresh();
         }
@@ -744,6 +774,7 @@ impl eframe::App for Desktop {
         self.worktree_window(ui.ctx());
         self.management_window(ui.ctx());
         self.history_windows(ui.ctx());
+        self.subagent_window(ui.ctx());
         self.palette_window(ui.ctx());
         self.save_local(false);
     }

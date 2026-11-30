@@ -63,6 +63,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Checkout end-to-end check failed.' }
           python tests/review_e2e.py target/x86_64-pc-windows-msvc/release/omp-host.exe
           if ($LASTEXITCODE -ne 0) { throw 'Review end-to-end check failed.' }
+          python tests/mcp_e2e.py "$bins/omp-host.exe" (Join-Path $env:RUNNER_TEMP 'omp.exe') --fixture-parent $env:RUNNER_TEMP
+          if ($LASTEXITCODE -ne 0) { throw 'MCP end-to-end check failed.' }
+          python tests/subagents_e2e.py "$bins/omp-host.exe" (Join-Path $env:RUNNER_TEMP 'omp.exe') --fixture-parent $env:RUNNER_TEMP
+          if ($LASTEXITCODE -ne 0) { throw 'Subagent end-to-end check failed.' }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: omp-gui-windows-x64

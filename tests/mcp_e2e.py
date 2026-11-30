@@ -1,0 +1,216 @@
+"""Exercise the Windows release host's project MCP lifecycle with disposable local fixtures."""
+import argparse
+from contextlib import ExitStack
+import http.server
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import threading
+import uuid
+
+from host_e2e import Host, wait_for
+
+
+SERVER = "disposable-echo-fixture"
+MARKER = "fixture echo payload"
+PROMPT = "Ask the disposable echo tool to echo the fixture payload."
+
+
+class EchoModel(http.server.BaseHTTPRequestHandler):
+    """Ask OMP to call the advertised echo tool, then require its result."""
+    def log_message(self, *_args):
+        pass
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        assert self.path == "/v1/chat/completions" and body["model"] == "fixture-model"
+        session_turn = any(
+            message["role"] == "user" and PROMPT in json.dumps(message["content"])
+            for message in body["messages"]
+        )
+        if not session_turn:
+            # OMP can ask its model for auxiliary text outside the fixture turn.
+            delta, reason = {"role": "assistant", "content": "Synthetic auxiliary response."}, "stop"
+        elif any(message["role"] == "tool" for message in body["messages"]):
+            assert MARKER in json.dumps(body["messages"][-1])
+            delta, reason = {"role": "assistant", "content": "Fixture echo verified."}, "stop"
+        else:
+            name, = [tool["function"]["name"] for tool in body.get("tools", [])
+                     if SERVER.replace("-", "_") in tool["function"]["name"]]
+            delta = {"role": "assistant", "tool_calls": [{
+                "index": 0, "id": "fixture_echo_call", "type": "function",
+                "function": {"name": name, "arguments": json.dumps({"message": MARKER})},
+            }]}
+            reason = "tool_calls"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        for choice in ({"index": 0, "delta": delta, "finish_reason": None},
+                       {"index": 0, "delta": {}, "finish_reason": reason}):
+            event = {"id": "fixture-model-reply", "object": "chat.completion.chunk",
+                     "created": 1, "model": "fixture-model", "choices": [choice]}
+            self.wfile.write(f"data: {json.dumps(event)}\n\n".encode())
+        self.wfile.write(b"data: [DONE]\n\n")
+
+
+def methods(trace):
+    if not trace.exists():
+        return []
+    return [json.loads(line)["method"] for line in trace.read_text(encoding="utf-8").splitlines()
+            if line.endswith("}")]
+
+
+def run(host_exe, omp, root, model):
+    home = root / "home"
+    agent = home / "agent"
+    agent.mkdir(parents=True)
+    project = root / "workspace with spaces"
+    project.mkdir()
+    trace = root / "mcp-events.jsonl"
+    (agent / "config.yml").write_text(
+        "autoResume: false\nsession:\n  autoTitle: false\n"
+        "tools:\n  commands: false\nmcp:\n  startupTimeoutMs: 0\n"
+        "retry:\n  enabled: false\n  modelFallback: false\n", encoding="utf-8"
+    )
+    # JSON is valid YAML and avoids quoting path and URL values by hand.
+    (agent / "models.yml").write_text(json.dumps({"providers": {"fixture": {
+        "baseUrl": f"http://127.0.0.1:{model.server_port}/v1",
+        "api": "openai-completions", "apiKey": "synthetic-only",
+        "models": [{"id": "fixture-model", "name": "Fixture Model",
+                    "contextWindow": 32768, "maxTokens": 128}],
+    }}}), encoding="utf-8")
+    baseline = {"SYSTEMROOT", "WINDIR", "PATH", "COMSPEC", "PATHEXT", "SYSTEMDRIVE"}
+    env = {key: value for key, value in os.environ.items() if key.upper() in baseline}
+    env.update({key: str(home) for key in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA")})
+    env.update(TEMP=str(root), TMP=str(root), OMP_GUI_OMP=str(omp),
+               PI_CODING_AGENT_DIR=str(agent), OMP_GUI_DATA_DIR=str(root / "gui"),
+               OMP_MCP_TIMEOUT_MS="8000", PI_NO_TITLE="1")
+    version = subprocess.check_output([omp, "--version"], cwd=project, env=env,
+                                      text=True, timeout=10).strip()
+    assert version == "omp/19.3.0", version
+    print(f"Engine version {version}", flush=True)
+    with ExitStack() as hosts:
+        host = Host(host_exe, env, root)
+        hosts.callback(host.kill)
+        ws = host.request("/v1/workspaces", {
+            "project": "Synthetic", "name": "MCP acceptance", "paths": [str(project)],
+        })
+        ids = {"workspace_id": ws["id"], "root_id": ws["roots"][0]["id"]}
+        route = f"/v1/workspaces/{ids['workspace_id']}/roots/{ids['root_id']}/management"
+
+        def config(value):
+            assert host.request(route + "/config", {
+                "scope": "project", "kind": "mcp", "key": SERVER,
+                "value": value, "confirmed": True,
+            }) == {"ok": True}
+
+        def matching_sources():
+            return [(source, server) for source in host.request(route)["mcp"]
+                    for server in source["servers"] if server["name"] == SERVER]
+
+        definition = {"type": "stdio", "command": sys.executable,
+                      "args": [str(Path(__file__).parent.resolve() / "fixtures" / "mcp_echo.py"),
+                               str(trace)]}
+        config(definition)
+        config(definition)
+        (source, server), = matching_sources()
+        assert source["scope"] == "project" and source["editable"] and server["enabled"]
+        assert Path(source["path"]) == project / ".omp" / "mcp.json"
+        assert not (agent / "mcp.json").exists() and not trace.exists()
+        print("Project config persisted idempotently through /management/config; inspection did not start MCP", flush=True)
+
+        session = host.request("/v1/sessions", {**ids, "name": "MCP fixture", "model": "fixture/fixture-model"})
+        base = f"/v1/sessions/{session['id']}"
+
+        def find_event(predicate):
+            return next((item["event"] for item in host.request(base + "/events")["events"]
+                         if predicate(item["event"])), None)
+
+        def action(kind, data=None):
+            command_id = str(uuid.uuid4())
+            assert host.request(base + "/actions", {
+                "id": command_id, "action": kind, "data": data or {},
+            })["accepted"]
+            return command_id
+
+        def state():
+            command_id = action("get_state")
+            response = wait_for(lambda: find_event(lambda event: event.get("id") == command_id),
+                                "correlated get_state", timeout=20)
+            assert response["success"]
+            return response["data"]
+
+        def echo_tools(state_data):
+            return [tool["name"] for tool in state_data["dumpTools"]
+                    if SERVER.replace("-", "_") in tool["name"]]
+
+        state()
+        wait_for(lambda: "tools/list" in methods(trace), "MCP tools/list", timeout=15)
+        tool, = wait_for(lambda: echo_tools(state()), "MCP tool mounted in get_state", timeout=15)
+        assert all(method in methods(trace) for method in
+                   ("initialize", "notifications/initialized", "tools/list"))
+        print(f"OMP initialized and listed MCP tools; get_state exposed {tool}", flush=True)
+
+        prompt_id = action("prompt", {"message": PROMPT})
+        wait_for(lambda: find_event(lambda event: event.get("type") == "agent_end"
+                                   and "Fixture echo verified." in json.dumps(event)),
+                 "synthetic model verifies echo result", timeout=25)
+        assert methods(trace).count("tools/call") == 1
+        result = wait_for(lambda: find_event(lambda event: event["type"] == "prompt_result"
+                                             and event.get("id") == prompt_id), "MCP prompt completes")
+        assert result["status"] == "completed"
+        wait_for(lambda: host.request(base + "/events")["status"] == "idle", "session settles")
+        print("One real tools/call completed and the synthetic model verified the echo", flush=True)
+        assert host.request(base + "/detach", {})["detached"]
+
+        config({"enabled": False})
+        (_, disabled), = matching_sources()
+        assert not disabled["enabled"]
+        before = methods(trace)
+        old_epoch = host.request("/v1/hello")["epoch"]
+        host.close()
+        host = Host(host_exe, env, root)
+        hosts.callback(host.kill)
+        assert host.request("/v1/hello")["epoch"] != old_epoch
+        assert not echo_tools(state())
+        assert methods(trace) == before
+        print("After disabling and restarting host and OMP, tool absent and MCP process did not start", flush=True)
+
+        assert host.request(base + "/detach", {})["detached"]
+        assert methods(trace) == before
+        config(None)
+        config(None)
+        assert not matching_sources()
+        host.close()
+        host = Host(host_exe, env, root)
+        hosts.callback(host.kill)
+        assert not matching_sources() and not echo_tools(state())
+        assert methods(trace) == before
+        assert before.count("started") >= 1
+        host.close()
+        assert methods(trace) == before
+        print(f"Repeated removal persisted across a second restart; tool stayed absent. MCP process starts: {before.count('started')} while enabled, 0 after disable or removal.", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("host", type=Path)
+    parser.add_argument("omp", type=Path)
+    parser.add_argument("--fixture-parent", type=Path, default=Path("C:/Users/Public"))
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="omp-mcp-e2e-", dir=args.fixture_parent) as scratch, \
+            http.server.ThreadingHTTPServer(("127.0.0.1", 0), EchoModel) as model:
+        worker = threading.Thread(target=model.serve_forever, daemon=True)
+        worker.start()
+        try:
+            run(args.host.resolve(strict=True), args.omp.resolve(strict=True), Path(scratch), model)
+        finally:
+            model.shutdown()
+            worker.join()
+
+
+if __name__ == "__main__":
+    main()

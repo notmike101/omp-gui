@@ -13,6 +13,7 @@ pub(super) struct Transcript {
     pub models: Vec<Value>,
     pub commands: Vec<Value>,
     pub model: Option<Value>,
+    pub context_usage: Option<(u64, u64)>,
     pub effort: Option<String>,
     pub queued: [Vec<String>; 2],
     pub editor_text: Option<String>,
@@ -39,6 +40,7 @@ impl Transcript {
         self.live.clear();
         self.queued.iter_mut().for_each(Vec::clear);
         self.snapshot_ready = false;
+        self.context_usage = None;
     }
 
     pub fn apply(&mut self, seq: u64, mut event: Value) {
@@ -199,6 +201,10 @@ impl Transcript {
             "get_state" => {
                 self.model = data.get("model").filter(|value| !value.is_null()).cloned();
                 self.effort = data["thinkingLevel"].as_str().map(str::to_owned);
+                let usage = &data["contextUsage"];
+                self.context_usage = usage["tokens"]
+                    .as_u64()
+                    .zip(usage["contextWindow"].as_u64());
                 self.load_queue(&data["queuedMessages"]);
             }
             "remove_queued_message" if data["removed"] == false => {

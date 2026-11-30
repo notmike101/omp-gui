@@ -98,10 +98,25 @@ impl Desktop {
         let Some(mut view) = self.providers.take() else {
             return;
         };
+        let target = self
+            .workspaces
+            .iter()
+            .find(|workspace| workspace.id == view.target.workspace)
+            .and_then(|workspace| {
+                workspace
+                    .roots
+                    .iter()
+                    .find(|root| root.id == view.target.root)
+            });
         let mut open = true;
         let mut request = None;
         egui::Window::new("Providers").open(&mut open).default_width(480.0)
             .collapsible(false).anchor(egui::Align2::CENTER_CENTER, [4.0, 0.0]).show(ctx, |ui| {
+                if let Some(root) = target {
+                    render::text(ui, &format!("{} · {}", root.environment, root.path));
+                } else {
+                    ui.label("The provider root is no longer registered.");
+                }
                 if view.loading { ui.spinner(); }
                 if let Some(error) = &view.error { ui.label(RichText::new(error).color(super::render::tint(ui, RED))); }
                 if let Some(catalog) = &view.catalog {
@@ -119,7 +134,7 @@ impl Desktop {
                 }
                 if let Some(status) = &view.check_status { ui.label(status); }
                 if view.catalog.as_ref().is_some_and(|catalog| catalog.models.iter().any(|model| model.selector == view.check_model)) {
-                    ui.add_enabled_ui(!view.loading, |ui| {
+                    ui.add_enabled_ui(!view.loading && target.is_some(), |ui| {
                         ui.checkbox(&mut view.check_confirmed, "Send a small model request, which may incur charges");
                         if ui.add_enabled(view.check_confirmed, Button::new("Check selected model")).clicked() {
                             request = Some((Reply::ProviderChecked, json!({
@@ -134,7 +149,7 @@ impl Desktop {
                 if let Some(catalog) = &view.catalog {
                     ui.label(RichText::new(&catalog.custom_provider_id).small().color(super::render::tint(ui, MUTED)));
                 }
-                ui.add_enabled_ui(!view.loading && view.catalog.is_some(), |ui| {
+                ui.add_enabled_ui(!view.loading && target.is_some() && view.catalog.is_some(), |ui| {
                     field(ui, "Base URL", &mut view.url, false);
                     field(ui, "Model ID", &mut view.model, false);
                     field(ui, "API key", &mut view.key, true);

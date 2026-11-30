@@ -316,7 +316,7 @@ fn save_position<T>(positions: &mut HashMap<String, T>, session: &str, position:
     }
 }
 
-fn show_message(ui: &mut Ui, message: &Message, found: bool) {
+pub(super) fn show_message(ui: &mut Ui, message: &Message, found: bool) {
     if message.text.is_empty() && message.details.is_empty() {
         return;
     }
