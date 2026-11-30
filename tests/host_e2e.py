@@ -471,6 +471,9 @@ export default function (pi) {
             if args.terminal:
                 terminal = host.request("/v1/terminals", {"id": str(uuid.uuid4()),
                     "workspace_id": workspace["id"], "root_id": left["id"], "shell": "omp", "rows": 30, "cols": 110})
+                assert terminal["environment"] == "windows"
+                assert terminal in host.request("/v1/terminals")
+                assert terminal in host.request("/v1/shutdown", {})["terminals"]
                 route = "/v1/terminals/" + terminal["id"]
                 cursor, transcript, answered = 0, bytearray(), False
 
@@ -502,6 +505,7 @@ export default function (pi) {
                 provider_terminal = host.request("/v1/terminals/provider-login", login)
                 assert host.request("/v1/terminals/provider-login", login) == provider_terminal
                 assert provider_terminal["shell"] == "omp-login" and provider_terminal["session_id"] is None
+                assert provider_terminal["environment"] == "windows"
                 route = "/v1/terminals/" + provider_terminal["id"]
                 cursor, transcript, answered = 0, bytearray(), False
                 wait_for(lambda: output() and b"Select a provider:" in transcript and b"Enter number" in transcript,

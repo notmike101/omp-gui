@@ -197,6 +197,7 @@ pub(super) struct ShutdownTerminal {
     pub id: String,
     pub cwd: String,
     pub shell: String,
+    pub environment: Option<String>,
 }
 
 #[derive(Deserialize)]

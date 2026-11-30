@@ -21,6 +21,8 @@ pub(super) struct Terminal {
     workspace_id: String,
     root_id: String,
     cwd: String,
+    #[serde(default)]
+    environment: Option<String>,
     shell: String,
     session_id: Option<String>,
 }
@@ -303,6 +305,15 @@ impl Desktop {
     }
 
     pub(super) fn terminal_ui(&mut self, ui: &mut Ui) {
+        let target = self
+            .selected_root()
+            .map(|root| (root.environment.clone(), root.path.clone()));
+        let is_wsl = target
+            .as_ref()
+            .is_some_and(|(env, _)| env.starts_with("wsl:"));
+        if let Some((environment, path)) = &target {
+            ui.label(format!("Start in {environment} · {path}"));
+        }
         let selected_root = &self.local.view.selected;
         let entries = &self.terminals.entries;
         let selected = &mut self.terminals.selected;
@@ -325,10 +336,17 @@ impl Desktop {
             let can_start =
                 self.hello.is_some() && !self.terminals.starting && !selected_root.root.is_empty();
             if ui
-                .add_enabled(can_start, egui::Button::new("+ PowerShell"))
+                .add_enabled(
+                    can_start,
+                    egui::Button::new(if is_wsl {
+                        "+ WSL shell"
+                    } else {
+                        "+ PowerShell"
+                    }),
+                )
                 .clicked()
             {
-                start = Some("powershell");
+                start = Some(if is_wsl { "wsl" } else { "powershell" });
             }
             if ui
                 .add_enabled(can_start, egui::Button::new("+ OMP CLI"))
@@ -359,6 +377,8 @@ impl Desktop {
                     "Provider sign-in"
                 } else if entry.shell == "omp" {
                     "OMP CLI"
+                } else if entry.shell == "wsl" || is_wsl {
+                    "WSL shell"
                 } else {
                     "PowerShell"
                 };
@@ -392,15 +412,18 @@ impl Desktop {
             .iter()
             .find(|terminal| terminal.id == id)
         {
+            let environment = entry
+                .environment
+                .as_deref()
+                .or_else(|| target.as_ref().map(|(env, _)| env.as_str()));
+            ui.label(format!(
+                "Terminal · {} · {}",
+                environment.unwrap_or("Environment unavailable"),
+                entry.cwd
+            ));
             if entry.session_id.is_some() {
                 ui.label("Same saved history. Exit OMP and remove this terminal before reattaching in the workbench.");
             } else if entry.shell == "omp-login" {
-                if let Some(root) = self.selected_root() {
-                    ui.label(format!(
-                        "Provider sign-in · {} · {}",
-                        root.environment, root.path
-                    ));
-                }
                 ui.label("OMP loads provider extensions for this environment and may open the workstation browser.");
             }
         }

@@ -3,7 +3,9 @@
 (() => {
   const surface = $("terminal-surface");
   const status = $("terminal-status");
+  const target = $("terminal-target");
   const select = $("terminal-list");
+  const shellPicker = $("terminal-shell");
   const base = "/v1/terminals";
   let shell, assets, rows = [], reading = false, readTimer, resizeTimer;
   const terminalPath = (id) => `${base}/${encode(id)}`;
@@ -48,7 +50,7 @@
     select.replaceChildren();
     surface.replaceChildren();
     status.textContent = "";
-    $("terminal-actions").hidden = true;
+    render();
   }
 
   function redactProviderLogin() {
@@ -63,7 +65,17 @@
   }
 
   function render() {
-    $("terminal-form").hidden = !root();
+    const selectedRoot = root();
+    $("terminal-form").hidden = !selectedRoot;
+    if (selectedRoot) {
+      const environment = selectedRoot.environment || "windows";
+      const isWsl = environment.startsWith("wsl:");
+      $("terminal-start-target").textContent = `Start in ${environment} · ${selectedRoot.path}`;
+      shellPicker.options[0].value = isWsl ? "wsl" : "powershell";
+      shellPicker.options[0].textContent = isWsl ? "WSL shell" : "PowerShell";
+    }
+    target.hidden = !shell;
+    target.textContent = shell?.target || "";
     $("terminal-actions").hidden = !shell || shell.removed;
     $("terminal-close").textContent = shell?.closed ? "Remove terminal" : "Close terminal";
     for (const key of document.querySelectorAll("[data-key]")) key.hidden = Boolean(shell?.closed);
@@ -75,11 +87,7 @@
     const result = await api(base);
     if (state.device !== device || !visible()) return;
     rows = result.filter(allowed);
-    options(select, [["", "Select a terminal"], ...rows.map((row) => {
-      const label = row.shell === "omp-login" ? "Provider sign-in" : row.session_id ? "OMP · Saved history" :
-        row.shell === "omp" ? "OMP CLI" : "PowerShell";
-      return [row.id, `${label} · ${row.cwd}`];
-    })], shell?.id, "");
+    options(select, [["", "Select a terminal"], ...rows.map((row) => [row.id, terminalIdentity(row)])], shell?.id, "");
     render();
     if (!shell) status.textContent = root() ? "Open a terminal in this root or select an existing terminal." : "Select an existing terminal.";
     if (shell && !shell.closed) {
@@ -120,15 +128,14 @@
       theme: {background: "#11181e", foreground: "#eaf0f5"},
     });
     const fit = new globalThis.FitAddon.FitAddon();
-    const current = {id, kind: row.shell, term, fit, cursor: 0, queue: [], tail: Promise.resolve(), closed: false};
+    const current = {id, kind: row.shell, target: terminalIdentity(row), term, fit, cursor: 0,
+      queue: [], tail: Promise.resolve(), closed: false};
     shell = current;
     term.loadAddon(fit);
     term.open(surface);
     term.onData((text) => input(current, {text}));
     term.onBinary((data) => input(current, {bytes: Array.from(data, (byte) => byte.charCodeAt(0))}));
-    status.textContent = row.shell === "omp-login" ? `Provider sign-in · ${row.cwd}` :
-      row.session_id ? "Same saved history. Exit OMP, then remove this terminal to reattach." :
-      row?.cwd || "Connected";
+    status.textContent = row.session_id ? "Same saved history. Exit OMP, then remove this terminal to reattach." : "";
     render();
     resize();
     read();
@@ -224,14 +231,14 @@
   onForm("terminal-form", async () => {
     const created = await api(base, "POST", {
       id: crypto.randomUUID(), workspace_id: state.workspace, root_id: state.root,
-      shell: $("terminal-shell").value, cols: 80, rows: 24,
+      shell: shellPicker.value, cols: 80, rows: 24,
     });
     await open(created.id);
   });
   select.addEventListener("change", () => run(() => connect(select.value)));
   $("terminal-refresh").addEventListener("click", () => run(load, $("terminal-refresh")));
   $("terminal-close").addEventListener("click", () => run(async () => {
-    if (!shell || (!shell.closed && !window.confirm("Close this terminal and end its interactive process?"))) return;
+    if (!shell || (!shell.closed && !window.confirm(`Close this terminal and end its interactive process?\n\n${shell.target}`))) return;
     const current = shell;
     await api(terminalPath(current.id), "DELETE");
     if (shell !== current) return;

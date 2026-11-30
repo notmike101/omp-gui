@@ -495,12 +495,13 @@
           <label for="terminal-list">Open terminals</label>
           <select id="terminal-list"></select>
           <form id="terminal-form" hidden>
-            <label for="terminal-shell">Start in the selected root</label>
+            <label for="terminal-shell" id="terminal-start-target">Start in the selected root</label>
             <div class="actions">
               <select id="terminal-shell"><option value="powershell">PowerShell</option><option value="omp">OMP CLI</option></select>
               <button type="submit" class="primary">Open terminal</button>
             </div>
           </form>
+          <p id="terminal-target" class="muted" hidden></p>
           <p id="terminal-status" role="status" class="muted"></p>
           <div id="terminal-surface" aria-label="Terminal output"></div>
           <div id="terminal-actions" class="actions" hidden>

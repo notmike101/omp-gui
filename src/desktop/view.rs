@@ -1482,7 +1482,15 @@ impl Desktop {
                         ui.label(format!("{} · {}", session.name, session.status));
                     }
                     for terminal in &preview.terminals {
-                        ui.label(format!("{} terminal · {}", terminal.shell, terminal.cwd));
+                        ui.label(format!(
+                            "{} terminal · {} · {}",
+                            terminal.shell,
+                            terminal
+                                .environment
+                                .as_deref()
+                                .unwrap_or("Environment unavailable"),
+                            terminal.cwd
+                        ));
                     }
                     confirm = ui
                         .button(RichText::new("Shut down").color(super::render::tint(ui, RED)))

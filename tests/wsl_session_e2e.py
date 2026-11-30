@@ -159,10 +159,11 @@ def session_row(request, identifier):
     return next(row for row in request("/v1/sessions") if row["id"] == identifier)
 
 
-def terminal_smoke(request, scope, repo):
+def terminal_smoke(request, scope, repo, distro):
     record = request("/v1/terminals", {"id": str(uuid.uuid4()), **scope,
                      "shell": "wsl", "cols": 180, "rows": 30})
     assert record["cwd"] == repo
+    assert record["environment"] == f"wsl:{distro}" and record["shell"] == "wsl"
     route = "/v1/terminals/" + record["id"]
     cursor, output = 0, bytearray()
     answered = False
@@ -281,7 +282,7 @@ def exercise(executable, scratch, env, data, linux, distro, fixture, selected, r
         print("PASS host restart resumed the same canonical OMP ID, file and transcript without replay",
               flush=True)
         if terminal:
-            terminal_smoke(request, scope, repo)
+            terminal_smoke(request, scope, repo, distro)
 
 
 def local_check():

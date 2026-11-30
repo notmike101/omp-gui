@@ -7,6 +7,7 @@ pub(super) struct Terminal {
     workspace_id: String,
     pub(super) root_id: String,
     pub(super) cwd: PathBuf,
+    environment: String,
     shell: String,
     session_id: Option<String>,
     #[serde(skip)]
@@ -206,7 +207,7 @@ fn launch_locked(
             }
             _ => {
                 return Err(ApiError::bad(
-                    "Choose PowerShell or the separate OMP terminal",
+                    "Choose the selected environment's shell or the separate OMP terminal",
                 ));
             }
         };
@@ -234,6 +235,7 @@ fn launch_locked(
         workspace_id: input.workspace_id,
         root_id: input.root_id,
         cwd,
+        environment: selected.environment,
         shell: input.shell,
         session_id,
         context_ids,

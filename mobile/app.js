@@ -37,6 +37,14 @@ const maxImages = 4;
 const maxActionBytes = 1024 * 1024 - 512;
 const workspace = () => state.workspaces.find(({id}) => id === state.workspace);
 const root = () => workspace()?.roots.find(({id}) => id === state.root);
+function terminalIdentity(record) {
+  const registered = state.workspaces.find(({id}) => id === record.workspace_id)
+    ?.roots.find(({id}) => id === record.root_id);
+  const environment = record.environment || registered?.environment || "Environment unavailable";
+  const shell = record.shell === "omp-login" ? "Provider sign-in" : record.session_id ? "OMP · Saved history" :
+    record.shell === "omp" ? "OMP CLI" : record.shell === "wsl" || environment.startsWith("wsl:") ? "WSL shell" : "PowerShell";
+  return `${shell} · ${environment} · ${record.cwd}`;
+}
 const usesDirectory = (session, environment, path) => {
   if (session.archived || (session.environment || "windows") !== environment) return false;
   const cwd = session.cwd || "";
@@ -2550,7 +2558,7 @@ function renderShutdown(result, changed) {
   const terminals = result.terminals || [];
   const rows = [
     ...sessions.map((session) => `Session · ${session.name} · ${session.status}`),
-    ...terminals.map((terminal) => `Terminal · ${terminal.shell} · ${terminal.cwd}`),
+    ...terminals.map((terminal) => `Terminal · ${terminalIdentity(terminal)}`),
   ];
   $("shutdown-affected").replaceChildren(...rows.map((row) => elem("li", row)));
   setStatus("shutdown-status", changed ? "Active work changed. Review this updated list and confirm again." :
