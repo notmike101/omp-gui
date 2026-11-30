@@ -135,7 +135,7 @@ fn main() {
 }
 """, encoding="utf-8")
     subprocess.run(["rustc", "--crate-name", "fixture_editor", source, "-o", binary],
-                   cwd=root, timeout=30, check=True)
+                   cwd=Path(__file__).resolve().parents[1], timeout=30, check=True)
     return binary
 
 
