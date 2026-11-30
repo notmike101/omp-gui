@@ -8,6 +8,7 @@
   let shell, assets, rows = [], reading = false, readTimer, resizeTimer;
   const terminalPath = (id) => `${base}/${encode(id)}`;
   const visible = () => state.view === "terminal" && has("terminal");
+  const allowed = (row) => Boolean(row && (row.shell !== "omp-login" || has("admin")));
 
   function loadAsset(tag, attribute, url) {
     return new Promise((resolve, reject) => {
@@ -50,6 +51,17 @@
     $("terminal-actions").hidden = true;
   }
 
+  function redactProviderLogin() {
+    if (shell?.kind === "omp-login") reset();
+    else {
+      for (const row of rows) {
+        if (row.shell === "omp-login") [...select.options].find((option) => option.value === row.id)?.remove();
+      }
+      rows = rows.filter(allowed);
+    }
+    if (visible()) run(load);
+  }
+
   function render() {
     $("terminal-form").hidden = !root();
     $("terminal-actions").hidden = !shell || shell.removed;
@@ -62,15 +74,25 @@
     await renderer();
     const result = await api(base);
     if (state.device !== device || !visible()) return;
-    rows = result;
-    options(select, [["", "Select a terminal"], ...rows.map((row) =>
-      [row.id, `${row.shell === "omp" ? "OMP CLI" : "PowerShell"} · ${row.cwd}`])], shell?.id, "");
+    rows = result.filter(allowed);
+    options(select, [["", "Select a terminal"], ...rows.map((row) => {
+      const label = row.shell === "omp-login" ? "Provider sign-in" : row.session_id ? "OMP · Saved history" :
+        row.shell === "omp" ? "OMP CLI" : "PowerShell";
+      return [row.id, `${label} · ${row.cwd}`];
+    })], shell?.id, "");
     render();
     if (!shell) status.textContent = root() ? "Open a terminal in this root or select an existing terminal." : "Select an existing terminal.";
     if (shell && !shell.closed) {
       resize();
       read();
     }
+  }
+
+  async function open(id) {
+    await load();
+    if (!visible() || !rows.some((row) => row.id === id)) return;
+    select.value = id;
+    await connect(id);
   }
 
   async function connect(id) {
@@ -90,20 +112,23 @@
       shell.term.dispose();
     }
     await renderer();
-    if (!visible() || select.value !== id) return;
+    const row = rows.find((record) => record.id === id);
+    if (!visible() || select.value !== id || !allowed(row)) return;
     const term = new globalThis.Terminal({
       convertEol: false, cursorBlink: true, fontSize: 14,
       scrollback: 2500, screenReaderMode: true,
       theme: {background: "#11181e", foreground: "#eaf0f5"},
     });
     const fit = new globalThis.FitAddon.FitAddon();
-    const current = {id, term, fit, cursor: 0, queue: [], tail: Promise.resolve(), closed: false};
+    const current = {id, kind: row.shell, term, fit, cursor: 0, queue: [], tail: Promise.resolve(), closed: false};
     shell = current;
     term.loadAddon(fit);
     term.open(surface);
     term.onData((text) => input(current, {text}));
     term.onBinary((data) => input(current, {bytes: Array.from(data, (byte) => byte.charCodeAt(0))}));
-    status.textContent = rows.find((row) => row.id === id)?.cwd || "Connected";
+    status.textContent = row.shell === "omp-login" ? `Provider sign-in · ${row.cwd}` :
+      row.session_id ? "Same saved history. Exit OMP, then remove this terminal to reattach." :
+      row?.cwd || "Connected";
     render();
     resize();
     read();
@@ -201,9 +226,7 @@
       id: crypto.randomUUID(), workspace_id: state.workspace, root_id: state.root,
       shell: $("terminal-shell").value, cols: 80, rows: 24,
     });
-    await load();
-    select.value = created.id;
-    await connect(created.id);
+    await open(created.id);
   });
   select.addEventListener("change", () => run(() => connect(select.value)));
   $("terminal-refresh").addEventListener("click", () => run(load, $("terminal-refresh")));
@@ -228,5 +251,5 @@
       shell.term.focus();
     });
   }
-  terminalView = {load, render, reset};
+  terminalView = {load, render, reset, open, redactProviderLogin};
 })();

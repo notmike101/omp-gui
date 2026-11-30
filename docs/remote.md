@@ -70,7 +70,7 @@ Use Tailscale **Serve** to keep the URL inside the tailnet. Point either proxy a
 | `create_sessions` | Create, resume, and add context roots to a session. Grant `view` as well to select workspace, root, and session from the browser. |
 | `session_actions` | Send OMP RPC actions and detach settled engines. Treat this as permission to operate OMP under the host Windows account, including any filesystem and command access OMP has. |
 | `review` | Read Git branch, status, staged diff, and unstaged diff in registered roots. |
-| `review_write` | Stage and unstage a literal repo-relative path using the current review token. The browser needs `review` to obtain that token. |
+| `review_write` | Stage, unstage, or explicitly discard a literal repo-relative path or supported hunk using the current review token. The browser needs `review` to obtain that token. |
 | `files` | List and preview text in registered roots. Review this carefully alongside `create_workspaces`. |
 | `admin` | Check upstream engine releases, install the pin, roll back, manage providers and OMP resources, and open a root-relative path in the workstation’s configured editor. Engine path selection, host shutdown and dedicated provider sign-in also require Terminal. |
 | `terminal` | Open, read, resize, send input to, and close PowerShell and OMP CLI processes. Opening saved OMP history also requires Session Actions. Treat Terminal as permission to run arbitrary commands with the host Windows user's access. |
@@ -94,7 +94,7 @@ Use the desktop listener, the host file's Bearer token, and the local loopback H
 
 ## Host integration
 
-Call `Remote::from_env()` once at startup. If both settings are absent, it returns `None`. If one setting is absent or invalid, startup reports the configuration error. Use `remote.bind_addr()` for the additional listener. Merge `remote.local_routes()` into the initialized desktop router before applying desktop authentication. Pass the initialized v1 router to `remote.public_routes(api)` before adding desktop authentication, engine path selection, or shutdown.
+Call `Remote::from_env()` once at startup. If both settings are absent, it returns `None`. If one setting is absent or invalid, startup reports the configuration error. Use `remote.bind_addr()` for the additional listener. Merge `remote.local_routes()` into the initialized desktop router before applying desktop authentication. Pass the shared v1 router to `remote.public_routes(api)` before applying desktop authentication. The browser allowlist enforces Admin and Terminal together for executable paths and shutdown.
 
 The browser calls `GET /v1/remote/me` for its own device record and `DELETE /v1/remote/me` to sign out and revoke its lease. `POST /v1/remote/pairing` takes `{name,challenge?}` and sets an HTTP-only cookie. When the phone opens an invitation, the browser reads the `#pair=…` fragment and the host consumes that value atomically on successful submission. A used or expired invitation returns 410. QR pairing still requires an approved verification code. `GET /v1/remote/pairing` resumes a pending request. `POST /v1/remote/pairing/claim` exchanges an approved challenge for the session cookie. Both cookies are Secure, host-only, and SameSite Strict. The remote router checks the cookie and scope against an explicit v1 method and path allowlist before passing the request to the shared API router.
 
@@ -104,4 +104,4 @@ The host embeds the published browser builds of xterm.js 6.0.0 and FitAddon 0.11
 
 [xterm.js 6.0.0 source and license](https://github.com/xtermjs/xterm.js/tree/6.0.0) · [FitAddon package](https://www.npmjs.com/package/@xterm/addon-fit/v/0.11.0)
 
-The browser renders named extension form inputs, textareas, and selects as native controls. Use OMP directly for extension forms that depend on custom scripting or unsupported field types.
+The browser renders named extension form inputs, textareas, and selects as native controls. For an extension form that needs a custom widget, settle or cancel any pending RPC turn, detach the engine, then open the saved history in the OMP terminal using the Session view. Once the TUI exits, remove its terminal and reattach to continue in the browser.

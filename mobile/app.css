@@ -164,3 +164,25 @@ main { max-width: 80rem; margin: 0 auto; padding: 1rem; }
 .diff-legend { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); color: var(--muted); font-size: .85rem; }
 #subagent-panel > .actions, #subagent-panel > p, #subagent-panel > form { margin-block: .5rem; }
 #subagent-panel .messages:not(:empty) { margin-top: .65rem; max-height: 23rem; }
+#navigation-toggle, #take-photo { display: none; }
+.attachment-picker, #config-catalog { display: grid; gap: .55rem; }
+#session-stats { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .3rem .7rem; }
+#session-stats dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+#saved-terminal-help { flex-basis: 100%; }
+@media (pointer: coarse) {
+  #take-photo { display: block; }
+}
+@media (max-width: 720px), (pointer: coarse) and (max-width: 1000px) {
+  #navigation-toggle { display: block; grid-column: 1 / -1; }
+  #navigation-toggle[aria-expanded="false"] + .navigation { display: none; }
+  #navigation-toggle[aria-expanded="false"] ~ .content { grid-column: 1 / -1; }
+}
+@media (orientation: landscape) and (pointer: coarse) and (max-height: 500px) {
+  .bar { min-height: 52px; padding-block: .25rem; }
+  .panel { padding: .65rem; }
+  #terminal-surface { height: max(11rem, 50dvh); }
+}
+#provider-login-panel { display: grid; gap: .4rem; }
+#provider-login-panel button { justify-self: start; }
+#shutdown-panel > .actions { margin-block: .6rem; }
+#shutdown-affected { padding-inline-start: 1.4rem; overflow-wrap: anywhere; }

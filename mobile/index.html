@@ -36,7 +36,8 @@
     </section>
 
     <div id="workbench" class="workbench" hidden>
-      <aside class="panel navigation" aria-label="Workspace navigation">
+      <button type="button" id="navigation-toggle" aria-controls="navigation" aria-expanded="true">Workspaces and sessions</button>
+      <aside id="navigation" class="panel navigation" aria-label="Workspace navigation">
         <div class="section-head">
           <h2>Workspaces</h2>
           <button id="refresh" type="button">Refresh</button>
@@ -172,6 +173,11 @@
               </div>
             </div>
           </details>
+          <div id="detached-actions" class="actions" hidden>
+            <button type="button" id="attach-saved-session">Attach to workbench</button>
+            <button type="button" id="open-saved-terminal" hidden>Open same saved history in OMP terminal</button>
+            <p id="saved-terminal-help" class="muted" hidden>Exit OMP and remove its terminal before reattaching in the workbench.</p>
+          </div>
           <p id="event-gap" class="warning" hidden>The host dropped some events from this stream.</p>
           <div id="messages" class="messages" aria-label="Conversation"></div>
 
@@ -181,7 +187,11 @@
               <label for="message">Message</label>
               <textarea id="message" rows="3" placeholder="Send a message to OMP"></textarea>
               <label for="prompt-images">Attach images</label>
-              <input id="prompt-images" type="file" multiple accept="image/png,image/jpeg,image/gif,image/webp">
+              <div class="attachment-picker">
+                <input id="prompt-images" type="file" multiple accept="image/png,image/jpeg,image/gif,image/webp">
+                <input id="prompt-camera" type="file" accept="image/*" capture="environment" hidden>
+                <button type="button" id="take-photo">Take photo</button>
+              </div>
               <ul id="attachments" class="file-list" aria-label="Attached images" hidden></ul>
               <p id="composer-status" role="status" hidden></p>
               <p id="draft-status" role="status" hidden></p>
@@ -237,11 +247,14 @@
               <div class="actions diagnostics">
                 <button type="button" data-action="get_state">State</button>
                 <button type="button" data-action="get_messages">Load messages</button>
+                <button type="button" data-action="get_session_stats">Session statistics</button>
+                <button type="button" data-action="get_available_thinking_levels">Thinking levels</button>
                 <button type="button" data-action="get_commands">Commands</button>
                 <button type="button" data-action="get_available_models">Models</button>
                 <button type="button" data-action="compact">Compact</button>
                 <button type="button" data-action="resume">Continue or retry</button>
               </div>
+              <dl id="session-stats" hidden></dl>
               <form id="model-form" hidden>
                 <label for="models">Model</label>
                 <select id="models" required></select>
@@ -355,6 +368,11 @@
                 <option value="setting">Setting</option><option value="role">Model role</option><option value="mcp">MCP server</option>
                 <option value="mcp_enabled">MCP allowlist</option><option value="mcp_disabled">MCP denylist</option>
               </select>
+              <div id="config-catalog" hidden>
+                <label for="config-setting">Available settings</label>
+                <select id="config-setting"></select>
+                <p id="config-setting-description" class="muted"></p>
+              </div>
               <label for="config-key">Setting key, role, or server name</label>
               <input id="config-key" required autocomplete="off">
               <label for="config-value">JSON value</label>
@@ -405,6 +423,11 @@
           </div>
           <p id="providers-target" class="muted"></p>
           <p id="providers-status" role="status" hidden></p>
+          <div id="provider-login-panel" hidden>
+            <button type="button" id="provider-login">Provider sign-in</button>
+            <p id="provider-login-target" class="muted"></p>
+            <p class="muted">OMP loads this environment’s provider extensions and may open a browser on the workstation.</p>
+          </div>
           <div id="providers-catalog" hidden>
             <label for="provider-models">Model catalog</label>
             <select id="provider-models"></select>
@@ -434,6 +457,7 @@
             <h1 id="engine-title">OMP engine</h1>
             <button type="button" id="engine-refresh">Refresh</button>
           </div>
+          <p id="engine-target" class="muted"></p>
           <p id="engine-details"></p>
           <div class="actions">
             <button class="primary" type="button" id="engine-install" disabled>Install pinned release</button>
@@ -441,6 +465,22 @@
             <button type="button" id="engine-release">Check upstream release</button>
           </div>
           <div id="engine-release-result" role="status" hidden></div>
+          <form id="engine-path-form" hidden>
+            <label for="engine-path">OMP executable for the selected environment</label>
+            <input id="engine-path" required autocomplete="off" spellcheck="false" aria-describedby="engine-path-wsl-help">
+            <p id="engine-path-wsl-help" class="muted" hidden>Enter an absolute Linux executable path. Roll back can restore the distro’s PATH default.</p>
+            <button type="submit">Select executable</button>
+          </form>
+          <details id="shutdown-panel" hidden>
+            <summary>Host shutdown</summary>
+            <p class="muted">Start OMP GUI on the desktop to bring the host back after shutdown.</p>
+            <div class="actions">
+              <button type="button" id="shutdown-preview">Preview shutdown</button>
+              <button type="button" id="shutdown-confirm" hidden>Shut down host</button>
+            </div>
+            <p id="shutdown-status" role="status" hidden></p>
+            <ul id="shutdown-affected"></ul>
+          </details>
         </section>
 
         <section id="view-terminal" class="panel view" aria-labelledby="terminal-title" hidden>

@@ -7,9 +7,9 @@ This is the 0.1.0 preview. See [capabilities and acceptance](docs/capabilities.m
 ## Run
 
 1. Run the Windows installer, or extract the portable ZIP and launch `omp-gui.exe` beside `omp-host.exe`. The local builds are unsigned.
-2. Open **Host → Manage OMP** to check your existing installation, choose its executable, or install the verified 19.3.0 Windows build into the app data directory.
+2. Open **Host → Manage OMP** to check your existing installation, choose its executable, or install the verified 19.3.0 build. Select a Windows or WSL root first to target that environment.
 3. Create a workspace with one or more roots. Select the working root before creating a session. Additional compatible roots are passed to OMP as `--add-dir` entries.
-4. For an existing OMP profile, use its configured model or enter a `provider/model` selector. For first run, open **Host → Providers** for a custom OpenAI-compatible endpoint or use the separate OMP terminal and upstream sign-in. Credentials entered for a custom provider are saved in OMP's native user config. [Provider setup and storage](docs/providers.md)
+4. For an existing OMP profile, use its configured model or enter a `provider/model` selector. For first run, open **Host → Providers** for a custom OpenAI-compatible endpoint or choose **Host → Provider sign-in** to run upstream `omp login` in the selected environment. Credentials entered for a custom provider are saved in OMP's native user config. [Provider setup and storage](docs/providers.md)
 5. Use **Host → Shut down host** to see and confirm which sessions and terminals will stop. Use session **Detach engine** before opening that same OMP history in the CLI.
 
 Remote access is opt-in. Use [HTTPS on a private LAN](docs/remote.md#private-lan-with-caddy) to pair an Android browser without a VPN. The host binds locally and the browser needs an authorized device session. [Remote acceptance record](docs/remote-acceptance.md)
@@ -23,7 +23,7 @@ cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --all-targets
 cargo build --locked --bin omp-gui --bin omp-host
-py -3 tests/host_e2e.py target/debug/omp-host.exe (Get-Command omp.exe).Source
+py -3 tests/host_e2e.py target/debug/omp-host.exe (Get-Command omp.exe).Source --terminal
 ./scripts/package.ps1 -MakeNsis C:/path/to/makensis.exe
 ```
 

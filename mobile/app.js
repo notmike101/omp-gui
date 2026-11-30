@@ -6,11 +6,12 @@ const state = {
   device: null, workspaces: [], sessions: [], active: null,
   workspace: "", root: "", view: "session", fileStack: [],
   projectRead: 0, pairPoll: 0, capabilities: null, engineBusy: false, environments: [],
-  adminEpoch: 0, providerRead: 0, providerBusy: false, providerCatalog: null,
+  adminEpoch: 0, engineRead: 0, engineResult: null, shutdownRead: 0, shutdownPreview: null, shutdownBusy: false,
+  providerRead: 0, providerBusy: false, providerCatalog: null,
   review: null, fileReview: null, reviewBusy: false, searchRead: 0,
   worktreeRequests: new Map(), drafts: new Map(), forks: new Map(),
   refreshRead: 0, workspaceEdit: null, historyRead: 0, managementRead: 0, resourceRead: 0,
-  openedResource: null, managementBusy: false, releaseRead: 0, previewFile: "",
+  openedResource: null, availableSettings: {}, managementBusy: false, releaseRead: 0, previewFile: "",
 };
 let terminalView;
 let invitation = new URLSearchParams(location.hash.slice(1)).get("pair");
@@ -93,6 +94,8 @@ function onForm(id, work) {
 
 function showPair(message = "") {
   resetSubagentPanel();
+  $("navigation-toggle").setAttribute("aria-expanded", "true");
+  renderSessionStats();
   setStatus("session-context");
   state.device = state.active = null;
   state.capabilities = null;
@@ -207,8 +210,14 @@ async function checkDevice(device) {
     const previous = new Set(device.scopes);
     if (current.scopes.length !== previous.size || current.scopes.some((scope) => !previous.has(scope))) {
       device.scopes.splice(0, device.scopes.length, ...current.scopes);
-      if (previous.has("admin") && !has("admin")) resetAdminPanels();
-      if (previous.has("terminal") && !has("terminal")) terminalView?.reset();
+      if (previous.has("admin") && !has("admin")) {
+        resetAdminPanels();
+        terminalView?.redactProviderLogin();
+      }
+      if (previous.has("terminal") && !has("terminal")) {
+        terminalView?.reset();
+        resetTrustedControls();
+      }
       if (previous.has("review") && !has("review")) {
         state.projectRead++;
         resetReview();
@@ -270,6 +279,7 @@ async function refresh() {
   renderNavigation();
   if (state.view === "management") await loadManagement();
   else if (state.view === "providers") await loadProviders();
+  else if (state.view === "engine") await loadEngine();
   else if (["review", "files", "worktrees"].includes(state.view)) await loadProject(state.view, state.fileStack);
 }
 
@@ -287,9 +297,11 @@ function renderNavigation() {
   $("root-history").hidden = !(root() && has("view") && supports("sessions"));
   $("new-session").hidden = !(root() && has("create_sessions") && supports("sessions"));
   const source = root();
-  $("create-worktree").hidden = !(has("review_write") && source &&
-    (!source.environment || source.environment === "windows"));
+  $("create-worktree").hidden = !(has("review_write") && source);
+  $("create-worktree").textContent = source ? `Create worktree · ${source.environment || "windows"}` : "Create worktree";
   $("refresh").hidden = !has("view");
+  renderProviderLogin();
+  renderTrustedControls();
   renderSessionList();
   renderView();
   renderEnvironment();
@@ -546,6 +558,8 @@ function selectRoot(workspaceId, rootId, load = true) {
   resetSessionHistory();
   resetManagement();
   resetRelease();
+  resetEngine();
+  $("engine-path-form").reset();
   resetProviders();
   resetFileSearch();
   state.workspace = workspaceId;
@@ -561,6 +575,7 @@ function selectRoot(workspaceId, rootId, load = true) {
   renderSession();
   if (load && state.view === "management") return loadManagement();
   if (load && state.view === "providers") return loadProviders();
+  if (load && state.view === "engine") return loadEngine();
   if (load && ["review", "files", "worktrees"].includes(state.view)) return loadProject(state.view);
 }
 
@@ -585,6 +600,8 @@ function selectSession(session) {
   resetSessionHistory();
   renderQueue();
   renderDraft();
+  renderSessionStats();
+  renderThinkingLevels();
   $("rename").value = session.name;
   $("metadata-name").value = session.name;
   $("session-metadata").open = false;
@@ -664,11 +681,12 @@ async function poll(active) {
       if (page.gap && active.subagents) clearSubagentRequests(active.subagents);
       await refreshSubagents(active);
     }
+    const savedDetached = !page.attached && Boolean(active.omp_file);
     if (!active.archived && !active.metadataBusy && has("session_actions") && active.initialState) {
       active.initialState = false;
-      await sendAction("get_state", {}, active);
+      if (!savedDetached) await sendAction("get_state", {}, active);
     }
-    if (!active.archived && !active.metadataBusy && has("session_actions") && page.gap && !active.recovering) {
+    if (!active.archived && !active.metadataBusy && has("session_actions") && page.gap && !active.recovering && !savedDetached) {
       active.recovering = true;
       await sendAction("get_messages", {}, active).catch((error) => {
         active.recovering = false;
@@ -839,11 +857,29 @@ function handleResponse(active, event) {
     }
     active.model = data?.model;
     active.contextUsage = data?.contextUsage;
-    if (data?.thinkingLevel) setThinking(data.thinkingLevel);
+    if (Array.isArray(data?.thinkingLevels)) active.thinkingLevels = data.thinkingLevels;
+    if (data?.thinkingLevel) active.thinkingLevel = data.thinkingLevel;
+    renderThinkingLevels(active);
+  } else if (event.command === "get_available_thinking_levels") {
+    if (Array.isArray(data?.levels)) {
+      const ompSelectors = (active.thinkingLevels || []).filter((level) => level === "auto" || level === "inherit");
+      active.thinkingLevels = [...ompSelectors, ...data.levels];
+      renderThinkingLevels(active);
+    }
+  } else if (event.command === "get_session_stats") {
+    renderSessionStats(data);
   } else if (event.command === "set_model") {
     active.model = data?.model || data || request?.data.modelId;
+    delete active.thinkingLevels;
+    renderThinkingLevels(active);
+    sendAction("get_state", {}, active).catch((error) => {
+      if (active === state.active) notice(error.message);
+    });
   } else if (event.command === "set_thinking_level") {
-    if (request) setThinking(request.data.level);
+    if (request) {
+      active.thinkingLevel = request.data.level;
+      renderThinkingLevels(active);
+    }
   } else if (event.command === "set_session_name" && request) {
     if ($("metadata-name").value === active.name) $("metadata-name").value = request.data.name;
     active.name = request.data.name;
@@ -860,10 +896,25 @@ function handleResponse(active, event) {
   if (request && event.command !== "prompt") active.actionStatus = `${event.command.replaceAll("_", " ")} completed.`;
 }
 
-function setThinking(level) {
-  const control = $("thinking-level");
-  if (![...control.options].some((entry) => entry.value === level)) control.add(new Option(level, level));
-  control.value = level;
+function renderThinkingLevels(active) {
+  const levels = active?.thinkingLevels || ["off", "minimal", "low", "medium", "high", "xhigh", "auto"];
+  const selected = active?.thinkingLevel || "off";
+  const choices = [...new Set([...levels, selected])];
+  options($("thinking-level"), choices.map((level) => [level, level]), selected, "");
+}
+
+function renderSessionStats(data) {
+  const list = $("session-stats");
+  const stats = [
+    ["Messages", data?.totalMessages], ["User messages", data?.userMessages],
+    ["Assistant messages", data?.assistantMessages], ["Tool calls", data?.toolCalls],
+    ["Input tokens", data?.tokens?.input], ["Output tokens", data?.tokens?.output],
+    ["Reasoning tokens", data?.tokens?.reasoning], ["Total tokens", data?.tokens?.total],
+    ["Premium requests", data?.premiumRequests], ["Cost (USD)", data?.cost],
+  ].filter(([, value]) => Number.isFinite(value));
+  list.replaceChildren(...stats.flatMap(([label, value]) => [elem("dt", label),
+    elem("dd", value.toLocaleString(undefined, {maximumFractionDigits: 6}))]));
+  list.hidden = !stats.length;
 }
 
 const blockText = (row) => [...row.blocks].sort(([a], [b]) => a - b).map(([, value]) => value).filter(Boolean).join("\n\n");
@@ -879,6 +930,11 @@ function renderSession(changed = true) {
     `Context: ${tokens.toLocaleString()} / ${contextWindow.toLocaleString()} tokens` : "");
   const writable = Boolean(active && has("session_actions"));
   $("session-controls").hidden = !writable || active.archived;
+  const detached = writable && !active.archived && active.attached === false && Boolean(active.omp_file);
+  $("detached-actions").hidden = !detached;
+  const canHandoff = detached && has("terminal") && supports("terminal-resume");
+  $("open-saved-terminal").hidden = $("saved-terminal-help").hidden = !canHandoff;
+  if (!writable) renderSessionStats();
   if ((!writable || active.archived) && active?.subagents) resetSubagentPanel();
   $("session-metadata").hidden = !writable;
   $("session-history").hidden = !writable || !supports("sessions");
@@ -1114,7 +1170,7 @@ function renderDraft() {
   const draft = state.active?.draft;
   $("message").value = draft?.text || "";
   $("send-mode").value = draft?.mode || "prompt";
-  $("prompt-images").value = "";
+  $("prompt-images").value = $("prompt-camera").value = "";
   renderAttachments();
   renderDraftSync();
 }
@@ -1219,8 +1275,79 @@ function renderAttachments() {
     return row;
   }));
   $("attachments").hidden = !files.length;
-  $("send-prompt").disabled = Boolean(draft?.sending);
+  $("prompt-images").disabled = $("take-photo").disabled = Boolean(draft?.preparingImages);
+  $("send-prompt").disabled = Boolean(draft?.sending || draft?.preparingImages);
   setStatus("composer-status", draft?.status);
+}
+
+async function fitImage(file, budget) {
+  if (file.size <= budget && imageTypes.includes(file.type)) return file;
+  if (file.type === "image/gif") throw new Error("This GIF exceeds the available attachment size. Choose a smaller GIF.");
+  const bitmap = await createImageBitmap(file);
+  try {
+    const canvas = document.createElement("canvas");
+    const context = canvas.getContext("2d");
+    const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
+    for (const [size, quality] of [[1, .82], [1, .65], [.75, .68], [.55, .64], [.38, .58]]) {
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale * size));
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale * size));
+      context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/webp", quality));
+      if (blob?.size && blob.size <= budget && blob.type === "image/webp") {
+        return new File([blob], `${file.name.replace(/\.[^.]+$/, "") || "photo"}.webp`, {type: blob.type});
+      }
+    }
+    throw new Error("This image cannot fit the available attachment size. Remove another image or choose a smaller one.");
+  } finally {
+    bitmap.close();
+  }
+}
+
+async function addPromptImages(input) {
+  const draft = state.active?.draft;
+  const selected = [...input.files];
+  input.value = "";
+  if (!draft || draft.preparingImages || !selected.length) return;
+  const camera = input.id === "prompt-camera";
+  if (draft.files.length + selected.length > maxImages) {
+    draft.status = "Attach up to four images.";
+  } else if (selected.some((file) => !file.size || file.size > 24 * 1024 * 1024 ||
+      !(imageTypes.includes(file.type) || camera && file.type.startsWith("image/")))) {
+    draft.status = "Choose PNG, JPEG, GIF, or WebP images up to 24 MiB each.";
+  } else {
+    const bytes = (files) => files.reduce((sum, file) => sum + file.size, 0);
+    let remaining = maxImageBytes - bytes(draft.files);
+    const needsConversion = bytes(selected) > remaining || selected.some((file) => !imageTypes.includes(file.type));
+    if (!needsConversion) {
+      draft.files = draft.files.concat(selected);
+      draft.status = "";
+    } else {
+      draft.preparingImages = true;
+      draft.status = "Preparing images…";
+      renderAttachments();
+      try {
+        const prepared = [];
+        let remainingStills = selected.filter((file) => file.type !== "image/gif").length;
+        remaining -= bytes(selected.filter((file) => file.type === "image/gif"));
+        for (const file of selected) {
+          const budget = file.type === "image/gif" ? file.size : Math.floor(remaining / remainingStills--);
+          const result = await fitImage(file, budget);
+          if (file.type !== "image/gif") remaining -= result.size;
+          prepared.push(result);
+        }
+        if (bytes(draft.files) + bytes(prepared) > maxImageBytes) {
+          throw new Error("Attached images must total 680 KiB or less.");
+        }
+        draft.files = draft.files.concat(prepared);
+        draft.status = "Images prepared for OMP.";
+      } catch (error) {
+        draft.status = error instanceof DOMException ? "Could not decode this image. Choose a JPEG, PNG, or WebP photo." : error.message;
+      } finally {
+        draft.preparingImages = false;
+      }
+    }
+  }
+  if (state.active?.draft === draft) renderAttachments();
 }
 
 function readImage(file) {
@@ -1236,7 +1363,7 @@ function readImage(file) {
 
 async function submitPrompt() {
   const active = state.active;
-  if (!active || active.archived || !has("session_actions") || active.draft.sending) return;
+  if (!active || active.archived || !has("session_actions") || active.draft.sending || active.draft.preparingImages) return;
   const draft = active.draft;
   const submission = {text: draft.text, files: draft.files, epoch: active.epoch};
   if (!submission.text.trim() && !submission.files.length) {
@@ -1609,7 +1736,7 @@ function applyMetadata(row) {
     if (!active.archived) resetSessionHistory();
   }
   Object.assign(active, {name: row.name, pinned: row.pinned, archived: row.archived,
-    cwd: row.cwd, environment: row.environment});
+    cwd: row.cwd, environment: row.environment, omp_file: row.omp_file});
   renderSession(false);
   if (restored) run(() => syncDraft(active, "read"));
 }
@@ -1651,9 +1778,28 @@ async function detachSession(active) {
   }
 }
 
+async function openSavedTerminal() {
+  const active = state.active;
+  if (!active || active.archived || !active.omp_file || active.attached !== false ||
+      !has("terminal") || !has("session_actions") || !supports("terminal-resume")) return;
+  const id = active.terminalHandoffId ||= crypto.randomUUID();
+  let terminal;
+  try {
+    terminal = await api("/v1/terminals/resume", "POST", {id, session_id: active.id, cols: 80, rows: 24});
+  } catch (error) {
+    if (error.status >= 400 && error.status < 500) active.terminalHandoffId = null;
+    throw error;
+  }
+  active.terminalHandoffId = null;
+  if (active !== state.active || state.view !== "session" || !has("terminal") || !has("session_actions")) return;
+  state.view = "terminal";
+  renderView();
+  await terminalView?.open(terminal.id);
+}
+
 async function createWorktree() {
   const source = root();
-  if (!source || (source.environment && source.environment !== "windows") || !has("review_write")) return;
+  if (!source || !has("review_write")) return;
   const device = state.device;
   const path = `${rootPath()}/worktrees`;
   const id = state.worktreeRequests.get(path) || crypto.randomUUID();
@@ -1685,8 +1831,8 @@ async function removeWorktree(row) {
   if (preview.removed !== false || !preview.confirmation || preview.worktree?.id !== row.id) {
     throw new Error("The host did not return a cleanup preview for this worktree.");
   }
-  const {path: location, branch, merge_ref: mergeRef} = preview.worktree;
-  if (!window.confirm(`Remove this worktree?\n${location}\n${branch} · ${mergeRef}`)) return;
+  const {path: location, environment, branch, merge_ref: mergeRef} = preview.worktree;
+  if (!window.confirm(`Remove this worktree?\n${environment || "windows"} · ${location}\n${branch} · ${mergeRef}`)) return;
   const result = await api(path, "POST", {confirmation: preview.confirmation});
   if (result.removed !== true) throw new Error("The host did not confirm removal.");
   if (state.device === device) await refresh();
@@ -1700,7 +1846,7 @@ async function loadProject(view, stack = state.fileStack, line = 0) {
     const entries = rows.filter((row) => row.workspace_id === state.workspace).map((row) => {
       const item = elem("li");
       item.append(button(row.path, () => selectRoot(row.workspace_id, row.root_id)));
-      const details = elem("p", `${row.branch} · ${row.merge_ref}`);
+      const details = elem("p", `${row.environment || "windows"} · ${row.branch} · ${row.merge_ref}`);
       details.className = "muted";
       item.append(details);
       if (has("review_write")) item.append(button("Remove worktree", () => removeWorktree(row)));
@@ -1737,7 +1883,7 @@ async function loadProject(view, stack = state.fileStack, line = 0) {
         match.scrollIntoView({block: "nearest"});
       }
     }
-    if (path && typeof result.text === "string" && has("admin") && (!root().environment || root().environment === "windows")) {
+    if (path && typeof result.text === "string" && has("admin")) {
       state.previewFile = path;
       if (line) $("editor-line").value = String(line);
       $("file-editor").hidden = false;
@@ -1762,7 +1908,7 @@ async function openPreviewInEditor() {
   const path = state.previewFile;
   const target = root();
   const request = state.projectRead;
-  if (!path || !has("admin") || !target || (target.environment && target.environment !== "windows")) return;
+  if (!path || !has("admin") || !target) return;
   const line = $("editor-line").valueAsNumber;
   if (!Number.isInteger(line) || line < 1 || line > 0xffffffff) return;
   try {
@@ -1995,12 +2141,14 @@ function resetAdminPanels() {
   resetProviders();
   resetRelease();
   resetFileEditor();
-  $("engine-details").replaceChildren();
-  $("engine-install").disabled = $("engine-rollback").disabled = true;
+  resetEngine();
+  resetTrustedControls();
 }
 
 function resetProviders() {
   state.providerRead++;
+  state.providerLoginRequest = null;
+  $("provider-login-target").textContent = "";
   state.providerCatalog = null;
   $("provider-form").reset();
   $("provider-form").hidden = $("providers-catalog").hidden = true;
@@ -2025,6 +2173,36 @@ function renderProviders(result) {
 
 function providerTarget() {
   return {workspace_id: state.workspace, root_id: state.root};
+}
+
+function renderProviderLogin() {
+  const target = root();
+  const visible = Boolean(target && has("admin") && has("terminal") && supports("provider-login"));
+  $("provider-login-panel").hidden = !visible;
+  $("provider-login-target").textContent = visible ?
+    [target.environment || "windows", target.path].join(" · ") : "";
+}
+
+async function openProviderLogin() {
+  if (!root() || !has("admin") || !has("terminal") || !supports("provider-login")) return;
+  const target = providerTarget();
+  const device = state.device;
+  const request = state.providerLoginRequest ||= {id: crypto.randomUUID()};
+  let terminal;
+  try {
+    terminal = await api("/v1/terminals/provider-login", "POST", {...request, ...target, cols: 80, rows: 24});
+  } catch (error) {
+    if (state.providerLoginRequest === request && error.status >= 400 && error.status < 500) {
+      state.providerLoginRequest = null;
+    }
+    throw error;
+  }
+  if (state.providerLoginRequest !== request) return;
+  state.providerLoginRequest = null;
+  if (state.device !== device || state.view !== "providers" || !has("admin") || !has("terminal")) return;
+  state.view = "terminal";
+  renderView();
+  await terminalView?.open(terminal.id);
 }
 
 async function loadProviders() {
@@ -2097,6 +2275,8 @@ function resetManagement() {
   state.openedResource = null;
   for (const id of ["management-root", "management-inventory", "management-resources"]) $(id).replaceChildren();
   for (const id of ["management-config", "management-resource", "management-plugin"]) $(id).reset();
+  state.availableSettings = {};
+  renderConfigCatalog();
   setStatus("management-status");
 }
 
@@ -2111,6 +2291,9 @@ async function loadManagement() {
     const data = await api(path, "GET", undefined, 180000);
     if (request !== state.managementRead) return;
     const {resources = [], warnings = [], ...inventory} = data;
+    state.availableSettings = Object.fromEntries(Object.entries(inventory.settings?.effective || {})
+      .filter(([, setting]) => setting && !setting.redacted));
+    renderConfigCatalog();
     $("management-inventory").textContent = JSON.stringify(inventory, null, 2);
     $("management-resources").replaceChildren(...resources.map((row) => {
       const label = `${row.name} · ${row.kind} · ${row.scope}`;
@@ -2127,6 +2310,15 @@ async function loadManagement() {
     if (request === state.managementRead && error.status !== 401) setStatus("management-status", error.message);
     else if (error.status === 401) throw error;
   }
+}
+
+function renderConfigCatalog() {
+  const select = $("config-setting");
+  const selected = select.value;
+  const keys = Object.keys(state.availableSettings).sort();
+  options(select, [["", "Select a setting"], ...keys.map((key) => [key, key])], selected, "");
+  $("config-catalog").hidden = $("config-kind").value !== "setting" || !keys.length;
+  setStatus("config-setting-description", state.availableSettings[select.value]?.description || "");
 }
 
 function resourceTarget() {
@@ -2218,47 +2410,150 @@ async function checkEngineRelease() {
       link.rel = "noopener noreferrer";
       status.append(link);
     }
+    const external = result.external_check;
+    if (external?.executable && Array.isArray(external.args)) {
+      status.append(elem("p", `External OMP executable: ${external.executable}`),
+        elem("p", `Version check arguments: ${external.args.join(" ")}`));
+    }
   } catch (error) {
     if (request === state.releaseRead && error.status !== 401) status.textContent = error.message;
     else if (error.status === 401) throw error;
   }
 }
 
-async function loadEngine() {
-  const device = state.device;
-  const epoch = state.adminEpoch;
-  const result = await api("/v1/engine");
-  if (state.device !== device || !has("admin") || state.adminEpoch !== epoch) return;
+function engineTarget() {
+  return root() ? {workspace_id: state.workspace, root_id: state.root} : {};
+}
+
+function engineTargetText() {
+  const selected = root();
+  return selected ? `${selected.environment || "windows"} · ${selected.path}` : "windows";
+}
+
+function renderTrustedControls() {
+  const allowed = has("admin") && has("terminal");
+  $("engine-path-form").hidden = !allowed;
+  $("shutdown-panel").hidden = !allowed;
+  const wsl = root()?.environment?.startsWith("wsl:");
+  const path = $("engine-path");
+  if (wsl) path.pattern = "/.+";
+  else path.removeAttribute("pattern");
+  $("engine-path-wsl-help").hidden = !wsl;
+  path.placeholder = wsl ? "/usr/local/bin/omp" : "C:\\path\\to\\omp.exe";
+}
+
+function resetTrustedControls() {
+  $("engine-path-form").reset();
+  state.shutdownRead++;
+  state.shutdownPreview = null;
+  $("shutdown-panel").open = false;
+  $("shutdown-confirm").hidden = true;
+  $("shutdown-affected").replaceChildren();
+  setStatus("shutdown-status");
+}
+
+function resetEngine() {
+  state.engineRead++;
+  state.engineResult = null;
+  $("engine-details").textContent = "";
+  $("engine-install").disabled = $("engine-rollback").disabled = true;
+}
+
+function renderEngine(result) {
+  state.engineResult = result;
   const engine = result.engine || {};
   const version = (release) => release?.version || (typeof release === "string" ? release : "");
   $("engine-details").textContent = [
     engine.error || [engine.version, engine.source].filter(Boolean).join(" · ") || "No engine selected",
     engine.path,
     version(result.pinned) && `Pinned release ${version(result.pinned)}`,
-    version(result.latest) && `Latest release ${version(result.latest)}`,
-  ].filter(Boolean).join(" — ");
-  $("engine-install").disabled = !result.pinned;
-  $("engine-rollback").disabled = !(result.previous || result.rollback_to_existing);
+    result.release_probe_error,
+    result.remediation,
+  ].filter(Boolean).join(" · ");
+  $("engine-install").disabled = !result.pinned || state.engineBusy;
+  $("engine-rollback").disabled = !(result.rollback_available ?? Boolean(result.previous || result.rollback_to_existing)) ||
+    state.engineBusy;
+}
+
+async function loadEngine() {
+  if (!has("admin")) return;
+  const request = ++state.engineRead;
+  const params = String(new URLSearchParams(engineTarget()));
+  $("engine-target").textContent = engineTargetText();
+  if (!state.engineResult) $("engine-details").textContent = "Checking OMP in this environment…";
+  try {
+    const result = await api(`/v1/engine${params ? "?" + params : ""}`, "GET", undefined, 45000);
+    if (request === state.engineRead && has("admin")) renderEngine(result);
+  } catch (error) {
+    if (error.status === 401) throw error;
+    if (request === state.engineRead && has("admin")) {
+      resetEngine();
+      $("engine-details").textContent = error.message;
+    }
+  }
 }
 
 async function changeEngine(operation) {
-  if (!has("admin") || state.engineBusy || !window.confirm(`${operation === "install" ? "Install the pinned OMP release" : "Roll back the OMP engine"} on the host?`)) return;
-  state.engineBusy = true;
+  const choose = operation === "path";
+  if (!has("admin") || state.engineBusy || choose && !has("terminal")) return;
+  const path = choose ? $("engine-path").value.trim() : "";
+  if (choose && !path) return;
+  if (choose && root()?.environment?.startsWith("wsl:") && (!path.startsWith("/") || path === "/")) {
+    throw new Error("Enter an absolute Linux path to the OMP executable.");
+  }
+  const verb = choose ? `Use “${path}” for new OMP processes` :
+    operation === "install" ? "Install the pinned OMP release" : "Roll back the OMP engine";
+  if (!window.confirm(`${verb} in ${engineTargetText()}?`)) return;
+  const target = engineTarget();
   const epoch = state.adminEpoch;
-  const installWasDisabled = $("engine-install").disabled;
-  const rollbackWasDisabled = $("engine-rollback").disabled;
-  $("engine-install").disabled = $("engine-rollback").disabled = true;
+  state.engineBusy = true;
+  if (state.engineResult) renderEngine(state.engineResult);
   try {
-    await api(`/v1/engine/${operation}`, "POST", {confirmed: true});
-    if (has("admin") && state.adminEpoch === epoch) await loadEngine();
-  } catch (error) {
-    if (has("admin") && state.adminEpoch === epoch) {
-      $("engine-install").disabled = installWasDisabled;
-      $("engine-rollback").disabled = rollbackWasDisabled;
+    await api(`/v1/engine/${operation}`, "POST", {...target, confirmed: true, ...(choose ? {path} : {})}, 180000);
+    const selected = engineTarget();
+    if (choose && state.adminEpoch === epoch && selected.workspace_id === target.workspace_id && selected.root_id === target.root_id) {
+      $("engine-path-form").reset();
     }
-    throw error;
   } finally {
     state.engineBusy = false;
+    if (has("admin") && state.adminEpoch === epoch && state.view === "engine") await loadEngine();
+  }
+}
+
+function renderShutdown(result, changed) {
+  state.shutdownPreview = result;
+  const sessions = result.affected || [];
+  const terminals = result.terminals || [];
+  const rows = [
+    ...sessions.map((session) => `Session · ${session.name} · ${session.status}`),
+    ...terminals.map((terminal) => `Terminal · ${terminal.shell} · ${terminal.cwd}`),
+  ];
+  $("shutdown-affected").replaceChildren(...rows.map((row) => elem("li", row)));
+  setStatus("shutdown-status", changed ? "Active work changed. Review this updated list and confirm again." :
+    rows.length ? "These sessions and terminals will be stopped." : "No active sessions or terminals.");
+  $("shutdown-confirm").hidden = false;
+}
+
+async function shutdownHost(confirm) {
+  if (!has("admin") || !has("terminal") || state.shutdownBusy) return;
+  const preview = state.shutdownPreview;
+  if (confirm && (!preview || !window.confirm("Shut down the OMP GUI host? Start OMP GUI on the desktop to reconnect."))) return;
+  const request = ++state.shutdownRead;
+  state.shutdownBusy = true;
+  try {
+    const result = await api("/v1/shutdown", "POST", confirm ? {
+      confirmed: true,
+      sessions: (preview.affected || []).map(({id}) => id),
+      terminals: (preview.terminals || []).map(({id}) => id),
+    } : {});
+    if (request !== state.shutdownRead || !has("admin") || !has("terminal")) return;
+    if (result.stopping) showPair("Host stopped. Start OMP GUI on the desktop to reconnect.");
+    else renderShutdown(result, confirm);
+  } catch (error) {
+    if (error.status === 401) throw error;
+    if (request === state.shutdownRead) setStatus("shutdown-status", error.message);
+  } finally {
+    state.shutdownBusy = false;
   }
 }
 
@@ -2334,23 +2629,10 @@ $("draft-keep-local").addEventListener("click", () => run(() => syncDraft(state.
 $("send-mode").addEventListener("change", () => {
   if (state.active) state.active.draft.mode = $("send-mode").value;
 });
-$("prompt-images").addEventListener("change", () => {
-  const {draft} = state.active || {};
-  const field = $("prompt-images");
-  const selected = [...field.files];
-  field.value = "";
-  if (!draft || !selected.length) return;
-  const files = [...draft.files, ...selected];
-  if (selected.some((file) => !imageTypes.includes(file.type) || !file.size)) {
-    draft.status = "Choose a PNG, JPEG, GIF, or WebP image.";
-  } else if (files.length > maxImages || files.reduce((bytes, file) => bytes + file.size, 0) > maxImageBytes) {
-    draft.status = "Attach up to four images totaling 680 KiB or less.";
-  } else {
-    draft.files = files;
-    draft.status = "";
-  }
-  renderAttachments();
-});
+for (const id of ["prompt-images", "prompt-camera"]) {
+  $(id).addEventListener("change", () => run(() => addPromptImages($(id))));
+}
+$("take-photo").addEventListener("click", () => $("prompt-camera").click());
 for (const [id, action, data] of [
   ["load-transcript", "get_messages_page", () => ({limit: 50})],
   ["load-entries", "get_entries"], ["load-tree", "get_tree"], ["fork-session", "fork"],
@@ -2383,7 +2665,16 @@ $("subagent-steer").addEventListener("submit", (event) => {
 });
 $("deliver-queue").addEventListener("click", () => run(() => queueAction("abort_and_deliver_queue")));
 $("abort").addEventListener("click", () => run(() => sendAction("abort"), $("abort")));
-$("detach").addEventListener("click", () => run(() => detachSession(state.active), $("detach")));
+$("detach").addEventListener("click", () => run(async () => {
+  await detachSession(state.active);
+  await refresh();
+}, $("detach")));
+$("attach-saved-session").addEventListener("click", () => run(() => sendAction("get_state"), $("attach-saved-session")));
+$("open-saved-terminal").addEventListener("click", () => run(openSavedTerminal, $("open-saved-terminal")));
+$("navigation-toggle").addEventListener("click", () => {
+  const control = $("navigation-toggle");
+  control.setAttribute("aria-expanded", String(control.getAttribute("aria-expanded") !== "true"));
+});
 for (const control of document.querySelectorAll("[data-action]")) {
   control.addEventListener("click", () => run(() => sendAction(control.dataset.action), control));
 }
@@ -2414,6 +2705,7 @@ $("review-layout").addEventListener("change", () => {
 onForm("file-search-form", searchFiles);
 onForm("provider-form", () => changeProvider("save"));
 $("provider-remove").addEventListener("click", () => run(() => changeProvider("remove"), $("provider-remove")));
+$("provider-login").addEventListener("click", () => run(openProviderLogin, $("provider-login")));
 $("provider-check").addEventListener("click", () => run(() => changeProvider("check"), $("provider-check")));
 $("providers-refresh").addEventListener("click", () => run(loadProviders, $("providers-refresh")));
 onForm("file-editor", openPreviewInEditor);
@@ -2426,6 +2718,15 @@ options($("plugin-action"), [
   "install", "uninstall", "upgrade", "enable", "disable", "link",
   "marketplace_add", "marketplace_remove", "marketplace_update",
 ].map((value) => [value, value.replaceAll("_", " ")]), "", "");
+$("config-kind").addEventListener("change", renderConfigCatalog);
+$("config-setting").addEventListener("change", () => {
+  const key = $("config-setting").value;
+  const setting = state.availableSettings[key];
+  if (!setting) return;
+  $("config-key").value = key;
+  $("config-value").value = setting.value === undefined ? "" : JSON.stringify(setting.value, null, 2);
+  setStatus("config-setting-description", setting.description || "");
+});
 managementForm("management-config", async (operation) => {
   const kind = $("config-kind").value;
   const key = $("config-key").value.trim();
@@ -2466,6 +2767,9 @@ managementForm("management-plugin", async () => {
 $("management-refresh").addEventListener("click", () => run(loadManagement, $("management-refresh")));
 $("engine-release").addEventListener("click", () => run(checkEngineRelease, $("engine-release")));
 $("engine-refresh").addEventListener("click", () => run(loadEngine, $("engine-refresh")));
+onForm("engine-path-form", () => changeEngine("path"));
+$("shutdown-preview").addEventListener("click", () => run(() => shutdownHost(false), $("shutdown-preview")));
+$("shutdown-confirm").addEventListener("click", () => run(() => shutdownHost(true), $("shutdown-confirm")));
 $("engine-install").addEventListener("click", () => run(() => changeEngine("install")));
 $("engine-rollback").addEventListener("click", () => run(() => changeEngine("rollback")));
 for (const control of tabs) {
