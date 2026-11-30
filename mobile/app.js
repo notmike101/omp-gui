@@ -122,6 +122,7 @@ function showPair(message = "") {
   state.fileStack = [];
   resetReview();
   resetFileSearch();
+  resetFilePath();
   state.worktreeRequests.clear();
   for (const draft of state.drafts.values()) clearTimeout(draft.timer);
   state.drafts.clear();
@@ -248,6 +249,7 @@ async function checkDevice(device) {
         state.projectRead++;
         state.fileStack = [];
         resetFileEditor();
+        resetFilePath();
         resetFileSearch();
         for (const id of ["file-entries", "file-text", "file-path"]) $(id).replaceChildren();
       }
@@ -593,6 +595,7 @@ function selectRoot(workspaceId, rootId, load = true) {
   state.fileStack = [];
   resetReview();
   resetFileEditor();
+  resetFilePath();
   renderQueue();
   state.projectRead++;
   state.active = null;
@@ -2180,12 +2183,21 @@ async function loadProject(view, stack = state.fileStack, line = 0) {
     else clearFileReview();
   } else if (view === "files") {
     const path = stack.at(-1) || "";
+    const target = root();
     resetFileEditor();
+    resetFilePath();
     const result = await api(`${rootPath()}/files?${new URLSearchParams({path})}`);
-    if (request !== state.projectRead) return;
+    if (request !== state.projectRead || !has("files")) return;
     state.fileStack = stack;
     $("file-up").disabled = !stack.length;
     $("file-path").textContent = result.path || path || root().path;
+    if (path && typeof result.text === "string") {
+      const relative = result.path || path;
+      $("file-path").textContent = target.environment === "windows"
+        ? `${target.path.replace(/[\\/]+$/, "")}\\${relative}`.replaceAll("/", "\\")
+        : `${target.environment}:${target.path.replace(/\/+$/, "")}/${relative.replaceAll("\\", "/")}`;
+      $("file-copy-path").hidden = false;
+    }
     $("file-text").hidden = typeof result.text !== "string";
     $("file-text").textContent = result.text || "";
     if (line && typeof result.text === "string") {
@@ -2209,6 +2221,24 @@ async function loadProject(view, stack = state.fileStack, line = 0) {
       return row;
     }));
   }
+}
+
+function resetFilePath() {
+  $("file-path").textContent = "";
+  $("file-copy-path").hidden = true;
+  setStatus("file-copy-status");
+}
+
+async function copyFilePath() {
+  if (!has("files") || $("file-copy-path").hidden) return;
+  const request = state.projectRead;
+  let message = "Qualified path copied.";
+  try {
+    await navigator.clipboard.writeText($("file-path").textContent);
+  } catch {
+    message = "Clipboard unavailable. Select and copy the path above.";
+  }
+  if (state.projectRead === request && has("files")) setStatus("file-copy-status", message);
 }
 
 function resetFileEditor() {
@@ -3052,6 +3082,7 @@ $("provider-login").addEventListener("click", () => run(openProviderLogin, $("pr
 $("provider-check").addEventListener("click", () => run(() => changeProvider("check"), $("provider-check")));
 $("providers-refresh").addEventListener("click", () => run(loadProviders, $("providers-refresh")));
 onForm("file-editor", openPreviewInEditor);
+$("file-copy-path").addEventListener("click", copyFilePath);
 $("file-up").addEventListener("click", () => run(() => loadProject("files", state.fileStack.slice(0, -1))));
 options($("resource-kind"), [
   "skill", "extension", "agent", "rule", "hook_pre", "hook_post", "template", "command",

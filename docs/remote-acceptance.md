@@ -57,6 +57,10 @@ adb -s <disposable-emulator-id> shell toybox nc -4 -n -z -w 3 <fixture-LAN-IPv4>
 
 A successful TCP probe confirms the AVD can reach the LAN listener. Chrome TLS trust, pairing, and in-browser recovery must still pass on Android.
 
+### Android 17 certificate setup
+
+An Android Studio AVD running Android 17 installed the private LAN fixture CA through **Settings → Security & privacy → More security & privacy → Encryption & credentials → Install a certificate → CA certificate**. Only the public DER certificate was copied. The SHA-256 hash matched on Windows and Android, and Android listed the installed CA under **Trusted credentials → User**. Execution policy denied an ADB command to open Chrome at the LAN HTTPS URL, so Chrome navigation and pairing remain unverified. The test CA was uninstalled, its Downloads copy removed, and the fixture listener stopped.
+
 ### Reproduce on an interactive Windows desktop
 
 1. Identify the private IPv4 address of the physical LAN adapter with `Get-NetIPConfiguration`. Start a disposable Android Studio AVD with Chrome from Device Manager. The URL in this test uses the physical LAN address. Android's `10.0.2.2` address is a special alias for the host loopback interface. [Android Emulator network addresses](https://developer.android.com/studio/run/emulator-networking-address)

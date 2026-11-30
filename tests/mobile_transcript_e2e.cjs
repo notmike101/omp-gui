@@ -10,6 +10,8 @@ const files = new Map([
   ["/vendor/markdown-it.js", ["vendor/markdown-it.js", "text/javascript"]],
 ]);
 const root = {id: "r", path: "D:/synthetic", environment: "windows"};
+const linuxRoot = {id: "linux", path: "/mnt/d/Fixture roots/作業", environment: "wsl:Fixture"};
+const previewPath = "File with spaces 文.txt";
 const session = {id: "s", workspace_id: "w", root_id: "r", name: "Synthetic transcript",
   cwd: root.path, environment: root.environment, status: "idle"};
 const events = [];
@@ -43,9 +45,16 @@ const server = http.createServer(async (request, response) => {
     response.writeHead(200, {"Content-Type": mime});
     return response.end(content);
   }
-  if (route === "/v1/remote/me") return reply({name: "Fixture", scopes: viewing ? ["view"] : ["view", "session_actions"]});
-  if (route === "/v1/hello") return reply({version: 1, capabilities: ["workspaces", "sessions", "view-history", "saved-history"]});
-  if (route === "/v1/workspaces") return reply([{id: "w", project: "Synthetic", name: "Root", roots: [root]}]);
+  if (route === "/v1/remote/me") return reply({name: "Fixture", scopes: viewing ? ["view"] : ["view", "session_actions", "files"]});
+  if (route === "/v1/hello") return reply({version: 1, capabilities: ["workspaces", "sessions", "view-history", "saved-history", "files"]});
+  if (route === "/v1/workspaces") return reply([{id: "w", project: "Synthetic", name: "Root", roots: [root, linuxRoot]}]);
+  if (route === "/v1/workspaces/w/roots/r/files" || route === "/v1/workspaces/w/roots/linux/files") {
+    assert(!viewing, "View alone must not browse files");
+    const requested = url.searchParams.get("path");
+    if (!requested) return reply({entries: [{path: previewPath, name: previewPath, directory: false}]});
+    assert.equal(requested, previewPath);
+    return reply({path: previewPath, text: "Synthetic file"});
+  }
   if (route === "/v1/sessions") return reply([detached ? {...session, omp_file: "D:/synthetic/saved.jsonl", status: "detached"} : session]);
   if (route === "/v1/sessions/s/draft") return reply({revision: 0, text: ""});
   if (route === "/v1/sessions/s/actions" || route === "/v1/sessions/s/history-page") {
@@ -100,6 +109,24 @@ async function main() {
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));
     await page.goto(`http://127.0.0.1:${server.address().port}`);
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+    await page.getByRole("button", {name: "Files", exact: true}).tap();
+    const copyPath = page.getByRole("button", {name: "Copy qualified path"});
+    for (const [target, expected] of [[root, "D:\\synthetic\\" + previewPath],
+      [linuxRoot, linuxRoot.environment + ":" + linuxRoot.path + "/" + previewPath]]) {
+      await page.locator("#root").selectOption(target.id);
+      assert(await copyPath.isHidden());
+      await page.getByRole("button", {name: previewPath}).tap();
+      await copyPath.tap();
+      await page.getByText("Qualified path copied.", {exact: true}).waitFor();
+      assert.equal(await page.evaluate(() => navigator.clipboard.readText()), expected);
+      assert(await page.locator("#file-editor").isHidden());
+    }
+    await page.getByRole("button", {name: "Up", exact: true}).tap();
+    await page.getByRole("button", {name: previewPath}).waitFor();
+    assert(await copyPath.isHidden());
+    console.log("PASS Files-only preview copies exact Windows and named WSL paths");
+    await page.locator("#root").selectOption(root.id);
     await page.getByRole("button", {name: /Synthetic transcript/}).tap();
     const transcript = page.locator("#messages");
     const firstStart = performance.now();
