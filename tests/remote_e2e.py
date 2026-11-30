@@ -93,6 +93,10 @@ def exercise(host, desktop, env, root, port, *, origin=ORIGIN, tls_connection=No
         assert request(port, "/v1/hello")[0] == 403
         assert request(port, "/", headers={**forwarded, "Connection": "Upgrade", "Upgrade": "websocket"})[0] == 403
     assert remote("/v1/hello")[0] == 401
+    status, headers, markdown = remote("/vendor/markdown-it.js")
+    expected = Path(__file__).resolve().parents[1] / "mobile" / "vendor" / "markdown-it.js"
+    assert status == 200 and headers.get("Cache-Control") == "no-store"
+    assert markdown.endswith(expected.read_bytes()) and b"BSD-2-Clause" in markdown
     status, _, invite = local("/v1/remote/invites", "POST")
     assert status == 201 and invite["url"].startswith(origin + "/#pair=")
     payload = {"name": "Synthetic phone", "challenge": invite["url"].split("#pair=", 1)[1]}

@@ -791,6 +791,7 @@ function messageEvent(active, event) {
     active.messages.push(row);
   }
   const row = active.live.get(key);
+  row.streaming = event.type !== "message_end";
   if (typeof message.content === "string" || message.content?.length || role === "toolResult") {
     Object.assign(row, wireMessage({...message, role}));
   } else {
@@ -992,7 +993,10 @@ function replaceConversation(active, messages) {
   for (const [key, row] of active.live) {
     const match = incoming.findLast((message) => message.role === row.role &&
       blockText(message).startsWith(blockText(row)));
-    if (match) active.live.set(key, match);
+    if (match) {
+      match.streaming = true;
+      active.live.set(key, match);
+    }
     else incoming.push(row);
   }
   active.messages = incoming;
@@ -1576,6 +1580,73 @@ function finishPrompt(active, submission, response) {
 
 const renderedMessages = new WeakMap();
 const renderedToolCalls = new WeakMap();
+const markdown = globalThis.markdownit?.({html: false, linkify: false, typographer: false});
+const assistantState = new WeakMap();
+const deferredMarkdown = new Map();
+
+if (markdown) {
+  markdown.validateLink = (value) => {
+    if (!/^https?:\/\//i.test(value)) return false;
+    try {
+      const url = new URL(value);
+      return !url.username && !url.password;
+    } catch { return false; }
+  };
+  markdown.renderer.rules.link_open = (tokens, index, options, _env, renderer) => {
+    tokens[index].attrSet("target", "_blank");
+    tokens[index].attrSet("rel", "noopener noreferrer");
+    return renderer.renderToken(tokens, index, options);
+  };
+  markdown.renderer.rules.image = (tokens, index) => markdown.utils.escapeHtml(tokens[index].content);
+}
+
+function updateMessageText(text, content) {
+  if (content !== text.data) {
+    if (content.startsWith(text.data)) text.appendData(content.slice(text.length));
+    else text.data = content;
+  }
+}
+
+function showPlainAssistant(output, content) {
+  const paragraph = output.firstElementChild;
+  if (output.children.length === 1 && paragraph.tagName === "P" && paragraph.childNodes.length === 1 &&
+      paragraph.firstChild.nodeType === Node.TEXT_NODE) {
+    updateMessageText(paragraph.firstChild, content);
+  } else {
+    const plain = elem("p");
+    plain.append(document.createTextNode(content));
+    output.replaceChildren(plain);
+  }
+}
+
+function selectionIn(output) {
+  const selection = document.getSelection();
+  return selection && !selection.isCollapsed && selection.containsNode(output, true);
+}
+
+document.addEventListener("selectionchange", () => {
+  for (const [output, html] of deferredMarkdown) {
+    if (!output.isConnected || !selectionIn(output)) {
+      deferredMarkdown.delete(output);
+      if (output.isConnected) output.innerHTML = html;
+    }
+  }
+});
+
+function renderAssistant(output, content, streaming) {
+  const previous = assistantState.get(output);
+  if (previous?.content === content && previous.streaming === streaming) return;
+  assistantState.set(output, {content, streaming});
+  deferredMarkdown.delete(output);
+  // shortcut: large messages remain fully readable as plain text, revisit with worker-based rendering.
+  const html = !streaming && markdown && content.length <= 128 * 1024 ? markdown.render(content) : "";
+  if (!html || html === `<p>${markdown.utils.escapeHtml(content)}</p>\n`) {
+    showPlainAssistant(output, content);
+  } else if (selectionIn(output)) {
+    showPlainAssistant(output, content);
+    deferredMarkdown.set(output, html);
+  } else output.innerHTML = html;
+}
 
 function renderMessages(list, rows) {
   const previous = renderedMessages.get(list) || new Map();
@@ -1587,8 +1658,9 @@ function renderMessages(list, rows) {
     if (!article) {
       article = elem("article");
       article.className = row.role === "user" ? "message user" : "message";
-      const output = elem(row.result ? "pre" : "p");
-      output.append(document.createTextNode(""));
+      const output = elem(row.role === "assistant" ? "div" : row.result ? "pre" : "p");
+      if (row.role === "assistant") output.className = "message-markdown";
+      else output.append(document.createTextNode(""));
       const body = row.result ? elem("details") : output;
       if (row.result) body.append(elem("summary", "Output"), output);
       article.append(elem("strong"), body, elem("div"));
@@ -1599,12 +1671,8 @@ function renderMessages(list, rows) {
     const [header, body, calls] = article.children;
     if (header.textContent !== title) header.textContent = title;
     body.hidden = !content;
-    const output = row.result ? body.lastChild : body;
-    const text = output.firstChild;
-    if (content !== text.data) {
-      if (content.startsWith(text.data)) text.appendData(content.slice(text.length));
-      else text.data = content;
-    }
+    if (row.role === "assistant") renderAssistant(body, content, Boolean(row.streaming));
+    else updateMessageText((row.result ? body.lastChild : body).firstChild, content);
     if (row.tools !== renderedToolCalls.get(article)) {
       for (const [index, tool] of (row.tools || []).entries()) {
         let detail = calls.children[index];
@@ -1623,7 +1691,10 @@ function renderMessages(list, rows) {
     }
     current.set(row, article);
   }
-  for (const [row, article] of previous) if (!current.has(row)) article.remove();
+  for (const [row, article] of previous) if (!current.has(row)) {
+    deferredMarkdown.delete(article.children[1]);
+    article.remove();
+  }
   let next = list.firstChild;
   for (const article of current.values()) {
     if (article === next) next = next.nextSibling;

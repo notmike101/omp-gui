@@ -211,6 +211,20 @@ impl Remote {
                 }),
             )
             .route(
+                "/vendor/markdown-it.js",
+                get(|| async {
+                    asset(
+                        "text/javascript; charset=utf-8",
+                        concat!(
+                            "/*\n",
+                            include_str!("../mobile/vendor/markdown-it.LICENSE"),
+                            "\n*/\n",
+                            include_str!("../mobile/vendor/markdown-it.js")
+                        ),
+                    )
+                }),
+            )
+            .route(
                 "/vendor/xterm.js",
                 get(|| async {
                     asset(

@@ -7,6 +7,7 @@ const {chromium} = require("playwright");
 const files = new Map([
   ["/", ["index.html", "text/html"]], ["/app.js", ["app.js", "text/javascript"]],
   ["/app.css", ["app.css", "text/css"]], ["/terminal.js", ["terminal.js", "text/javascript"]],
+  ["/vendor/markdown-it.js", ["vendor/markdown-it.js", "text/javascript"]],
 ]);
 const root = {id: "r", path: "D:/synthetic", environment: "windows"};
 const session = {id: "s", workspace_id: "w", root_id: "r", name: "Synthetic transcript",
@@ -34,7 +35,11 @@ const server = http.createServer(async (request, response) => {
   };
   if (files.has(route)) {
     const [name, mime] = files.get(route);
-    const content = await fs.readFile(path.join(__dirname, "..", "mobile", name));
+    let content = await fs.readFile(path.join(__dirname, "..", "mobile", name));
+    if (name === "vendor/markdown-it.js") {
+      const notices = await fs.readFile(path.join(__dirname, "..", "mobile", "vendor", "markdown-it.LICENSE"));
+      content = Buffer.concat([Buffer.from("/*\n"), notices, Buffer.from("\n*/\n"), content]);
+    }
     response.writeHead(200, {"Content-Type": mime});
     return response.end(content);
   }
@@ -130,6 +135,37 @@ async function main() {
       assistantMessageEvent: {type: "text_delta", delta: " appended"}});
     await transcript.getByText("A streamed reply appended", {exact: true}).waitFor();
     assert(await selected());
+    const rich = "## Fixture heading\n\n- **bold item**\n\n```text\nfixture code\n```\n\n" +
+      "[External docs](https://example.invalid/manual) ![Fixture image](https://example.invalid/image.png) " +
+      "[Local API](/v1/sessions) [Unsafe scheme](javascript:void%280%29) <b>raw HTML</b>";
+    const external = [];
+    page.on("request", request => {
+      if (request.url().startsWith("https://example.invalid/")) external.push(request.url());
+    });
+    emit({type: "message_start", messageId: "markdown", message: {role: "assistant", content: rich}});
+    const markdown = transcript.locator(".message-markdown").filter({hasText: "Fixture heading"});
+    await markdown.waitFor();
+    await page.locator("#event-details").evaluate(details => { details.open = true; });
+    await markdown.evaluate(node => {
+      const text = node.querySelector("p").firstChild;
+      document.getSelection().setBaseAndExtent(text, 3, text, 18);
+      window.selectionFixture = {text, value: document.getSelection().toString()};
+    });
+    emit({type: "message_end", messageId: "markdown", message: {role: "assistant", content: rich}});
+    await page.waitForFunction(() => document.getElementById("events").textContent.split("\n")
+      .some(line => line.includes('"type":"message_end"') && line.includes('"messageId":"markdown"')));
+    assert(await selected());
+    await page.locator("#event-details").evaluate(details => { details.open = false; });
+    await page.evaluate(() => document.getSelection().removeAllRanges());
+    await markdown.getByRole("heading", {name: "Fixture heading"}).waitFor();
+    assert.equal(await markdown.locator("pre code").innerText(), "fixture code\n");
+    assert.equal(await markdown.locator("li strong").innerText(), "bold item");
+    const externalLink = markdown.getByRole("link", {name: "External docs"});
+    assert.equal(await externalLink.getAttribute("href"), "https://example.invalid/manual");
+    assert.equal(await externalLink.getAttribute("rel"), "noopener noreferrer");
+    assert.equal(await markdown.locator("a").count(), 1);
+    assert.equal(await markdown.locator("img,b").count(), 0);
+    assert.deepEqual(external, []);
     emit({type: "message_end", messageId: "call", message: {role: "assistant", content: [
       {type: "toolCall", id: "fixture-read", name: "read", arguments: {path: "synthetic.txt"}},
     ]}});
@@ -142,7 +178,7 @@ async function main() {
     const result = transcript.locator("article", {has: page.getByText("read · Failed", {exact: true})});
     await result.waitFor();
     assert(await page.locator("#running-tools").isHidden());
-    assert(await selected());
+    assert(await transcript.getByText("A streamed reply appended", {exact: true}).isVisible());
     await call.locator("summary").tap();
     assert.match(await call.locator("pre").innerText(), /"path": "synthetic.txt"/);
     await result.locator("summary").tap();
@@ -167,6 +203,7 @@ async function main() {
     console.log(`Visible fixture snapshot ${Math.round(firstMs)} ms, next update ${Math.round(updateMs)} ms. Includes polling.`);
     console.log("PASS tool arguments and failed output expand in the conversation");
     console.log("PASS command output is selectable session text and clears on revocation");
+    console.log("PASS completed assistant Markdown renders code and safe links after text selection clears");
     await page.close();
     viewing = true;
     revoked = false;

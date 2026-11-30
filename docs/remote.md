@@ -105,3 +105,9 @@ The host embeds the published browser builds of xterm.js 6.0.0 and FitAddon 0.11
 [xterm.js 6.0.0 source and license](https://github.com/xtermjs/xterm.js/tree/6.0.0) · [FitAddon package](https://www.npmjs.com/package/@xterm/addon-fit/v/0.11.0)
 
 The browser renders named extension form inputs, textareas, and selects as native controls. For an extension form that needs a custom widget, settle or cancel any pending RPC turn, detach the engine, then open the saved history in the OMP terminal using the Session view. Once the TUI exits, remove its terminal and reattach to continue in the browser.
+
+## Browser Markdown
+
+The browser renders completed assistant messages with the published markdown-it 15.0.3 browser bundle, embedded in the host and served from the paired origin. Raw HTML is escaped, images show their alternate text, and absolute HTTP(S) links open in a separate tab. Streaming text stays selectable. Formatting waits until existing selections in that message clear. Messages over 128 Ki UTF-16 code units remain in plain text.
+
+The vendored bundle is `dist/browser/markdown-it.umd.min.js` from `markdown-it-15.0.3.tgz`. Its SHA-256 is `391f2aa638e75e6c7859d0a5c5650ef0956722a45998f17e05b83bc655778e1e`. The host includes the notices for the bundle and its bundled dependencies. [Published package](https://www.npmjs.com/package/markdown-it/v/15.0.3) · [Parser security options](https://github.com/markdown-it/markdown-it/blob/15.0.3/docs/safety.md)

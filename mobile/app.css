@@ -110,7 +110,17 @@ main { max-width: 80rem; margin: 0 auto; padding: 1rem; }
 .message { border: 1px solid var(--line); background: #131a20; border-radius: 8px; padding: .75rem; min-width: 0; }
 .message.user { border-inline-start: 3px solid var(--accent); }
 .message p { white-space: pre-wrap; margin-top: .25rem; line-height: 1.55; }
+.message-markdown { min-width: 0; overflow-wrap: anywhere; line-height: 1.55; }
+.message-markdown > :not(:first-child) { margin-top: .75rem; }
+.message-markdown :is(h1, h2, h3, h4, h5, h6) { font-size: 1rem; }
+.message-markdown :is(ol, ul) { padding-inline-start: 1.5rem; }
+.message-markdown a { color: var(--accent); }
+.message-markdown pre { white-space: pre; }
+.message-markdown blockquote { margin-inline: 0; padding-inline-start: .7rem; border-inline-start: 2px solid var(--line); }
+.message-markdown table { display: block; overflow-x: auto; border-collapse: collapse; }
+.message-markdown :is(th, td) { border: 1px solid var(--line); padding: .25rem .5rem; }
 .message strong { color: var(--muted); font-size: .82rem; font-weight: 650; }
+.message-markdown strong { color: inherit; font-size: inherit; }
 .actions { flex-wrap: wrap; }
 .actions select { width: auto; }
 .composer { margin: .4rem 0 .85rem; }
