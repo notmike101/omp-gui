@@ -2640,7 +2640,7 @@ async function loadManagement() {
   if (!selected) return;
   const request = ++state.managementRead;
   const path = `${rootPath()}/management`;
-  $("management-root").textContent = selected.path;
+  $("management-root").textContent = [workspace()?.name, selected.environment, selected.path].join(" · ");
   setStatus("management-status", "Loading OMP inventory…");
   try {
     const data = await api(path, "GET", undefined, 180000);
@@ -2700,9 +2700,14 @@ async function writeManagement(route, body, verb, subject) {
   const target = root();
   const device = state.device;
   const epoch = state.adminEpoch;
-  const path = `${rootPath()}/management/${route}`;
+  const expected = new URLSearchParams({root_path: target.path, root_environment: target.environment});
+  const path = `${rootPath()}/management/${route}?${expected}`;
   if (!subject) throw new Error("Enter a name or target.");
-  if (!window.confirm(`${verb} “${subject}” in the ${body.scope} OMP scope for ${target.path}?`)) return false;
+  const executionRoot = [workspace()?.name, target.environment, target.path].join(" · ");
+  const trust = route === "plugin" || route === "resource" || body.kind === "mcp"
+    ? "\n\nOMP can load these resources as instructions or executable code. Continue only if you trust the source."
+    : "";
+  if (!window.confirm(`${verb} “${subject}” in the ${body.scope} OMP scope for ${executionRoot}?${trust}`)) return false;
   state.managementBusy = true;
   try {
     await api(path, "POST", {...body, confirmed: true}, 180000);

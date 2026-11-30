@@ -9,13 +9,35 @@ pub(super) struct ResourceQuery {
     name: Option<String>,
 }
 
-fn selected(app: &App, workspace_id: &str, root_id: &str) -> Result<Management> {
+#[derive(Default, Deserialize)]
+pub(super) struct RootExpectation {
+    root_path: Option<PathBuf>,
+    root_environment: Option<String>,
+}
+
+fn selected(
+    app: &App,
+    workspace_id: &str,
+    root_id: &str,
+    expected: RootExpectation,
+) -> Result<Management> {
     let (root, native_engine, wsl_selection) = {
         let host = app.lock()?;
         if host.stopping {
             return Err(ApiError::conflict("Host is shutting down"));
         }
         let root = store::root(&host.db, workspace_id, root_id)?;
+        match (expected.root_path, expected.root_environment) {
+            (None, None) => {}
+            (Some(path), Some(environment))
+                if root.path == path && root.environment == environment => {}
+            (Some(_), Some(_)) => {
+                return Err(ApiError::conflict(
+                    "The execution root changed. Refresh the workspace and review the target again.",
+                ));
+            }
+            _ => return Err(ApiError::bad("Supply both the root path and environment")),
+        }
         host.require_omp_available(&root.environment)?;
         let wsl_selection = root
             .wsl()?
@@ -57,10 +79,11 @@ fn management_error(error: io::Error) -> ApiError {
 async fn run(
     app: App,
     ids: (String, String),
+    expected: RootExpectation,
     operation: impl FnOnce(Management) -> io::Result<Value> + Send + 'static,
 ) -> Result<Json<Value>> {
     tokio::task::spawn_blocking(move || {
-        let management = selected(&app, &ids.0, &ids.1)?;
+        let management = selected(&app, &ids.0, &ids.1, expected)?;
         operation(management).map(Json).map_err(management_error)
     })
     .await
@@ -72,8 +95,11 @@ pub(super) async fn inspect(
     Path(ids): Path<(String, String)>,
     Query(query): Query<ResourceQuery>,
 ) -> Result<Json<Value>> {
-    run(app, ids, move |management| {
-        match (query.scope, query.kind, query.name) {
+    run(
+        app,
+        ids,
+        RootExpectation::default(),
+        move |management| match (query.scope, query.kind, query.name) {
             (None, None, None) => management.inspect(),
             (Some(scope), Some(kind), Some(name)) => {
                 let resource = management.read_resource(scope, kind, &name)?;
@@ -83,14 +109,15 @@ pub(super) async fn inspect(
                 io::ErrorKind::InvalidInput,
                 "Supply scope, kind, and name together",
             )),
-        }
-    })
+        },
+    )
     .await
 }
 
 pub(super) async fn config(
     State(app): State<App>,
     Path(ids): Path<(String, String)>,
+    Query(expected): Query<RootExpectation>,
     Json(edit): Json<ConfigEdit>,
 ) -> Result<Json<Value>> {
     if !edit.confirmed {
@@ -98,7 +125,7 @@ pub(super) async fn config(
             "Confirm that you trust this OMP configuration change",
         ));
     }
-    run(app, ids, move |management| {
+    run(app, ids, expected, move |management| {
         management.edit_config(edit)?;
         Ok(json!({"ok":true}))
     })
@@ -108,6 +135,7 @@ pub(super) async fn config(
 pub(super) async fn resource(
     State(app): State<App>,
     Path(ids): Path<(String, String)>,
+    Query(expected): Query<RootExpectation>,
     Json(edit): Json<ResourceEdit>,
 ) -> Result<Json<Value>> {
     if !edit.confirmed {
@@ -115,7 +143,7 @@ pub(super) async fn resource(
             "Confirm that you trust this OMP configuration change",
         ));
     }
-    run(app, ids, move |management| {
+    run(app, ids, expected, move |management| {
         management.edit_resource(edit)?;
         Ok(json!({"ok":true}))
     })
@@ -125,6 +153,7 @@ pub(super) async fn resource(
 pub(super) async fn plugin(
     State(app): State<App>,
     Path(ids): Path<(String, String)>,
+    Query(expected): Query<RootExpectation>,
     Json(edit): Json<PluginEdit>,
 ) -> Result<Json<Value>> {
     if !edit.confirmed {
@@ -132,7 +161,7 @@ pub(super) async fn plugin(
             "Confirm that you trust this OMP configuration change",
         ));
     }
-    run(app, ids, move |management| {
+    run(app, ids, expected, move |management| {
         management.edit_plugin(edit)?;
         Ok(json!({"ok":true}))
     })
@@ -192,8 +221,8 @@ async fn registered_resource_route_requires_auth_and_confirmation() {
     let router = api()
         .route_layer(middleware::from_fn_with_state(app.clone(), local_auth))
         .with_state(app);
-    let edit = |token: &str, confirmed| {
-        Request::post(format!("{uri}/resource"))
+    let edit = |token: &str, confirmed, query: &str| {
+        Request::post(format!("{uri}/resource{query}"))
             .header("host", "127.0.0.1:41000")
             .header("authorization", token)
             .header("content-type", "application/json")
@@ -206,14 +235,33 @@ async fn registered_resource_route_requires_auth_and_confirmation() {
             ))
             .unwrap()
     };
-    for (token, confirmed, expected) in [
-        ("Bearer wrong", true, StatusCode::UNAUTHORIZED),
-        ("Bearer fixture", false, StatusCode::BAD_REQUEST),
-        ("Bearer fixture", true, StatusCode::OK),
+    let expected_root = format!(
+        "?{}",
+        url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("root_path", &root.path.to_string_lossy())
+            .append_pair("root_environment", &root.environment)
+            .finish()
+    );
+    for (token, confirmed, query, expected) in [
+        ("Bearer wrong", true, "", StatusCode::UNAUTHORIZED),
+        ("Bearer fixture", false, "", StatusCode::BAD_REQUEST),
+        (
+            "Bearer fixture",
+            true,
+            "?root_path=%2Ftmp%2Fprevious&root_environment=windows",
+            StatusCode::CONFLICT,
+        ),
+        (
+            "Bearer fixture",
+            true,
+            "?root_environment=windows",
+            StatusCode::BAD_REQUEST,
+        ),
+        ("Bearer fixture", true, &expected_root, StatusCode::OK),
     ] {
         let response = router
             .clone()
-            .oneshot(edit(token, confirmed))
+            .oneshot(edit(token, confirmed, query))
             .await
             .unwrap();
         assert_eq!(response.status(), expected);

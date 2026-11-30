@@ -72,6 +72,18 @@ adb -s <disposable-emulator-id> forward --remove "tcp:$debugPort"
 
 The harness controls the fixture tab through Android Chrome's debugging interface. It uses only the selected synthetic fixture and revokes its lease when it finishes.
 
+### Android WSL management
+
+On the same AVD, Android Chrome used the rebuilt portable release over private-LAN HTTPS with normal certificate validation. From **OMP management → Resources**, it selected a named Alpine WSL2 root, created and reopened a project template, saved a revision, and deleted the template with the current revision. Each confirmation showed the workspace, distro, and Linux path. The harness checked each write inside the guest and verified removal from both disk and the mobile inventory.
+
+To run this check instead of the Windows provider and terminal smoke, pass a disposable distro with OMP 19.3.0 on PATH and a fresh guest directory to the same harness:
+
+```powershell
+$distro = '<disposable WSL distro>'
+$guestRoot = (wsl --distribution $distro --exec mktemp -d /tmp/omp-android-XXXXXXXX).Trim()
+node tests/android_lan_admin_e2e.cjs $scratch $debugPort $distro $guestRoot
+```
+
 ### Reproduce on an interactive Windows desktop
 
 1. Identify the private IPv4 address of the physical LAN adapter with `Get-NetIPConfiguration`. Start a disposable Android Studio AVD with Chrome from Device Manager. The URL in this test uses the physical LAN address. Android's `10.0.2.2` address is a special alias for the host loopback interface. [Android Emulator network addresses](https://developer.android.com/studio/run/emulator-networking-address)

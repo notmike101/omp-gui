@@ -180,6 +180,7 @@ with http.server.ThreadingHTTPServer((ip, args.port),Proxy) as proxy, http.serve
         (root/'ready.json').write_text(json.dumps({
             'origin': origin, 'pid': desktop.pid, 'host': host.process.pid,
             'remote_port': remote_port, 'model_port': model.server_port,
+            'tls_issuer': leaf.issuer.get_attributes_for_oid(NameOID.COMMON_NAME)[0].value,
         }))
         print(f'LAN proxy ready at {origin}', flush=True)
         print("Android user CA:", certificates / "OMP-LAN-acceptance-CA.crt", flush=True)

@@ -240,7 +240,8 @@ impl Write {
 #[derive(Default)]
 pub(super) struct ManagementWindow {
     target: Selection,
-    root_path: String,
+    root: Option<api::Root>,
+    root_label: String,
     open: bool,
     tab: Tab,
     search: String,
@@ -290,6 +291,11 @@ impl ManagementWindow {
                 if write.body["confirmed"] != true {
                     return;
                 }
+                let Some(root) = &self.root else { return };
+                query.extend([
+                    ("root_path", root.path.clone()),
+                    ("root_environment", root.environment.clone()),
+                ]);
                 body = Some(std::mem::take(&mut write.body));
             }
         }
@@ -357,7 +363,7 @@ impl ManagementWindow {
             .collapsible(false)
             .default_width(660.0)
             .show(ctx, |ui| {
-                ui.label(&self.root_path);
+                ui.label(&self.root_label);
                 ui.horizontal_wrapped(|ui| {
                     ui.add_enabled_ui(!busy && self.draft.is_none(), |ui| {
                         for tab in Tab::ALL {
@@ -441,7 +447,7 @@ impl ManagementWindow {
                     ui.set_width(440.0_f32.min(ctx.content_rect().width() - 40.0));
                     ui.heading("Confirm OMP change");
                     ui.label(&write.summary);
-                    ui.label(&self.root_path);
+                    ui.label(&self.root_label);
                     ui.label(write.trust);
                     ui.horizontal(|ui| {
                         let cancel = ui.button("Cancel").clicked();
@@ -467,12 +473,15 @@ impl ManagementWindow {
 impl Desktop {
     pub(super) fn open_management(&mut self) {
         let target = &self.local.view.selected;
-        let Some(root) = self
+        let Some(workspace) = self
             .workspaces
             .iter()
             .find(|workspace| workspace.id == target.workspace)
-            .and_then(|workspace| workspace.roots.iter().find(|root| root.id == target.root))
         else {
+            self.error = Some("Select a workspace root to manage OMP.".into());
+            return;
+        };
+        let Some(root) = self.selected_root() else {
             self.error = Some("Select a workspace root to manage OMP.".into());
             return;
         };
@@ -485,7 +494,8 @@ impl Desktop {
         }
         self.management = ManagementWindow {
             target: target.clone(),
-            root_path: root.path.clone(),
+            root: Some(root.clone()),
+            root_label: format!("{} · {} · {}", workspace.name, root.environment, root.path),
             open: true,
             ..ManagementWindow::default()
         };
@@ -499,6 +509,12 @@ impl Desktop {
         if self.hello.is_none()
             || self.connecting
             || self.management.target != self.local.view.selected
+            || !self
+                .selected_root()
+                .zip(self.management.root.as_ref())
+                .is_some_and(|(current, shown)| {
+                    current.path == shown.path && current.environment == shown.environment
+                })
         {
             self.management = ManagementWindow::default();
             return;
@@ -967,7 +983,14 @@ mod tests {
         let (send, requests) = mpsc::channel();
         let (_, receive) = mpsc::channel();
         let worker = api::Worker { send, receive };
-        let mut window = ManagementWindow::default();
+        let mut window = ManagementWindow {
+            root: Some(api::Root {
+                id: "fixture".into(),
+                path: "/tmp/project root".into(),
+                environment: "wsl:Fixture".into(),
+            }),
+            ..ManagementWindow::default()
+        };
         let draft = Draft::new(Tab::Resources, "project", "skill", "demo");
         window.send(&worker, Operation::Read(draft));
         let Request::Http {
@@ -1003,6 +1026,7 @@ mod tests {
         let Request::Http {
             reply: Reply::Management(id),
             path,
+            query,
             body: Some(body),
             ..
         } = requests.try_recv().unwrap()
@@ -1010,6 +1034,13 @@ mod tests {
             panic!("expected management POST")
         };
         assert!(path.ends_with("/management/resource"));
+        assert_eq!(
+            query,
+            [
+                ("root_path", "/tmp/project root".into()),
+                ("root_environment", "wsl:Fixture".into())
+            ]
+        );
         assert_eq!(body["confirmed"], true);
         assert_eq!(body["revision"], "fixture");
         window.apply(&worker, id, Ok(json!({"ok":true})));

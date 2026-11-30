@@ -33,6 +33,8 @@ Settings use OMP's dotted keys and JSON schema. OMP marks configured credential 
 
 Use `GET ?scope=project&kind=template&name=review.md` for editable resource text. URL-encode each parameter. The response is `{"content":"…","revision":"<sha256>"}`. MCP inventory shows server names, configured transports, and enablement flags. Server connection details stay on disk.
 
+For each management write, the bundled clients show the workspace, execution environment, and root path in the confirmation, then send the reviewed path and environment as the `root_path` and `root_environment` query parameters. If the registered root changed, the host returns HTTP 409 before selecting an engine or invoking the management operation. Protocol v1 clients can omit both parameters for compatibility.
+
 For runtime MCP details, select the same environment and workspace root, then open **Terminal → OMP CLI**. This starts a separate OMP session. Use `/mcp list` for source and runtime state, `/mcp test NAME` for connection diagnostics, `/mcp reconnect NAME`, `/mcp reload` or `/mcp reauth NAME` for the native workflows. Detach and reopen a settled workbench engine to apply external MCP configuration edits to that engine. [OMP 19.3.0 MCP management commands](https://github.com/can1357/oh-my-pi/blob/v19.3.0/docs/mcp-config.md)
 
 ## POST /config

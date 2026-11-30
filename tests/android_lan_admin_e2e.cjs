@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const {readFile} = require("node:fs/promises");
 const {join} = require("node:path");
 const {randomUUID} = require("node:crypto");
+const {execFileSync} = require("node:child_process");
 const {chromium} = require("playwright");
 
 async function waitFor(read, label) {
@@ -36,9 +37,82 @@ async function savedSession(local) {
   return {id: session.id, name, path, row, events, action};
 }
 
+async function wslManagement(page, tap, local, distro, guestRoot) {
+  const workspaceResponse = await local("/v1/workspaces", "POST", {
+    project: "Synthetic LAN", name: "Android WSL management " + randomUUID().slice(0, 5),
+    roots: [{path: guestRoot, environment: `wsl:${distro}`}],
+  });
+  assert.equal(workspaceResponse.status, 200, await workspaceResponse.clone().text());
+  const workspace = await workspaceResponse.json();
+  const [root] = workspace.roots;
+  assert.equal(root.path, guestRoot);
+  assert.equal(root.environment, `wsl:${distro}`);
+  const navigation = page.locator("#navigation-toggle");
+  if (await navigation.getAttribute("aria-expanded") === "false") await tap(navigation);
+  await tap(page.locator("#refresh"));
+  await page.locator(`#workspace option[value="${workspace.id}"]`).waitFor({state: "attached"});
+  await page.locator("#workspace").selectOption(workspace.id);
+  await tap(page.getByRole("button", {name: "OMP management", exact: true}));
+  const label = `${workspace.name} · wsl:${distro} · ${guestRoot}`;
+  await page.locator("#management-root").getByText(label, {exact: true}).waitFor();
+  const prefix = `/v1/workspaces/${workspace.id}/roots/${root.id}/management`;
+  const resource = page.locator("#management-resource");
+  await tap(page.getByText("Resources", {exact: true}));
+  await resource.waitFor();
+  const name = `android-wsl-review-${workspace.id.slice(0, 8)}.md`;
+  const content = "Synthetic Android WSL review fixture";
+  const disk = `${guestRoot}/.omp/prompts/${name}`;
+  const wsl = (...args) => execFileSync("wsl.exe", ["--distribution", distro, "--exec", ...args],
+    {encoding: "utf8", timeout: 10000});
+  const status = page.locator("#management-status");
+  const input = page.locator("#resource-content");
+  const save = resource.getByRole("button", {name: "Save resource", exact: true});
+  const remove = resource.getByRole("button", {name: "Delete resource", exact: true});
+  const write = async (control, expectedRevision) => {
+    await input.blur();
+    const [response, confirmation] = await Promise.all([
+      page.waitForResponse(row => new URL(row.url()).pathname === `${prefix}/resource` &&
+        row.request().method() === "POST"),
+      page.waitForEvent("dialog"),
+      tap(control),
+    ]);
+    assert.equal(response.status(), 200, await response.text());
+    assert(confirmation.message().includes(label));
+    const {searchParams} = new URL(response.url());
+    assert.equal(searchParams.get("root_path"), guestRoot);
+    assert.equal(searchParams.get("root_environment"), `wsl:${distro}`);
+    const payload = response.request().postDataJSON();
+    assert(payload.confirmed && payload.scope === "project");
+    if (expectedRevision) assert.match(payload.revision, /^[a-f0-9]{64}$/);
+    await status.getByText("Change saved.", {exact: true}).waitFor();
+  };
+  const entry = page.locator("#management-resources").getByRole("button", {name: `${name} · template · project`});
+  const open = async expected => {
+    await input.fill("");
+    await tap(entry);
+    await page.waitForFunction(text => document.querySelector("#resource-content").value === text, expected);
+  };
+  await page.locator("#resource-kind").selectOption("template");
+  await page.locator("#resource-name").fill(name);
+  await input.fill(content);
+  await write(save, false);
+  assert.equal(wsl("cat", "--", disk).trim(), content);
+  await open(content);
+  await input.fill(content + " updated");
+  await write(save, true);
+  assert.equal(wsl("cat", "--", disk).trim(), content + " updated");
+  await open(content + " updated");
+  await write(remove, true);
+  wsl("test", "!", "-e", disk);
+  await entry.waitFor({state: "detached"});
+  console.log("PASS Android Chrome created, opened, revised and deleted a project template in WSL");
+}
+
 async function main() {
-  const [scratch, port] = process.argv.slice(2);
+  const [scratch, port, distro, guestRoot] = process.argv.slice(2);
   assert(scratch && /^\d+$/.test(port || ""), "Pass the running LAN fixture directory and forwarded Chrome debug port.");
+  assert((!distro && !guestRoot) || (distro && /^\/tmp\/omp-android-[A-Za-z0-9]{8}$/.test(guestRoot || "")),
+    "For WSL acceptance, pass a disposable distro and root created with mktemp -d /tmp/omp-android-XXXXXXXX.");
   const fixture = JSON.parse(await readFile(join(scratch, "ready.json"), "utf8"));
   const host = JSON.parse(await readFile(join(scratch, "gui", "host.json"), "utf8"));
   assert(Number.isInteger(fixture.model_port), "Start the LAN fixture with the current harness.");
@@ -67,7 +141,7 @@ async function main() {
   try {
     const document = await page.reload({waitUntil: "domcontentloaded"});
     assert.equal(document.status(), 200);
-    assert.match((await document.securityDetails()).issuer, /OMP disposable LAN acceptance CA/);
+    assert.equal((await document.securityDetails()).issuer, fixture.tls_issuer || "OMP disposable LAN acceptance CA");
     assert(await page.evaluate(() => window.isSecureContext));
 
     const invite = await local("/v1/remote/invites", "POST");
@@ -88,6 +162,11 @@ async function main() {
     device = (await (await local("/v1/remote")).json()).devices.find(row => row.name === name);
     assert(device, "The host did not issue the Android lease.");
     assert.deepEqual([...device.scopes].sort(), [...scopes].sort());
+
+    if (distro) {
+      await wslManagement(page, tap, local, distro, guestRoot);
+      return;
+    }
 
     await tap(page.getByRole("button", {name: "Providers", exact: true}));
     const form = page.locator("#provider-form");
