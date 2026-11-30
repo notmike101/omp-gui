@@ -1,0 +1,231 @@
+use super::*;
+use crate::management::{ConfigEdit, Management, PluginEdit, ResourceEdit, ResourceKind, Scope};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ResourceQuery {
+    scope: Option<Scope>,
+    kind: Option<ResourceKind>,
+    name: Option<String>,
+}
+
+fn selected(app: &App, workspace_id: &str, root_id: &str) -> Result<Management> {
+    let (root, native_engine) = {
+        let host = app.lock()?;
+        if host.stopping {
+            return Err(ApiError::conflict("Host is shutting down"));
+        }
+        let root = store::root(&host.db, workspace_id, root_id)?;
+        (root, host.engine.clone())
+    };
+    if root.wsl()?.is_some() {
+        return Management::for_wsl(&root).map_err(management_error);
+    }
+    if root.environment != "windows" {
+        return Err(ApiError::bad("Unsupported workspace environment"));
+    }
+    if native_engine.version.as_deref() != Some(crate::install::PINNED_VERSION)
+        || native_engine.error.is_some()
+    {
+        return Err(ApiError::conflict("Select the pinned native OMP engine"));
+    }
+    let path = native_engine
+        .path
+        .ok_or_else(|| ApiError::conflict("Select the pinned native OMP engine"))?;
+    Management::new(path, root.path).map_err(management_error)
+}
+
+fn management_error(error: io::Error) -> ApiError {
+    match error.kind() {
+        io::ErrorKind::InvalidInput | io::ErrorKind::InvalidData => {
+            ApiError::bad(error.to_string())
+        }
+        io::ErrorKind::AlreadyExists => ApiError::conflict(error.to_string()),
+        io::ErrorKind::TimedOut => ApiError(StatusCode::GATEWAY_TIMEOUT, error.to_string()),
+        _ => error.into(),
+    }
+}
+
+async fn run(
+    app: App,
+    ids: (String, String),
+    operation: impl FnOnce(Management) -> io::Result<Value> + Send + 'static,
+) -> Result<Json<Value>> {
+    tokio::task::spawn_blocking(move || {
+        let management = selected(&app, &ids.0, &ids.1)?;
+        operation(management).map(Json).map_err(management_error)
+    })
+    .await
+    .map_err(|_| ApiError::internal("OMP management did not finish"))?
+}
+
+pub(super) async fn inspect(
+    State(app): State<App>,
+    Path(ids): Path<(String, String)>,
+    Query(query): Query<ResourceQuery>,
+) -> Result<Json<Value>> {
+    run(app, ids, move |management| {
+        match (query.scope, query.kind, query.name) {
+            (None, None, None) => management.inspect(),
+            (Some(scope), Some(kind), Some(name)) => {
+                let resource = management.read_resource(scope, kind, &name)?;
+                serde_json::to_value(resource).map_err(io::Error::other)
+            }
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Supply scope, kind, and name together",
+            )),
+        }
+    })
+    .await
+}
+
+pub(super) async fn config(
+    State(app): State<App>,
+    Path(ids): Path<(String, String)>,
+    Json(edit): Json<ConfigEdit>,
+) -> Result<Json<Value>> {
+    if !edit.confirmed {
+        return Err(ApiError::bad(
+            "Confirm that you trust this OMP configuration change",
+        ));
+    }
+    run(app, ids, move |management| {
+        management.edit_config(edit)?;
+        Ok(json!({"ok":true}))
+    })
+    .await
+}
+
+pub(super) async fn resource(
+    State(app): State<App>,
+    Path(ids): Path<(String, String)>,
+    Json(edit): Json<ResourceEdit>,
+) -> Result<Json<Value>> {
+    if !edit.confirmed {
+        return Err(ApiError::bad(
+            "Confirm that you trust this OMP configuration change",
+        ));
+    }
+    run(app, ids, move |management| {
+        management.edit_resource(edit)?;
+        Ok(json!({"ok":true}))
+    })
+    .await
+}
+
+pub(super) async fn plugin(
+    State(app): State<App>,
+    Path(ids): Path<(String, String)>,
+    Json(edit): Json<PluginEdit>,
+) -> Result<Json<Value>> {
+    if !edit.confirmed {
+        return Err(ApiError::bad(
+            "Confirm that you trust this OMP configuration change",
+        ));
+    }
+    run(app, ids, move |management| {
+        management.edit_plugin(edit)?;
+        Ok(json!({"ok":true}))
+    })
+    .await
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn registered_resource_route_requires_auth_and_confirmation() {
+    use axum::{
+        body::{Body, to_bytes},
+        http::Request,
+    };
+    use tower::ServiceExt;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let mut db = store::open(&fixture.path().join("workbench.db")).unwrap();
+    let workspace = store::add_workspace(
+        &mut db,
+        "Fixture".into(),
+        "Mgmt".into(),
+        vec![(fixture.path().into(), "windows".into())],
+    )
+    .unwrap();
+    let root = &workspace.roots[0];
+    let uri = format!(
+        "/v1/workspaces/{}/roots/{}/management",
+        workspace.id, root.id
+    );
+    let fake_engine = fixture.path().join("omp.exe");
+    fs::write(&fake_engine, b"not invoked by a project resource edit").unwrap();
+    let app = App {
+        host: Arc::new(Mutex::new(Host {
+            db,
+            engine: EngineInfo {
+                path: Some(fake_engine),
+                version: Some(crate::install::PINNED_VERSION.into()),
+                error: None,
+                source: "test",
+                environment: "windows",
+            },
+            live: HashMap::new(),
+            journal: HashMap::new(),
+            stopping: false,
+            worktree_previews: HashMap::new(),
+        })),
+        stop: watch::channel(false).0,
+        token: "fixture".into(),
+        authority: "127.0.0.1:41000".into(),
+        epoch: Uuid::new_v4(),
+        root: fixture.path().into(),
+        engine_update: Arc::default(),
+        terminals: Arc::default(),
+        terminal_records: Arc::default(),
+    };
+    let router = api()
+        .route_layer(middleware::from_fn_with_state(app.clone(), local_auth))
+        .with_state(app);
+    let edit = |token: &str, confirmed| {
+        Request::post(format!("{uri}/resource"))
+            .header("host", "127.0.0.1:41000")
+            .header("authorization", token)
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({
+                    "scope":"project","kind":"template","name":"fixture.md",
+                    "content":"Fixture template","confirmed":confirmed
+                })
+                .to_string(),
+            ))
+            .unwrap()
+    };
+    for (token, confirmed, expected) in [
+        ("Bearer wrong", true, StatusCode::UNAUTHORIZED),
+        ("Bearer fixture", false, StatusCode::BAD_REQUEST),
+        ("Bearer fixture", true, StatusCode::OK),
+    ] {
+        let response = router
+            .clone()
+            .oneshot(edit(token, confirmed))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected);
+        assert_eq!(
+            fixture.path().join(".omp/prompts/fixture.md").exists(),
+            expected == StatusCode::OK
+        );
+    }
+    let response = router
+        .oneshot(
+            Request::get(format!("{uri}?scope=project&kind=template&name=fixture.md"))
+                .header("host", "127.0.0.1:41000")
+                .header("authorization", "Bearer fixture")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), 8192).await.unwrap();
+    let resource: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(resource["content"], "Fixture template");
+    assert_eq!(resource["revision"].as_str().unwrap().len(), 64);
+}

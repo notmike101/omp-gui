@@ -1,6 +1,7 @@
 mod drafts;
 mod engines;
 mod history;
+mod management;
 mod operations;
 mod providers;
 mod session;
@@ -218,6 +219,22 @@ fn api() -> Router<App> {
             "/v1/workspaces/{workspace}/roots/{root}/review/file",
             get(operations::review_file),
         )
+        .route(
+            "/v1/workspaces/{workspace}/roots/{root}/management",
+            get(management::inspect),
+        )
+        .route(
+            "/v1/workspaces/{workspace}/roots/{root}/management/config",
+            post(management::config),
+        )
+        .route(
+            "/v1/workspaces/{workspace}/roots/{root}/management/resource",
+            post(management::resource),
+        )
+        .route(
+            "/v1/workspaces/{workspace}/roots/{root}/management/plugin",
+            post(management::plugin),
+        )
         .route("/v1/sessions/{id}/actions", post(action))
         .route("/v1/sessions/{id}/detach", post(detach))
         .route("/v1/engine", get(engines::status))
@@ -231,6 +248,7 @@ fn api() -> Router<App> {
         )
         .route("/v1/worktrees/{id}/cleanup", post(worktree_api::cleanup))
         .route("/v1/providers", get(providers::list))
+        .route("/v1/providers/check", post(providers::check))
         .route(
             "/v1/providers/custom",
             post(providers::save).delete(providers::remove),
@@ -370,7 +388,9 @@ async fn hello(State(app): State<App>) -> Result<Json<Value>> {
     Ok(Json(json!({
         "version": 1, "epoch":app.epoch, "engine": host.engine,
         "capabilities":["workspaces","sessions","rpc-ui","files","review","worktrees",
-            "terminals","providers","manage-engine","environments","detach"]
+            "terminals","providers","manage-engine","environments","detach","workspace-edit",
+            "session-history","shared-draft","image-attachments","queue-actions","file-search",
+            "file-review","management","provider-check","engine-release-check"]
     })))
 }
 

@@ -19,8 +19,10 @@ Reference implementation is the Rust host. Desktop reads `%LOCALAPPDATA%\OMP GUI
 | POST `/v1/sessions/{id}/export` | Export a saved, settled session through OMP. Returns `{filename,html}` as download data |
 | GET / PATCH `/v1/sessions/{id}/draft` | Read `{text,revision}` or save `{text,expected}`. Conflicting edits return 409. Saving a draft never sends it to OMP |
 | GET `/v1/workspaces/{id}/roots/{id}/files?path=` | List entries or preview a bounded UTF-8 text file under the selected root |
+| GET `/v1/workspaces/{id}/roots/{id}/search?q=&path=` | Search rooted paths and UTF-8 text with bounded result and path traversal limits |
 | GET `/v1/workspaces/{id}/roots/{id}/review` | Selected checkout branch, porcelain status, unstaged and staged unified diffs |
-| POST `/v1/workspaces/{id}/roots/{id}/review` | Stage or unstage a literal file with `{kind,path,token}`. Use the current review token |
+| GET `/v1/workspaces/{id}/roots/{id}/review/file?path=` | Read one file’s indexed and worktree differences, patch token, and supported hunk IDs |
+| POST `/v1/workspaces/{id}/roots/{id}/review` | Stage, unstage, or discard a literal file with `{kind,path,token,hunk?,confirmed?}`. Discard requires confirmation. [Review contract](review.md) |
 | POST `/v1/workspaces/{id}/roots/{id}/editor` | Launch a configured editor on the workstation with a rooted file `path` and 1-based `line`. Requires Admin for a paired device |
 | GET `/v1/worktrees` | List registered app-owned checkouts |
 | POST `/v1/workspaces/{id}/roots/{id}/worktrees` | Create a Windows Git worktree with a client-selected UUID `id` |
@@ -28,8 +30,11 @@ Reference implementation is the Rust host. Desktop reads `%LOCALAPPDATA%\OMP GUI
 | GET / POST `/v1/terminals` | List, or start with `{id,workspace_id,root_id,shell,cols,rows}`. A request for `omp` starts a separate CLI session |
 | GET / DELETE `/v1/terminals/{id}` | Poll raw `bytes` with `?after=<byte cursor>`, or remove a terminal after exit |
 | POST `/v1/terminals/{id}/input`, `/resize` | Write `{text}` or `{bytes}`, or resize using `{cols,rows}` |
-| GET `/v1/providers?workspace_id=&root_id=` | Read native Windows OMP agent scope and available model selectors. Existing keys are excluded |
+| GET `/v1/providers?workspace_id=&root_id=` | Read the selected environment’s OMP agent scope and available model selectors. Existing keys are excluded |
 | POST / DELETE `/v1/providers/custom` | Save or remove the GUI-owned provider with `workspace_id`, `root_id`, and explicit `confirmed:true`. Saving adds `base_url,model_id,context_window,max_tokens,api_key` |
+| POST `/v1/providers/check` | Try a small request through the selected OMP provider. Takes `workspace_id`, `root_id`, catalog `model`, and `confirmed:true`. [Provider setup](providers.md) |
+| GET `/v1/workspaces/{id}/roots/{id}/management` | Inspect OMP configuration and discovery. Optional `scope`, `kind`, and `name` identify a resource. [Management contract](management.md) |
+| POST `/v1/workspaces/{id}/roots/{id}/management/config`, `/resource`, `/plugin` | Confirmed scoped mutations using the management contract |
 | GET `/v1/engine` | Current native engine, pinned release metadata, rollback availability |
 | GET `/v1/engine/releases` | Probe installed and latest stable upstream release for an optional `workspace_id` and `root_id` |
 | POST `/v1/engine/install`, `/v1/engine/rollback` | Explicit `{confirmed:true}`, affects new processes |

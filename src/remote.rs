@@ -312,10 +312,22 @@ fn api_scope(method: &Method, path: &str) -> Option<Scope> {
         | (&Method::GET, ["v1", "engine", "releases"])
         | (&Method::POST, ["v1", "workspaces", _, "roots", _, "editor"])
         | (&Method::POST, ["v1", "engine", "install" | "rollback"]) => Some(Scope::Admin),
+        (&Method::GET, ["v1", "workspaces", _, "roots", _, "management"])
+        | (
+            &Method::POST,
+            [
+                "v1",
+                "workspaces",
+                _,
+                "roots",
+                _,
+                "management",
+                "config" | "resource" | "plugin",
+            ],
+        ) => Some(Scope::Admin),
         (&Method::GET | &Method::POST | &Method::DELETE, ["v1", "providers"])
-        | (&Method::GET | &Method::POST | &Method::DELETE, ["v1", "providers", "custom"]) => {
-            Some(Scope::Admin)
-        }
+        | (&Method::GET | &Method::POST | &Method::DELETE, ["v1", "providers", "custom"])
+        | (&Method::POST, ["v1", "providers", "check"]) => Some(Scope::Admin),
         (&Method::GET | &Method::POST, ["v1", "terminals"])
         | (&Method::GET | &Method::DELETE, ["v1", "terminals", _])
         | (&Method::POST, ["v1", "terminals", _, "input" | "resize"]) => Some(Scope::Terminal),

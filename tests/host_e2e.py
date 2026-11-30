@@ -231,7 +231,7 @@ def main():
             following = wait_for(lambda: find_event(lambda e: e.get("id") == next_id and e["type"] == "response"), "next OMP history page")
             assert following["success"] and following["data"]["messages"] != page["data"]["messages"]
             listing = host.request(f"/v1/workspaces/{workspace['id']}/roots/{left['id']}/sessions")
-            assert any(row["imported_id"] == session["id"] for row in listing["sessions"]), listing
+            assert any(row["imported_id"] == session["id"] for row in listing["sessions"]), (primary_session()["omp_file"], listing)
             assert all(row["imported_id"] != independent["id"] for row in listing["sessions"])
             exported = host.request(base + "/export", {})
             payload = exported["html"].split('<script id="session-data" type="application/json">', 1)[1].split("</script>", 1)[0]

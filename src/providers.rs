@@ -7,6 +7,7 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::Mutex,
     sync::mpsc,
     thread,
     time::{Duration, Instant},
@@ -43,7 +44,7 @@ impl ProviderSetup {
     /// Use a factory for the pinned executable with the workspace and profile environment.
     pub fn inspect(omp: &impl Fn() -> Command) -> io::Result<Self> {
         let agent_dir = inspect_agent_dir(omp)?;
-        let models = list_models(omp)?;
+        let models = list_models(&|| Ok(omp()))?;
         Ok(Self { agent_dir, models })
     }
 
@@ -54,16 +55,106 @@ impl ProviderSetup {
         api_key: &str,
     ) -> io::Result<Self> {
         let definition = model.definition(api_key)?;
-        change_custom(omp, Some(definition), Some(&model.model_id))
+        change_custom(
+            &|| Ok(omp()),
+            inspect_agent_dir(omp)?,
+            None,
+            Some(definition),
+            Some(&model.model_id),
+        )
     }
 
     /// Remove the GUI-owned entry and its API key. Repeated removal is harmless.
     pub fn remove_custom(omp: &impl Fn() -> Command) -> io::Result<Self> {
-        change_custom(omp, None, None)
+        change_custom(&|| Ok(omp()), inspect_agent_dir(omp)?, None, None, None)
     }
 }
 
-/// Run the returned command in an interactive terminal and inspect again after exit.
+const CHECK_OVERLAY: &str = "autoResume: false\nretry:\n  enabled: false\n  modelFallback: false\n";
+const CHECK_PROMPT: &str = "Reply with only OK.";
+const CHECK_SYSTEM: &str = "--system-prompt=This is a connection check. Answer briefly.";
+
+pub(crate) fn check_native(omp: &impl Fn() -> Command, model: &str) -> io::Result<()> {
+    let models = || list_models(&|| Ok(omp()));
+    check_connection(model, models, |args| {
+        let overlay =
+            std::env::temp_dir().join(format!("omp-gui-provider-check-{}.yml", Uuid::new_v4()));
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&overlay)?;
+        let written = file.write_all(CHECK_OVERLAY.as_bytes());
+        drop(file);
+        let result = written.and_then(|()| {
+            let mut command = omp();
+            command.arg("--config").arg(&overlay);
+            probe_command(command, args).map(|(out, _)| out)
+        });
+        let _ = fs::remove_file(overlay);
+        result
+    })
+}
+
+fn check_connection(
+    selector: &str,
+    catalog: impl FnOnce() -> io::Result<Vec<ModelChoice>>,
+    invoke: impl FnOnce(&[&str]) -> io::Result<Vec<u8>>,
+) -> io::Result<()> {
+    if selector.len() > 512
+        || selector
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace())
+        || selector.starts_with(['-', '@'])
+        || !selector.contains('/')
+    {
+        return Err(invalid_input(
+            "Select an exact provider/model from the OMP catalog",
+        ));
+    }
+    let model = catalog()?
+        .into_iter()
+        .find(|model| {
+            model.selector == selector && selector == format!("{}/{}", model.provider, model.id)
+        })
+        .ok_or_else(|| invalid_input("The selected model is not available in this OMP catalog"))?;
+    let model_flag = format!("--model={selector}");
+    let args = [
+        "--mode=json",
+        "--no-session",
+        "--no-tools",
+        "--no-extensions",
+        "--no-context-files",
+        "--no-skills",
+        "--no-rules",
+        "--no-title",
+        "--offline",
+        "--thinking=off",
+        "--max-time=15s",
+        CHECK_SYSTEM,
+        &model_flag,
+        CHECK_PROMPT,
+    ];
+    let output = invoke(&args).map_err(|error| {
+        io::Error::new(error.kind(), "The OMP provider connection check failed")
+    })?;
+    let matched = output
+        .split(|&byte| byte == b'\n')
+        .filter_map(|line| serde_json::from_slice::<serde_json::Value>(line).ok())
+        .rfind(|event| event["type"] == "message_end" && event["message"]["role"] == "assistant")
+        .is_some_and(|event| {
+            let message = &event["message"];
+            message["provider"] == model.provider
+                && message["model"] == model.id
+                && matches!(message["stopReason"].as_str(), Some("stop" | "length"))
+        });
+    if !matched {
+        return Err(invalid_data(
+            "OMP returned no successful response from the selected model",
+        ));
+    }
+    Ok(())
+}
+
 pub fn login_command(omp: &impl Fn() -> Command) -> Command {
     let mut command = omp();
     command
@@ -135,23 +226,30 @@ impl CustomProvider {
 
 fn inspect_agent_dir(omp: &impl Fn() -> Command) -> io::Result<PathBuf> {
     let (stdout, _) = probe(omp, &["config", "path"])?;
-    let path = std::str::from_utf8(&stdout)
-        .map_err(|_| invalid_data("OMP returned an invalid agent directory"))?
-        .trim_end_matches(['\r', '\n']);
-    let dir = PathBuf::from(path);
-    if !dir.is_absolute() || path.chars().any(char::is_control) {
+    let dir = PathBuf::from(agent_path_text(&stdout)?);
+    if !dir.is_absolute() {
         return Err(invalid_data("OMP returned an invalid agent directory"));
     }
     Ok(dir)
 }
 
-fn list_models(omp: &impl Fn() -> Command) -> io::Result<Vec<ModelChoice>> {
+pub(crate) fn agent_path_text(stdout: &[u8]) -> io::Result<&str> {
+    let path = std::str::from_utf8(stdout)
+        .map_err(|_| invalid_data("OMP returned an invalid agent directory"))?
+        .trim_end_matches(['\r', '\n']);
+    if path.is_empty() || path.chars().any(char::is_control) {
+        return Err(invalid_data("OMP returned an invalid agent directory"));
+    }
+    Ok(path)
+}
+
+fn list_models(omp: &impl Fn() -> io::Result<Command>) -> io::Result<Vec<ModelChoice>> {
     #[derive(Deserialize)]
     struct Catalog {
         models: Vec<ModelChoice>,
     }
 
-    let (stdout, stderr) = probe(omp, &["models", "ls", "--kind", "chat", "--json"])?;
+    let (stdout, stderr) = probe_command(omp()?, &["models", "ls", "--kind", "chat", "--json"])?;
     if String::from_utf8_lossy(&stderr).contains("models.yml validation failed") {
         return Err(invalid_data(
             "OMP rejected its models configuration. Correct it in the agent directory and retry.",
@@ -163,14 +261,38 @@ fn list_models(omp: &impl Fn() -> Command) -> io::Result<Vec<ModelChoice>> {
 }
 
 pub(crate) fn probe(omp: &impl Fn() -> Command, args: &[&str]) -> io::Result<(Vec<u8>, Vec<u8>)> {
-    let mut command = omp();
+    probe_command(omp(), args)
+}
+
+fn probe_command(command: Command, args: &[&str]) -> io::Result<(Vec<u8>, Vec<u8>)> {
+    probe_input(command, args, None)
+}
+
+fn probe_input(
+    mut command: Command,
+    args: &[&str],
+    input: Option<&[u8]>,
+) -> io::Result<(Vec<u8>, Vec<u8>)> {
     crate::workspace::hidden(&mut command);
     let mut child = command
         .args(args)
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
+    let writer = input.map(|input| {
+        let mut sink = child.stdin.take().expect("piped input");
+        let input = input.to_vec();
+        let (send, receive) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = send.send(sink.write_all(&input));
+        });
+        receive
+    });
     let stdout = capture(child.stdout.take().expect("piped stdout"));
     let stderr = capture(child.stderr.take().expect("piped stderr"));
     let deadline = Instant::now() + PROBE_TIMEOUT;
@@ -190,7 +312,7 @@ pub(crate) fn probe(omp: &impl Fn() -> Command, args: &[&str]) -> io::Result<(Ve
     if !status.success() {
         return Err(io::Error::other(format!(
             "OMP {} probe exited with {status}",
-            args[0]
+            args.first().copied().unwrap_or("WSL")
         )));
     }
     let receive = |pipe: mpsc::Receiver<io::Result<Vec<u8>>>| {
@@ -202,6 +324,11 @@ pub(crate) fn probe(omp: &impl Fn() -> Command, args: &[&str]) -> io::Result<(Ve
                 )
             })?
     };
+    if let Some(writer) = writer {
+        writer
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|_| io::Error::other("Could not deliver OMP configuration input"))??;
+    }
     Ok((receive(stdout)?, receive(stderr)?))
 }
 
@@ -224,22 +351,48 @@ fn capture(stream: impl Read + Send + 'static) -> mpsc::Receiver<io::Result<Vec<
 }
 
 fn change_custom(
-    omp: &impl Fn() -> Command,
+    omp: &impl Fn() -> io::Result<Command>,
+    agent_dir: PathBuf,
+    linux: Option<&WslOmp>,
     definition: Option<Value>,
     model_id: Option<&str>,
 ) -> io::Result<ProviderSetup> {
-    let agent_dir = inspect_agent_dir(omp)?;
-    fs::create_dir_all(&agent_dir)?;
-    let lock = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(agent_dir.join(".omp-gui-providers.lock"))?;
-    fs2::FileExt::try_lock_exclusive(&lock)?;
-
+    let directory = match linux {
+        Some(linux) => linux.config_dir(
+            agent_dir
+                .to_str()
+                .ok_or_else(|| invalid_data("Invalid Linux agent directory"))?,
+            true,
+        )?,
+        None => agent_dir.clone(),
+    };
+    let _native_lock = if linux.is_none() {
+        fs::create_dir_all(&directory)?;
+        let lock = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(directory.join(".omp-gui-providers.lock"))?;
+        fs2::FileExt::try_lock_exclusive(&lock)?;
+        Some(lock)
+    } else {
+        None
+    };
+    let replace = |path: &Path, expected: Option<&[u8]>, next: Option<&[u8]>| {
+        if let Some(linux) = linux {
+            linux.replace(path, expected, next)
+        } else if let Some(next) = next {
+            replace_models(path, next)
+        } else {
+            fs::remove_file(path)
+        }
+    };
     // OMP validates the active document here and may migrate the legacy models.json.
+    if let Some(linux) = linux {
+        linux.check_model_files(&directory)?;
+    }
     let before = list_models(omp)?;
-    let path = models_path(&agent_dir)?;
+    let path = models_path(&directory)?;
     let previous = read_models(&path)?;
     let mut config = parse_models(previous.as_deref())?;
     if model_id.is_some()
@@ -267,19 +420,19 @@ fn change_custom(
             "Could not round-trip the models configuration",
         ));
     }
-    if models_path(&agent_dir)? != path || read_models(&path)? != previous {
+    if models_path(&directory)? != path || read_models(&path)? != previous {
         return Err(io::Error::other(
             "The models configuration changed. Retry provider setup.",
         ));
     }
-    replace_models(&path, next)?;
+    replace(&path, previous.as_deref(), Some(next))?;
 
     let checked = list_models(omp).and_then(|models| {
         let registered = models.iter().any(|model| {
             model.provider == CUSTOM_PROVIDER_ID && model_id.is_none_or(|id| id == model.id)
         });
         if registered != model_id.is_some()
-            || models_path(&agent_dir)? != path
+            || models_path(&directory)? != path
             || read_models(&path)?.as_deref() != Some(next)
         {
             return Err(invalid_data("OMP did not confirm the GUI provider change"));
@@ -290,10 +443,7 @@ fn change_custom(
         Ok(models) => Ok(ProviderSetup { agent_dir, models }),
         Err(error) => {
             if matches!(read_models(&path), Ok(Some(bytes)) if bytes == next) {
-                let restored = match previous {
-                    Some(bytes) => replace_models(&path, &bytes),
-                    None => fs::remove_file(&path),
-                };
+                let restored = replace(&path, Some(next), previous.as_deref());
                 if restored.is_ok() {
                     return Err(error);
                 }
@@ -577,4 +727,424 @@ mod tests {
         assert!(!error.to_string().contains("sensitive-test-value"));
         assert_eq!(fs::read_to_string(alternate).unwrap(), invalid);
     }
+}
+
+static WSL_PROVIDER_EDIT: Mutex<()> = Mutex::new(());
+
+/// Uses the same executable and default Linux user as a registered WSL session.
+#[derive(Clone)]
+pub(crate) struct WslOmp {
+    target: crate::wsl::WslTarget,
+    distribution: String,
+    share: PathBuf,
+    cwd: String,
+}
+
+impl WslOmp {
+    pub(crate) fn new(root: &crate::workspace::Root) -> io::Result<Self> {
+        let target = root
+            .wsl()?
+            .ok_or_else(|| invalid_input("Expected a WSL workspace"))?;
+        let distribution = root
+            .environment
+            .strip_prefix("wsl:")
+            .expect("WSL root")
+            .to_owned();
+        let (version, _) = probe_command(target.command("omp")?, &["--version"])?;
+        let version = agent_path_text(&version)?;
+        if version.strip_prefix("omp/").unwrap_or(version) != crate::install::PINNED_VERSION {
+            return Err(invalid_input(
+                "Install the pinned OMP version in the selected WSL distro",
+            ));
+        }
+        let (cwd, _) = probe_command(target.command("pwd")?, &["-P"])?;
+        let cwd = agent_path_text(&cwd)?.to_owned();
+        let share = Self::map(&distribution, "/")?;
+        Self::map(&distribution, &cwd)?;
+        Ok(Self {
+            target,
+            distribution,
+            share,
+            cwd,
+        })
+    }
+
+    fn map(distribution: &str, path: &str) -> io::Result<PathBuf> {
+        crate::wsl::WslTarget::new(distribution, path, crate::wsl::WslUser::Default)?.unc_path()
+    }
+
+    pub(crate) fn command(&self, executable: &str) -> io::Result<Command> {
+        self.target.command(executable)
+    }
+
+    pub(crate) fn cwd(&self) -> &str {
+        &self.cwd
+    }
+
+    pub(crate) fn linux_path(&self, path: &Path) -> io::Result<String> {
+        let relative = path
+            .strip_prefix(&self.share)
+            .map_err(|_| invalid_input("File is outside the selected WSL distribution"))?;
+        let parts = relative
+            .components()
+            .map(|component| match component {
+                std::path::Component::Normal(part) => part
+                    .to_str()
+                    .ok_or_else(|| invalid_input("Invalid WSL filename")),
+                _ => Err(invalid_input("Invalid WSL filename")),
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        let linux = format!("/{}", parts.join("/"));
+        Self::map(&self.distribution, &linux)?;
+        Ok(linux)
+    }
+
+    pub(crate) fn agent_dir(&self) -> io::Result<String> {
+        let (raw, _) = probe_command(self.command("omp")?, &["config", "path"])?;
+        let dir = agent_path_text(&raw)?;
+        Self::map(&self.distribution, dir)?;
+        Ok(dir.to_owned())
+    }
+
+    pub(crate) fn config_dir(&self, path: &str, create: bool) -> io::Result<PathBuf> {
+        let mapped = Self::map(&self.distribution, path)?;
+        const CHECK: &str = r#"
+set -eu
+p=$1
+while [ ! -e "$p" ]; do
+    [ ! -L "$p" ] || exit 2
+    p=$(dirname -- "$p")
+done
+[ -d "$p" ] && [ "$(realpath -- "$p")" = "$p" ] || exit 2
+if [ "$2" = create ]; then
+    umask 077
+    mkdir -p -- "$1"
+fi
+"#;
+        self.script(
+            CHECK,
+            &[path, if create { "create" } else { "check" }],
+            None,
+        )?;
+        Ok(mapped)
+    }
+
+    pub(crate) fn check_file(&self, path: &Path) -> io::Result<()> {
+        let path = self.linux_path(path)?;
+        const CHECK: &str = r#"
+set -eu
+file=$1
+[ ! -L "$file" ] || exit 2
+if [ -e "$file" ]; then
+    [ -f "$file" ] && [ "$(realpath -- "$file")" = "$file" ] || exit 2
+fi
+"#;
+        self.script(CHECK, &[&path], None)?;
+        Ok(())
+    }
+
+    fn check_model_files(&self, directory: &Path) -> io::Result<()> {
+        let dir = self.linux_path(directory)?;
+        const CHECK: &str = r#"
+set -eu
+[ -O "$1" ] || exit 2
+for file in "$1/models.yml" "$1/models.yaml" "$1/models.json"; do
+    [ ! -L "$file" ] || exit 2
+    if [ -e "$file" ]; then
+        [ -f "$file" ] && [ -O "$file" ] || exit 2
+    fi
+done
+"#;
+        self.script(CHECK, &[&dir], None)?;
+        Ok(())
+    }
+
+    fn script(&self, script: &str, args: &[&str], input: Option<&[u8]>) -> io::Result<Vec<u8>> {
+        let mut command = self.command("/bin/sh")?;
+        command.args(["-c", script, "omp-gui"]).args(args);
+        let (out, _) = probe_input(command, &[], input).map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                "WSL could not safely access the selected configuration",
+            )
+        })?;
+        Ok(out)
+    }
+
+    pub(crate) fn replace(
+        &self,
+        path: &Path,
+        existing: Option<&[u8]>,
+        next: Option<&[u8]>,
+    ) -> io::Result<()> {
+        use sha2::{Digest, Sha256};
+        let path = self.linux_path(path)?;
+        const WRITE: &str = r#"
+set -eu
+umask 077
+file=$1
+parent=$(dirname -- "$file")
+[ "$(realpath -- "$parent")" = "$parent" ] || exit 2
+[ ! -L "$file" ] || exit 2
+if [ "$2" = absent ]; then
+    [ ! -e "$file" ] || exit 2
+else
+    [ -f "$file" ] && [ -O "$file" ] || exit 2
+    current=$(sha256sum < "$file")
+    [ "${current%% *}" = "$2" ] || exit 2
+fi
+if [ "$3" = remove ]; then
+    rm -- "$file"
+    exit
+fi
+staged=$(mktemp "$parent/.omp-gui-XXXXXXXXXX")
+trap 'rm -f -- "$staged"' EXIT
+chmod 600 -- "$staged"
+[ "$(stat -c %a -- "$staged")" = 600 ] || exit 2
+cat > "$staged"
+sync -f -- "$staged"
+if [ "$2" = absent ]; then
+    ln -- "$staged" "$file"
+else
+    mv -fT -- "$staged" "$file"
+fi
+"#;
+        let expected = existing.map(|bytes| format!("{:x}", Sha256::digest(bytes)));
+        self.script(
+            WRITE,
+            &[
+                &path,
+                expected.as_deref().unwrap_or("absent"),
+                if next.is_some() { "write" } else { "remove" },
+            ],
+            next,
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn validate_setting(&self, key: &str, value: &str) -> io::Result<Vec<u8>> {
+        const VALIDATE: &str = r#"
+set -eu
+umask 077
+scratch=$(mktemp -d /tmp/omp-gui-config-XXXXXXXXXX)
+trap 'rm -rf -- "$scratch"' EXIT
+cat > "$scratch/value"
+value=$(cat "$scratch/value"; printf '.')
+value=${value%.}
+cd "$scratch"
+unset OMP_PROFILE PI_PROFILE PI_CONFIG_FILES
+PI_CONFIG_DIR="$scratch" PI_CODING_AGENT_DIR="$scratch/agent" \
+    omp config set --json -- "$1" "$value"
+"#;
+        self.script(VALIDATE, &[key], Some(value.as_bytes()))
+    }
+
+    pub(crate) fn check_provider(&self, model: &str) -> io::Result<()> {
+        const CHECK: &str = r#"
+set -eu
+umask 077
+scratch=$(mktemp /tmp/omp-gui-provider-check-XXXXXXXXXX)
+trap 'rm -f -- "$scratch"' EXIT
+cat > "$scratch"
+omp --config "$scratch" "$@"
+"#;
+        check_connection(
+            model,
+            || list_models(&|| self.command("omp")),
+            |args| self.script(CHECK, args, Some(CHECK_OVERLAY.as_bytes())),
+        )
+    }
+
+    pub(crate) fn inspect_providers(&self) -> io::Result<ProviderSetup> {
+        let agent_dir = PathBuf::from(self.agent_dir()?);
+        let models = list_models(&|| self.command("omp"))?;
+        Ok(ProviderSetup { agent_dir, models })
+    }
+
+    pub(crate) fn change_provider(
+        &self,
+        input: Option<(&CustomProvider, &str)>,
+    ) -> io::Result<ProviderSetup> {
+        let _guard = WSL_PROVIDER_EDIT
+            .lock()
+            .map_err(|_| io::Error::other("WSL provider setup is unavailable"))?;
+        let definition = input
+            .map(|(model, key)| model.definition(key))
+            .transpose()?;
+        change_custom(
+            &|| self.command("omp"),
+            PathBuf::from(self.agent_dir()?),
+            Some(self),
+            definition,
+            input.map(|(model, _)| model.model_id.as_str()),
+        )
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn wsl_configuration_paths_stay_inside_the_selected_share() {
+    use crate::wsl::{WslTarget, WslUser};
+    let distribution = "Synthetic-Distro";
+    let target = WslTarget::new(distribution, "/synthetic project", WslUser::Default).unwrap();
+    let share = WslOmp::map(distribution, "/").unwrap();
+    let linux = WslOmp {
+        target,
+        distribution: distribution.into(),
+        share,
+        cwd: "/synthetic project".into(),
+    };
+    let path = WslOmp::map(distribution, "/home/fixture/.omp/agent/models.yml").unwrap();
+    assert_eq!(
+        linux.linux_path(&path).unwrap(),
+        "/home/fixture/.omp/agent/models.yml"
+    );
+    assert!(
+        linux
+            .linux_path(Path::new(r"\\wsl.localhost\Other-Distro\home\fixture"))
+            .is_err()
+    );
+    assert!(
+        linux
+            .linux_path(Path::new(
+                r"\\wsl.localhost\Synthetic-Distro\home\..\fixture"
+            ))
+            .is_err()
+    );
+    assert!(WslOmp::map(distribution, "/home/fixture/unsafe:name").is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn pinned_omp_connection_check_uses_only_the_fixture_prompt_and_redacts_failure() {
+    use std::{
+        io::{BufRead, BufReader},
+        net::TcpListener,
+    };
+    let Some(exe) = std::env::var_os("OMP_GUI_PROVIDER_TEST_OMP") else {
+        return;
+    };
+    let parent = std::env::var_os("OMP_GUI_MANAGEMENT_FIXTURES")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let fixture = tempfile::tempdir_in(parent).unwrap();
+    let home = fixture.path().join("home");
+    let cwd = fixture.path().join("project");
+    let agent = home.join("agent");
+    fs::create_dir_all(&agent).unwrap();
+    fs::create_dir_all(cwd.join(".omp/extensions")).unwrap();
+    fs::write(cwd.join("AGENTS.md"), "fixture-context-marker").unwrap();
+    fs::write(
+        cwd.join(".omp/extensions/test.ts"),
+        "throw new Error('fixture-extension-marker');",
+    )
+    .unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        for success in [true, false] {
+            let deadline = Instant::now() + Duration::from_secs(25);
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(err)
+                        if err.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+                    {
+                        thread::sleep(Duration::from_millis(20))
+                    }
+                    Err(err) => panic!("Fixture did not receive the scoped request: {err}"),
+                }
+            };
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            let mut len = None;
+            let mut request = String::new();
+            reader.read_line(&mut request).unwrap();
+            assert!(request.starts_with("POST /v1/chat/completions "));
+            loop {
+                let mut header = String::new();
+                reader.read_line(&mut header).unwrap();
+                if header.trim().is_empty() {
+                    break;
+                }
+                if let Some(value) = header.to_ascii_lowercase().strip_prefix("content-length:") {
+                    len = value.trim().parse::<usize>().ok();
+                }
+            }
+            let mut bytes = vec![0; len.expect("fixture request body length")];
+            reader.read_exact(&mut bytes).unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            let encoded = body.to_string();
+            assert!(!encoded.contains("fixture-context-marker"));
+            assert!(!encoded.contains("fixture-extension-marker"));
+            assert_eq!(body["model"], "fixture-model");
+            assert!(body["tools"].as_array().is_none_or(Vec::is_empty));
+            let messages = body["messages"].as_array().unwrap();
+            assert_eq!(messages.len(), 2);
+            assert!(
+                messages[0]["content"]
+                    .to_string()
+                    .contains("This is a connection check.")
+            );
+            assert!(messages[1]["content"].to_string().contains(CHECK_PROMPT));
+            if success {
+                let payload = [
+                    (serde_json::json!({"role":"assistant","content":"OK"}), serde_json::Value::Null),
+                    (serde_json::json!({}), serde_json::json!("stop")),
+                ].into_iter().map(|(delta, reason)| format!("data: {}\n\n", serde_json::json!({
+                    "id":"fixture-completion","object":"chat.completion.chunk","created":1,
+                    "model":"fixture-model","choices":[{"index":0,"delta":delta,"finish_reason":reason}]
+                }))).collect::<String>() + "data: [DONE]\n\n";
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", payload.len(), payload).unwrap();
+            } else {
+                let payload = r#"{"error":{"message":"fixture-provider-private-diagnostic"}}"#;
+                write!(stream, "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", payload.len(), payload).unwrap();
+            }
+        }
+    });
+
+    let omp = || {
+        let mut command = Command::new(&exe);
+        command.current_dir(&cwd).env_clear();
+        for key in [
+            "SYSTEMROOT",
+            "WINDIR",
+            "PATH",
+            "TEMP",
+            "TMP",
+            "COMSPEC",
+            "PATHEXT",
+        ] {
+            if let Some(value) = std::env::var_os(key) {
+                command.env(key, value);
+            }
+        }
+        for key in ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"] {
+            command.env(key, &home);
+        }
+        command.env("PI_CODING_AGENT_DIR", &agent);
+        command
+    };
+    let model = CustomProvider {
+        base_url: format!("http://{address}/v1"),
+        model_id: "fixture-model".into(),
+        context_window: 8192,
+        max_tokens: 32,
+    };
+    let setup = ProviderSetup::save_custom(&omp, &model, "fixture-only-key").unwrap();
+    let model = &setup
+        .models
+        .iter()
+        .find(|entry| entry.provider == CUSTOM_PROVIDER_ID)
+        .unwrap()
+        .selector;
+    assert!(check_native(&omp, "fixture-model").is_err());
+    check_native(&omp, model).unwrap();
+    let failed = check_native(&omp, model).unwrap_err().to_string();
+    assert!(!failed.contains("fixture-provider-private-diagnostic"));
+    assert!(!failed.contains("fixture-only-key"));
+    server.join().unwrap();
 }

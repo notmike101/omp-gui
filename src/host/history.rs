@@ -121,10 +121,10 @@ pub(super) async fn discover(
         let host = app.lock()?;
         let root = store::root(&host.db, &workspace_id, &root_id)?;
         let program = selected_program(&host, &root)?;
-        let known: HashMap<_, _> = store::sessions(&host.db)?
+        let known: Vec<_> = store::sessions(&host.db)?
             .into_iter()
             .filter(|s| s.omp_environment == root.environment)
-            .filter_map(|s| s.omp_file.map(|path| (key(&path, &root.environment), s.id)))
+            .filter_map(|s| s.omp_file.map(|path| (path, s.id)))
             .collect();
         (root, program, known)
     };
@@ -135,7 +135,12 @@ pub(super) async fn discover(
 
 fn key(path: &str, environment: &str) -> String {
     if environment == "windows" {
-        path.to_lowercase()
+        workspace::canonical(FsPath::new(path))
+            .map_or_else(
+                |_| path.replace('/', "\\"),
+                |path| path.to_string_lossy().into_owned(),
+            )
+            .to_lowercase()
     } else {
         path.into()
     }
@@ -144,7 +149,7 @@ fn key(path: &str, environment: &str) -> String {
 fn discover_in_scope(
     root: Root,
     program: Command,
-    known: HashMap<String, String>,
+    known: Vec<(String, String)>,
     query: &str,
 ) -> Result<Json<Value>> {
     let out = probe(program, &["config", "path"])?;
@@ -157,6 +162,10 @@ fn discover_in_scope(
         ));
     }
     let windows = root.environment == "windows";
+    let known: HashMap<_, _> = known
+        .into_iter()
+        .map(|(path, id)| (key(&path, &root.environment), id))
+        .collect();
     let root_path = if windows {
         FsPath::new(scope)
             .join("sessions")
@@ -248,9 +257,14 @@ fn discover_in_scope(
                 .ok()
                 .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
                 .map_or(0, |d| d.as_secs());
+            let lookup = if windows {
+                path.to_lowercase()
+            } else {
+                path.clone()
+            };
             matches.push(Candidate {
                 id: header.id,
-                imported_id: known.get(&key(&path, &root.environment)).cloned(),
+                imported_id: known.get(&lookup).cloned(),
                 path,
                 name,
                 updated,

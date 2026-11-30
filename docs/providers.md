@@ -1,6 +1,6 @@
 # First-run OMP provider setup
 
-Use the OMP 19.3.0 executable selected by the host. Build a command factory that returns the same base command each time, with the workspace as the working directory and the same environment as the future RPC process. Set a named profile through `OMP_PROFILE` when appropriate. Keep operation-specific arguments and stdio out of the factory.
+Use OMP 19.3.0. Windows roots use the host-selected native executable. WSL roots use `omp` from the selected distro under its default user, matching the session launch. Build a command factory that returns the same base command each time, with the workspace as the working directory and the same environment as the future RPC process. Set a named profile through `OMP_PROFILE` when appropriate. Keep operation-specific arguments and stdio out of the factory.
 
 ## Host integration
 
@@ -12,6 +12,16 @@ Use the OMP 19.3.0 executable selected by the host. Build a command factory that
 `ProviderSetup` exposes `agent_dir: PathBuf` and `models: Vec<ModelChoice>`. A model choice serializes exactly three fields, `provider`, `id`, and `selector`. The endpoint URL stays out of the returned state. `CustomProvider` takes `base_url` and `model_id` as strings and `context_window` and `max_tokens` as `u32`. The key is a separate borrowed input and has no field in the returned state. Keep it in a masked field and clear the input buffer after save.
 
 For built-in providers, open a real terminal in the same workspace and invoke the same pinned executable with `login` under the same profile environment. Follow OMP's prompts and rerun inspection when it exits. `providers::login_command(&omp)` prepares the invocation for a caller already attached to an interactive terminal. A GUI process without a terminal should show the command or open a terminal through the host's terminal integration. For example, in PowerShell, run `& 'C:/path/to/omp.exe' login`.
+
+## Connection check
+
+`POST /v1/providers/check` takes the registered root and the exact selector from the catalog.
+
+    {"workspace_id":"…","root_id":"…","model":"provider/model","confirmed":true}
+
+A successful response is `{"ok":true,"model":"provider/model"}`. Confirmation should explain that the check sends a small model request and may incur provider charges. The check runs OMP in JSON print mode with a fixed prompt, a fixed system prompt, and a short runtime limit. It disables session persistence, automatic resume, tools, MCP, extensions, project instructions, skills, rules, title generation, OMP retry recovery, and model fallback. Success requires a completed response from the exact provider and model in the catalog. HTTP responses contain no generated text, provider endpoint, credential, or raw upstream diagnostic.
+
+The selected root determines the profile and engine for the catalog, custom provider lifecycle, and connection check. A WSL response reports the Linux agent path. For WSL writes, the GUI locates config files through the selected distro's UNC share after checking the Linux directory. It stages and replaces files inside the distro under the config owner, with mode `0600` and the replacement bytes on standard input. Linux paths that lack a safe UNC representation or private file permissions return an error.
 
 ## Configuration and credentials
 
@@ -30,3 +40,5 @@ The pinned upstream checkout defines these behaviors in `docs/models.md`, `packa
 Export the module with `pub mod providers;`. Add `serde_yaml_ng = "0.10"` and `url = "2"` as direct dependencies. The module uses the existing `fs2`, `serde`, `serde_json`, and `uuid` dependencies and the existing `tempfile` development dependency.
 
 Set `OMP_GUI_PROVIDER_TEST_OMP` to the absolute path to the pinned executable and run `cargo test providers::tests`. The executable test uses a temporary home and agent directory, a synthetic key, and a reserved example endpoint. It exercises empty setup, custom model registration, a real `rpc-ui` `get_state` response, key rotation, and removal.
+
+The connection test uses a disposable loopback synthetic provider and checks both a successful stream and a rejected request. With `OMP_GUI_PROVIDER_TEST_OMP` set, run `cargo test --lib pinned_omp_connection_check`.

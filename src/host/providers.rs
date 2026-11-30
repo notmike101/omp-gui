@@ -27,8 +27,28 @@ pub(super) struct Remove {
     confirmed: bool,
 }
 
-fn command(app: &App, target: Target) -> Result<impl Fn() -> Command + use<>> {
+#[derive(Deserialize)]
+pub(super) struct Check {
+    #[serde(flatten)]
+    target: Target,
+    model: String,
+    confirmed: bool,
+}
+
+enum EngineTarget {
+    Native { path: PathBuf, root: Root },
+    Wsl(Root),
+}
+
+fn selected(app: &App, target: Target) -> Result<EngineTarget> {
     let host = app.lock()?;
+    if host.stopping {
+        return Err(ApiError::conflict("Host is shutting down"));
+    }
+    let root = store::root(&host.db, &target.workspace_id, &target.root_id)?;
+    if root.wsl()?.is_some() {
+        return Ok(EngineTarget::Wsl(root));
+    }
     if let Some(error) = &host.engine.error {
         return Err(ApiError::conflict(error));
     }
@@ -37,13 +57,60 @@ fn command(app: &App, target: Target) -> Result<impl Fn() -> Command + use<>> {
         .path
         .clone()
         .ok_or_else(|| ApiError::conflict("OMP is unavailable"))?;
-    let root = store::root(&host.db, &target.workspace_id, &target.root_id)?;
-    let cwd = workspace::canonical_dir(&root.path)?;
-    Ok(move || {
-        let mut command = Command::new(&path);
-        workspace::hidden(&mut command).current_dir(&cwd);
-        command
-    })
+    Ok(EngineTarget::Native { path, root })
+}
+
+enum Operation {
+    Inspect,
+    Save(CustomProvider, String),
+    Remove,
+}
+
+impl EngineTarget {
+    fn check(self, model: &str) -> io::Result<()> {
+        match self {
+            Self::Native { path, root } => {
+                let cwd = workspace::canonical_dir(&root.path)?;
+                crate::providers::check_native(
+                    &|| {
+                        let mut command = Command::new(&path);
+                        command.current_dir(&cwd);
+                        command
+                    },
+                    model,
+                )
+            }
+            Self::Wsl(root) => crate::providers::WslOmp::new(&root)?.check_provider(model),
+        }
+    }
+
+    fn run(self, operation: Operation) -> io::Result<ProviderSetup> {
+        match self {
+            Self::Native { path, root } => {
+                let cwd = workspace::canonical_dir(&root.path)?;
+                let omp = || {
+                    let mut command = Command::new(&path);
+                    workspace::hidden(&mut command).current_dir(&cwd);
+                    command
+                };
+                match operation {
+                    Operation::Inspect => ProviderSetup::inspect(&omp),
+                    Operation::Save(provider, key) => {
+                        ProviderSetup::save_custom(&omp, &provider, &key)
+                    }
+                    Operation::Remove => ProviderSetup::remove_custom(&omp),
+                }
+            }
+            Self::Wsl(root) => {
+                let omp = crate::providers::WslOmp::new(&root)?;
+                match operation {
+                    Operation::Inspect => omp.inspect_providers(),
+                    Operation::Save(provider, key) => omp.change_provider(Some((&provider, &key))),
+                    Operation::Remove => omp.change_provider(None),
+                }
+            }
+        }
+    }
 }
 
 async fn run(
@@ -66,8 +133,8 @@ pub(super) async fn list(
     State(app): State<App>,
     Query(target): Query<Target>,
 ) -> Result<Json<Value>> {
-    let omp = command(&app, target)?;
-    run(move || ProviderSetup::inspect(&omp)).await
+    let omp = selected(&app, target)?;
+    run(move || omp.run(Operation::Inspect)).await
 }
 
 pub(super) async fn save(State(app): State<App>, Json(input): Json<Save>) -> Result<Json<Value>> {
@@ -76,7 +143,7 @@ pub(super) async fn save(State(app): State<App>, Json(input): Json<Save>) -> Res
             "Confirm changing the OMP user provider configuration",
         ));
     }
-    let omp = command(&app, input.target)?;
+    let omp = selected(&app, input.target)?;
     let _change = app.engine_update.try_lock().map_err(|_| {
         ApiError::conflict("An OMP installation or provider change is already running")
     })?;
@@ -86,7 +153,7 @@ pub(super) async fn save(State(app): State<App>, Json(input): Json<Save>) -> Res
         context_window: input.context_window,
         max_tokens: input.max_tokens,
     };
-    run(move || ProviderSetup::save_custom(&omp, &definition, &input.api_key)).await
+    run(move || omp.run(Operation::Save(definition, input.api_key))).await
 }
 
 pub(super) async fn remove(
@@ -96,9 +163,37 @@ pub(super) async fn remove(
     if !input.confirmed {
         return Err(ApiError::bad("Confirm removing the GUI-owned provider"));
     }
-    let omp = command(&app, input.target)?;
+    let omp = selected(&app, input.target)?;
     let _change = app.engine_update.try_lock().map_err(|_| {
         ApiError::conflict("An OMP installation or provider change is already running")
     })?;
-    run(move || ProviderSetup::remove_custom(&omp)).await
+    run(move || omp.run(Operation::Remove)).await
+}
+pub(super) async fn check(State(app): State<App>, Json(input): Json<Check>) -> Result<Json<Value>> {
+    if !input.confirmed {
+        return Err(ApiError::bad(
+            "Confirm a model request that may incur provider charges",
+        ));
+    }
+    let target = selected(&app, input.target)?;
+    let _change = app.engine_update.try_lock().map_err(|_| {
+        ApiError::conflict("An OMP installation or provider change is already running")
+    })?;
+    let model = input.model;
+    tokio::task::spawn_blocking(move || {
+        target.check(&model).map_err(|error| match error.kind() {
+            io::ErrorKind::InvalidInput => ApiError::bad(error.to_string()),
+            io::ErrorKind::TimedOut => ApiError(
+                StatusCode::GATEWAY_TIMEOUT,
+                "The provider connection check timed out".into(),
+            ),
+            _ => ApiError(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "OMP could not complete the provider connection check".into(),
+            ),
+        })?;
+        Ok(Json(json!({"ok": true, "model": model})))
+    })
+    .await
+    .map_err(|_| ApiError::internal("Provider connection worker stopped"))?
 }

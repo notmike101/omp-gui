@@ -1,6 +1,7 @@
 pub mod engine;
 pub mod host;
 pub mod install;
+mod management;
 pub mod providers;
 pub mod remote;
 pub mod terminal;

@@ -19,7 +19,7 @@ from host_e2e import Host, SyntheticModel, wait_for
 
 ORIGIN = "https://omp.example.test"
 PAIR = "/v1/remote/pairing"
-SCOPES = ["view", "create_sessions", "session_actions"]
+SCOPES = ["view", "create_sessions", "session_actions", "admin", "terminal"]
 PROMPT = {"message": "Show the fixture form using the ask tool, then answer."}
 
 
@@ -160,7 +160,13 @@ def exercise(host, desktop, env, root, port):
     second = action("prompt", PROMPT)
     assert phone(actions, "POST", second)[2]["accepted"]
     dialog = wait_for(lambda: next(iter(read_phone(events)["pending"]), None), "second OMP form")
-    assert local("/v1/remote/devices/" + device["id"], "DELETE")[0] == 200
+    device_path = "/v1/remote/devices/" + device["id"]
+    for scope, route in [("admin", "/v1/engine"), ("terminal", "/v1/terminals")]:
+        assert phone(route)[0] == 200
+        assert local(f"{device_path}/scopes/{scope}", "DELETE")[0] == 200
+        assert phone(route)[0] == 403
+        assert [pending["id"] for pending in read_phone(events)["pending"]] == [dialog["id"]]
+    assert local(device_path, "DELETE")[0] == 200
     assert phone("/v1/remote/me")[0] == 401
     assert phone(events)[0] == 401
     assert phone(actions, "POST", answer("revoked"))[0] == 401

@@ -291,8 +291,16 @@ fn receive(host: &mut Host, id: &str, generation: Uuid, event: EngineEvent) {
         }
         "response" if frame["command"] == "get_state" && frame["success"] == true => {
             let state = &frame["data"];
-            let path = state["sessionFile"].as_str().filter(|path| {
-                history_location(path, &live.environment).is_ok_and(|path| path.is_file())
+            let path = state["sessionFile"].as_str().and_then(|path| {
+                let physical = history_location(path, &live.environment).ok()?;
+                if !physical.is_file() {
+                    return None;
+                }
+                Some(if live.environment == "windows" {
+                    physical.to_string_lossy().into_owned()
+                } else {
+                    path.to_owned()
+                })
             });
             let model = state["model"]["provider"]
                 .as_str()
