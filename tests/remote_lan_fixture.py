@@ -1,0 +1,142 @@
+"""Provision a disposable OMP host and a LAN TLS proxy for manual Android acceptance."""
+
+import argparse
+import datetime as dt
+import http.client
+import http.server
+import ipaddress
+import json
+import os
+import socket
+import ssl
+import subprocess
+import threading
+from pathlib import Path
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import NameOID, ExtendedKeyUsageOID
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("bin_dir", type=Path, help="directory containing omp-host.exe and omp-gui.exe")
+parser.add_argument("omp", type=Path, help="pinned OMP executable")
+parser.add_argument("lan_ipv4", type=ipaddress.IPv4Address, help="assigned physical LAN address")
+parser.add_argument("scratch", type=Path, help="new directory for this test")
+args = parser.parse_args()
+private_lans = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+if not any(args.lan_ipv4 in ipaddress.IPv4Network(block) for block in private_lans):
+    parser.error("choose the workstation's private LAN IPv4 address")
+ip = str(args.lan_ipv4)
+engine = args.omp.resolve(strict=True)
+host_exe = (args.bin_dir / "omp-host.exe").resolve(strict=True)
+desktop_exe = (args.bin_dir / "omp-gui.exe").resolve(strict=True)
+
+from host_e2e import Host, SyntheticModel
+
+root = args.scratch.resolve()
+root.mkdir()
+
+home, agent, workspace = root/'home', root/'home'/'agent', root/'workspace'
+agent.mkdir(parents=True, exist_ok=True)
+workspace.mkdir(exist_ok=True)
+
+def certificate(label, ca=None, ca_key=None):
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, label)])
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    now = dt.datetime.now(dt.timezone.utc)
+    builder = (x509.CertificateBuilder().subject_name(name).issuer_name(ca.subject if ca else name)
+        .public_key(key.public_key()).serial_number(x509.random_serial_number())
+        .not_valid_before(now-dt.timedelta(hours=1)).not_valid_after(now+dt.timedelta(days=2))
+        .add_extension(x509.BasicConstraints(ca=ca is None, path_length=0 if ca is None else None), critical=True)
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False))
+    if ca:
+        builder = builder.add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.IPv4Address(ip))]), critical=False)
+        builder = builder.add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+    return builder.sign(ca_key or key, hashes.SHA256()), key
+
+ca, ca_key = certificate('OMP disposable LAN acceptance CA')
+leaf, leaf_key = certificate(ip, ca, ca_key)
+(root/'OMP-LAN-acceptance-CA.crt').write_bytes(ca.public_bytes(serialization.Encoding.DER))
+(root/'ca.pem').write_bytes(ca.public_bytes(serialization.Encoding.PEM))
+(root/'leaf.pem').write_bytes(leaf.public_bytes(serialization.Encoding.PEM))
+(root/'leaf.key').write_bytes(leaf_key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+class Proxy(http.server.BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+    def log_message(self, *args): pass
+    def do_GET(self): self.forward()
+    def do_POST(self): self.forward()
+    def do_PATCH(self): self.forward()
+    def do_DELETE(self): self.forward()
+    def forward(self):
+        if self.headers.get('Host') != authority:
+            self.send_error(421)
+            return
+        length = int(self.headers.get('Content-Length', '0'))
+        if length < 0 or length > 2*1024*1024:
+            self.send_error(413)
+            return
+        headers = {key:self.headers[key] for key in ('Cookie','Origin','Content-Type','Accept') if key in self.headers}
+        headers.update({'Host':authority,'X-Forwarded-Proto':'https'})
+        with http.client.HTTPConnection('127.0.0.1', remote_port, timeout=12) as conn:
+            try:
+                conn.request(self.command,self.path,body=self.rfile.read(length) if length else None,headers=headers)
+                res = conn.getresponse()
+                body = res.read()
+            except OSError:
+                self.send_error(502)
+                return
+        self.send_response(res.status)
+        for key, value in res.getheaders():
+            if key.lower() not in {'connection','transfer-encoding','content-length','server','date'}:
+                self.send_header(key,value)
+        self.send_header('Content-Length',str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+with http.server.ThreadingHTTPServer((ip, 0),Proxy) as proxy, http.server.ThreadingHTTPServer(('127.0.0.1',0),SyntheticModel) as model:
+    authority = f'{ip}:{proxy.server_port}'
+    origin = 'https://'+authority
+    with socket.socket() as free:
+        free.bind(('127.0.0.1',0))
+        remote_port = free.getsockname()[1]
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(root/'leaf.pem',root/'leaf.key')
+    proxy.socket = context.wrap_socket(proxy.socket,server_side=True)
+    (agent/'models.yml').write_text(f"""providers:
+  fixture:
+    baseUrl: http://127.0.0.1:{model.server_port}/v1
+    api: openai-completions
+    apiKey: fixture-only
+    models:
+      - id: fixture-model
+        name: Fixture Model
+        contextWindow: 32768
+        maxTokens: 1024
+""",encoding='utf-8')
+    baseline = {'SYSTEMROOT','WINDIR','COMSPEC','PATH','PATHEXT','SYSTEMDRIVE'}
+    env = {key:value for key,value in os.environ.items() if key.upper() in baseline}
+    env.update({name:str(home) for name in ('HOME','USERPROFILE','APPDATA','LOCALAPPDATA','TEMP','TMP')})
+    env.update(OMP_GUI_OMP=str(engine),PI_CODING_AGENT_DIR=str(agent),OMP_GUI_DATA_DIR=str(root/'gui'),OMP_REMOTE_ORIGIN=origin,OMP_REMOTE_PORT=str(remote_port))
+    threading.Thread(target=model.serve_forever,daemon=True).start()
+    host = Host(host_exe, env, workspace)
+    threading.Thread(target=proxy.serve_forever, daemon=True).start()
+    desktop = None
+    try:
+        host.request('/v1/workspaces',{'project':'Synthetic LAN','name':'Android acceptance','paths':[str(workspace)]})
+        desktop = subprocess.Popen([desktop_exe], cwd=workspace, env=env)
+        (root/'ready.json').write_text(json.dumps({'origin':origin,'pid':desktop.pid,'host':host.process.pid,'remote_port':remote_port}))
+        print(f'LAN proxy ready at {origin}', flush=True)
+        print("Android user CA:", root / "OMP-LAN-acceptance-CA.crt", flush=True)
+        threading.Event().wait()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if desktop and desktop.poll() is None:
+            desktop.terminate()
+            desktop.wait(timeout=10)
+        try:
+            host.close()
+        finally:
+            host.kill()
+        proxy.shutdown()
+        model.shutdown()

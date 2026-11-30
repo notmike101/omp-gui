@@ -137,3 +137,28 @@ main { max-width: 80rem; margin: 0 auto; padding: 1rem; }
   .panel { padding: .85rem; }
   input, textarea, select { font-size: 1rem; }
 }
+#edit-roots { display: grid; gap: .6rem; }
+#edit-roots fieldset { display: grid; gap: .5rem; margin: 0; min-width: 0; border: 1px solid var(--line); border-radius: 8px; }
+#edit-roots label, #history-tree { display: grid; gap: .35rem; }
+#root-history-results, #root-history-status, #history-status, #history-transcript, #history-pages, #history-tree { margin-top: .6rem; }
+#workspace-edit-status, #composer-status { color: #ffd69b; }
+#attachments li { display: flex; align-items: center; justify-content: space-between; gap: .6rem; }
+#attachments span, .history-entries li { overflow-wrap: anywhere; }
+.history-entries { max-height: 18rem; overflow: auto; padding-inline-start: 1.5rem; }
+#management-status { white-space: pre-wrap; }
+#management-resources { margin-bottom: .75rem; }
+#engine-release-result a { color: var(--accent); }
+#editor-line { width: 7rem; }
+.queued-message { display: grid; gap: .4rem; }
+.queued-message p { white-space: pre-wrap; }
+#review-file-diffs, #providers-catalog { display: grid; gap: .55rem; }
+#review-file-diffs { margin-top: .6rem; }
+#review-file-diffs > p { font-family: Consolas, monospace; color: var(--muted); }
+#review-overview h2 { margin: .65rem 0 .3rem; }
+.diff-split { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); max-height: 35rem; overflow: auto; border: 1px solid var(--line); }
+.diff-split code { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; padding: .15rem .35rem; }
+.diff-split code:nth-child(even) { border-left: 1px solid var(--line); }
+.diff-remove { background-color: #46252b; }
+.diff-add { background-color: #1c3b32; }
+#providers-status, #review-status, #file-search-status { color: var(--muted); }
+.diff-legend { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); color: var(--muted); font-size: .85rem; }

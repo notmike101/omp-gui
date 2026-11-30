@@ -5,8 +5,12 @@ const tabs = [...document.querySelectorAll("[data-view]")];
 const state = {
   device: null, workspaces: [], sessions: [], active: null,
   workspace: "", root: "", view: "session", fileStack: [],
-  projectRead: 0, pairPoll: 0, capabilities: null, engineBusy: false, reviewToken: null, environments: [],
-  worktreeRequests: new Map(),
+  projectRead: 0, pairPoll: 0, capabilities: null, engineBusy: false, environments: [],
+  adminEpoch: 0, providerRead: 0, providerBusy: false, providerCatalog: null,
+  review: null, fileReview: null, reviewBusy: false, searchRead: 0,
+  worktreeRequests: new Map(), drafts: new Map(), forks: new Map(),
+  refreshRead: 0, workspaceEdit: null, historyRead: 0, managementRead: 0, resourceRead: 0,
+  openedResource: null, managementBusy: false, releaseRead: 0, previewFile: "",
 };
 let terminalView;
 let invitation = new URLSearchParams(location.hash.slice(1)).get("pair");
@@ -26,8 +30,13 @@ const button = (label, click) => {
 const has = (scope) => state.device?.scopes.includes(scope);
 const supports = (capability) => !state.capabilities || state.capabilities.includes(capability);
 const encode = encodeURIComponent;
+const imageTypes = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+const maxImageBytes = 680 * 1024;
+const maxImages = 4;
+const maxActionBytes = 1024 * 1024 - 512;
 const workspace = () => state.workspaces.find(({id}) => id === state.workspace);
 const root = () => workspace()?.roots.find(({id}) => id === state.root);
+const workspacePath = (id) => `/v1/workspaces/${encode(id)}`;
 const sessionPath = (id) => `/v1/sessions/${encode(id)}`;
 const rootPath = () => `/v1/workspaces/${encode(state.workspace)}/roots/${encode(state.root)}`;
 
@@ -38,13 +47,13 @@ class HttpError extends Error {
   }
 }
 
-async function api(path, method = "GET", body) {
+async function api(path, method = "GET", body, timeout = 15000) {
   const response = await fetch(path, {
     method, credentials: "same-origin", cache: "no-store", redirect: "error",
     headers: body === undefined ? {Accept: "application/json"} :
       {Accept: "application/json", "Content-Type": "application/json"},
     body: body === undefined ? undefined : JSON.stringify(body),
-    signal: AbortSignal.timeout(15000),
+    signal: AbortSignal.timeout(timeout),
   });
   if (response.status === 204) return;
   const payload = await response.json().catch(() => null);
@@ -90,8 +99,20 @@ function showPair(message = "") {
   state.environments = [];
   state.workspace = state.root = "";
   state.fileStack = [];
-  state.reviewToken = null;
+  resetReview();
+  resetFileSearch();
   state.worktreeRequests.clear();
+  for (const draft of state.drafts.values()) clearTimeout(draft.timer);
+  state.drafts.clear();
+  state.forks.clear();
+  state.refreshRead++;
+  $("session-search").value = "";
+  resetWorkspaceEdit();
+  resetRootHistory();
+  resetSessionHistory();
+  resetAdminPanels();
+  renderQueue();
+  renderDraft();
   state.projectRead++;
   state.pairPoll++;
   terminalView?.reset();
@@ -100,7 +121,7 @@ function showPair(message = "") {
     "workspace", "root", "context-roots", "file-entries", "file-text", "file-path",
     "branch", "git-status", "diff", "staged", "engine-details", "worktree-list"]) $(id).replaceChildren();
   for (const id of ["session-form", "workspace-form", "composer", "rename-form", "model-form",
-    "thinking-form", "review-form", "metadata-form"]) $(id).reset();
+    "thinking-form", "metadata-form"]) $(id).reset();
   $("session-metadata").open = false;
   $("connection").textContent = "Unpaired";
   $("pair").hidden = $("pair-form").hidden = false;
@@ -142,16 +163,22 @@ async function openDevice(device) {
   $("pair").hidden = true;
   $("pair-code").textContent = $("pair-status").textContent = "";
   $("workbench").hidden = $("sign-out").hidden = false;
-  $("connection").textContent = device.name;
+  $("connection").textContent = `${device.name} · ${location.host}`;
   state.view = "session";
   renderNavigation();
   renderSession();
+  await loadDeviceWorkspace(device);
+}
+
+async function loadDeviceWorkspace(device) {
   if (!has("view")) {
     $("engine").textContent = "Workspace and session lists require View access.";
     renderNavigation();
     return;
   }
   const hello = await api("/v1/hello");
+  if (hello.version !== 1) throw new Error("This workbench requires host protocol v1.");
+  if (state.device !== device || !has("view")) return;
   state.capabilities = hello.capabilities;
   $("engine").textContent = hello.engine?.error || (hello.engine?.version ?
     `OMP ${hello.engine.version}` : "OMP host connected");
@@ -168,7 +195,45 @@ async function openDevice(device) {
 async function checkDevice(device) {
   if (state.device !== device) return;
   try {
-    await api("/v1/remote/me");
+    const current = await api("/v1/remote/me");
+    if (state.device !== device) return;
+    if (device.id && current.id !== device.id) {
+      showPair();
+      await openDevice(current);
+      return;
+    }
+    const previous = new Set(device.scopes);
+    if (current.scopes.length !== previous.size || current.scopes.some((scope) => !previous.has(scope))) {
+      device.scopes.splice(0, device.scopes.length, ...current.scopes);
+      if (previous.has("admin") && !has("admin")) resetAdminPanels();
+      if (previous.has("terminal") && !has("terminal")) terminalView?.reset();
+      if (previous.has("review") && !has("review")) {
+        state.projectRead++;
+        resetReview();
+        $("worktree-list").replaceChildren();
+      } else if (state.review) {
+        renderReview(state.review);
+      }
+      if (previous.has("files") && !has("files")) {
+        state.projectRead++;
+        state.fileStack = [];
+        resetFileEditor();
+        resetFileSearch();
+        for (const id of ["file-entries", "file-text", "file-path"]) $(id).replaceChildren();
+      }
+      if (previous.has("view") && !has("view")) {
+        state.refreshRead++;
+        state.workspaces = state.sessions = [];
+        selectRoot("", "", false);
+        for (const draft of state.drafts.values()) clearTimeout(draft.timer);
+        state.drafts.clear();
+        $("engine").textContent = "Workspace and session lists require View access.";
+      } else if (!previous.has("view") && has("view")) {
+        await loadDeviceWorkspace(device);
+      }
+      renderNavigation();
+      renderSession();
+    }
   } catch (error) {
     if (state.device === device && error.status === 401) showPair("This device’s access expired or was revoked.");
   }
@@ -184,11 +249,12 @@ function options(select, rows, chosen, empty) {
 async function refresh() {
   if (!has("view")) return;
   const device = state.device;
+  const request = ++state.refreshRead;
   const [workspaces, sessions] = await Promise.all([
     supports("workspaces") ? api("/v1/workspaces") : [],
     supports("sessions") ? api("/v1/sessions") : [],
   ]);
-  if (state.device !== device) return;
+  if (state.device !== device || request !== state.refreshRead) return;
   state.workspaces = workspaces;
   state.sessions = sessions;
   if (state.root && !root()) {
@@ -200,7 +266,9 @@ async function refresh() {
   const current = sessions.find(({id}) => id === state.active?.id);
   if (current) applyMetadata(current);
   renderNavigation();
-  if (state.view !== "session") await loadProject(state.view, state.fileStack);
+  if (state.view === "management") await loadManagement();
+  else if (state.view === "providers") await loadProviders();
+  else if (["review", "files", "worktrees"].includes(state.view)) await loadProject(state.view, state.fileStack);
 }
 
 function renderNavigation() {
@@ -212,6 +280,9 @@ function renderNavigation() {
   options($("context-roots"), roots.filter((row) => row.id !== state.root)
     .map((row) => [row.id, row.path]), "", "");
   $("new-workspace").hidden = !(has("create_workspaces") && supports("workspaces"));
+  $("edit-workspace").hidden = !(workspace() && has("create_workspaces") && supports("workspaces"));
+  $("session-search-field").hidden = !(has("view") && supports("sessions"));
+  $("root-history").hidden = !(root() && has("view") && supports("sessions"));
   $("new-session").hidden = !(root() && has("create_sessions") && supports("sessions"));
   const source = root();
   $("create-worktree").hidden = !(has("review_write") && source &&
@@ -226,22 +297,221 @@ function renderNavigation() {
 function renderEnvironment() {
   const field = $("workspace-environment");
   $("workspace-environment-field").hidden = !state.environments.length;
-  options(field, [["windows", "Windows"], ...state.environments.map((distro) =>
-    [`wsl:${distro.name}`, `WSL · ${distro.name}`])], field.value, "");
+  options(field, environmentOptions(field.value), field.value, "");
+  for (const select of $("edit-roots").querySelectorAll("select")) {
+    options(select, environmentOptions(select.value), select.value, "");
+  }
+}
+
+function environmentOptions(current) {
+  const rows = [["windows", "Windows"], ...state.environments.map((distro) =>
+    [`wsl:${distro.name}`, `WSL · ${distro.name}`])];
+  if (current && !rows.some(([id]) => id === current)) rows.push([current, current]);
+  return rows;
+}
+
+function setStatus(id, message = "") {
+  $(id).textContent = message;
+  $(id).hidden = !message;
+}
+
+function resetWorkspaceEdit() {
+  state.workspaceEdit = null;
+  $("edit-workspace").open = false;
+  $("workspace-edit-form").reset();
+  $("edit-roots").replaceChildren();
+  setStatus("workspace-edit-status");
+}
+
+function addEditRoot({id, path = "", environment = "windows"} = {}) {
+  const row = elem("fieldset");
+  row.append(elem("legend"));
+  if (id) row.dataset.rootId = id;
+  const pathLabel = elem("label", "Host path");
+  const pathInput = elem("input");
+  pathInput.required = true;
+  pathInput.value = path;
+  pathInput.autocomplete = "off";
+  pathLabel.append(pathInput);
+  const environmentLabel = elem("label", "Environment");
+  const select = elem("select");
+  options(select, environmentOptions(environment), environment, "");
+  environmentLabel.append(select);
+  const controls = elem("div");
+  controls.className = "actions";
+  const rootButton = (name, click) => {
+    const control = elem("button", name);
+    control.type = "button";
+    control.addEventListener("click", click);
+    return control;
+  };
+  const up = rootButton("Up", () => {
+    if (row.previousElementSibling) row.after(row.previousElementSibling);
+    updateEditRoots();
+    (up.disabled ? down : up).focus();
+  });
+  const down = rootButton("Down", () => {
+    if (row.nextElementSibling) row.before(row.nextElementSibling);
+    updateEditRoots();
+    (down.disabled ? up : down).focus();
+  });
+  const remove = rootButton("Remove", () => {
+    const next = row.nextElementSibling || row.previousElementSibling;
+    row.remove();
+    updateEditRoots();
+    (next?.querySelector("input") || $("add-root")).focus();
+  });
+  controls.append(up, down, remove);
+  row.append(pathLabel, environmentLabel, controls);
+  $("edit-roots").append(row);
+  updateEditRoots();
+  return pathInput;
+}
+
+function updateEditRoots() {
+  const rows = [...$("edit-roots").children];
+  rows.forEach((row, index) => {
+    row.querySelector("legend").textContent = `Root ${index + 1}`;
+    const [up, down, remove] = row.querySelectorAll("button");
+    up.disabled = index === 0;
+    down.disabled = index === rows.length - 1;
+    up.setAttribute("aria-label", `Move root ${index + 1} up`);
+    down.setAttribute("aria-label", `Move root ${index + 1} down`);
+    remove.setAttribute("aria-label", `Remove root ${index + 1}`);
+  });
+  $("add-root").disabled = rows.length >= 32;
+}
+
+async function saveWorkspace() {
+  const before = state.workspaceEdit;
+  if (!before) return;
+  const device = state.device;
+  const form = $("workspace-edit-form");
+  const roots = [...$("edit-roots").children].map((row) => ({
+    ...(row.dataset.rootId ? {id: row.dataset.rootId} : {}),
+    path: row.querySelector("input").value.trim(),
+    environment: row.querySelector("select").value,
+  }));
+  const project = $("edit-project").value.trim();
+  const name = $("edit-name").value.trim();
+  if (!project || !name || roots.some(({path}) => !path)) {
+    setStatus("workspace-edit-status", "Enter the project name, workspace name, and a path for each root.");
+    return;
+  }
+  const patch = {expected: before.revision, project, name, roots};
+  form.inert = true;
+  setStatus("workspace-edit-status");
+  try {
+    const updated = await api(workspacePath(before.id), "PATCH", patch);
+    if (state.device !== device) return;
+    state.refreshRead++;
+    state.workspaces = state.workspaces.map((row) => row.id === updated.id ? updated : row);
+    if (state.workspace === updated.id) {
+      const oldRoot = before.roots.find(({id}) => id === state.root);
+      const nextRoot = root();
+      if (oldRoot && (!nextRoot || oldRoot.path !== nextRoot.path || oldRoot.environment !== nextRoot.environment)) {
+        selectRoot(updated.id, nextRoot?.id || updated.roots[0]?.id || "", false);
+      }
+    }
+    await refresh();
+    if (state.workspaceEdit === before) resetWorkspaceEdit();
+  } catch (error) {
+    if (state.workspaceEdit !== before || error.status === 401) throw error;
+    setStatus("workspace-edit-status", error.message);
+    if (error.status === 409) await refresh();
+  } finally {
+    form.inert = false;
+  }
 }
 
 function renderSessionList() {
-  const available = state.sessions.filter((session) =>
-    session.workspace_id === state.workspace && session.root_id === state.root);
-  $("sessions").replaceChildren(...available.map((session) => {
-    const entry = button(session.name, () => selectSession(session));
+  const query = $("session-search").value.trim().toLowerCase();
+  const terms = query.split(/\s+/);
+  const rows = state.sessions.filter((session) => {
+    if (!query) return session.workspace_id === state.workspace && session.root_id === state.root;
+    const owner = state.workspaces.find(({id}) => id === session.workspace_id);
+    const text = [session.name, session.cwd, session.model, owner?.name, owner?.project,
+      session.archived ? "archived" : "", session.pinned ? "pinned" : ""].join(" ").toLowerCase();
+    return terms.every((term) => text.includes(term));
+  });
+  $("sessions").replaceChildren(...rows.map((session) => {
+    const entry = button(session.name, () => openSession(session));
     entry.setAttribute("aria-pressed", String(state.active?.id === session.id));
-    const status = [session.pinned && "Pinned", session.archived ? "Archived" : session.status];
-    entry.append(elem("span", ` · ${status.filter(Boolean).join(" · ")}`));
-    entry.lastChild.className = "muted";
+    const status = [session.pinned && "Pinned", session.archived ? "Archived" : session.status,
+      query && session.cwd].filter(Boolean);
+    if (status.length) {
+      const detail = elem("span", ` · ${status.join(" · ")}`);
+      detail.className = "muted";
+      entry.append(detail);
+    }
     return entry;
   }));
-  if (!available.length && has("view")) $("sessions").append(elem("p", "No sessions in this root."));
+  if (!rows.length && has("view")) {
+    $("sessions").append(elem("p", query ? "No matching sessions." : "No sessions in this root."));
+  }
+}
+
+function resetRootHistory() {
+  state.historyRead++;
+  $("root-history").open = false;
+  $("root-history-form").reset();
+  $("root-history-results").replaceChildren();
+  setStatus("root-history-status");
+}
+
+async function loadRootHistory() {
+  if (!root()) return;
+  const request = ++state.historyRead;
+  const device = state.device;
+  const target = {workspace_id: state.workspace, root_id: state.root};
+  const query = $("root-history-search").value.trim();
+  const result = await api(`${rootPath()}/sessions?${new URLSearchParams({q: query})}`);
+  if (request !== state.historyRead) return;
+  const rows = result.sessions || [];
+  $("root-history-results").replaceChildren(...rows.map((row) => {
+    const name = row.name || "Untitled session";
+    const imported = Boolean(row.imported_id);
+    const entry = button(`${imported ? "Open" : "Import"} ${name}`, async () => {
+      let session;
+      if (row.imported_id) {
+        session = state.sessions.find(({id}) => id === row.imported_id);
+        if (!session) {
+          await refresh();
+          session = state.sessions.find(({id}) => id === row.imported_id);
+        }
+        if (!session) throw new Error("The imported session is no longer available.");
+      } else {
+        session = await api("/v1/sessions", "POST", {...target, name, resume: row.path});
+        if (state.device !== device) return;
+        state.sessions = [session, ...state.sessions.filter(({id}) => id !== session.id)];
+        if (request === state.historyRead) {
+          row.imported_id = session.id;
+          entry.textContent = `Open ${name}`;
+        }
+      }
+      if (request === state.historyRead && state.device === device) openSession(session);
+    });
+    if (!imported && !has("create_sessions")) entry.disabled = true;
+    const date = new Date(typeof row.updated === "number" ? row.updated * 1000 : row.updated);
+    if (row.updated && !Number.isNaN(date.valueOf())) {
+      const updated = elem("span", ` · ${date.toLocaleString()}`);
+      updated.className = "muted";
+      entry.append(updated);
+    }
+    return entry;
+  }));
+  setStatus("root-history-status", result.truncated ? "The host returned a partial history list." :
+    rows.length ? "" : "No OMP history found for this root.");
+}
+
+function openSession(session) {
+  state.view = "session";
+  const owner = state.workspaces.find(({id}) => id === session.workspace_id);
+  const target = owner?.roots.find(({id}) => id === session.root_id) || owner?.roots[0];
+  if (owner && (state.workspace !== owner.id || state.root !== (target?.id || ""))) {
+    selectRoot(owner.id, target?.id || "");
+  }
+  selectSession(session);
 }
 
 function renderView() {
@@ -251,6 +521,8 @@ function renderView() {
     worktrees: Boolean(workspace() && has("review")),
     files: Boolean(root() && has("files") && supports("files")),
     engine: has("admin"),
+    providers: Boolean(has("admin") && root() && supports("providers")),
+    management: Boolean(has("admin") && root() && supports("management")),
     terminal: has("terminal"),
   };
   if (!available[state.view]) state.view = "session";
@@ -262,22 +534,35 @@ function renderView() {
   }
 }
 
-function selectRoot(workspaceId, rootId) {
-  if (workspaceId !== state.workspace) $("worktree-list").replaceChildren();
+function selectRoot(workspaceId, rootId, load = true) {
+  if (workspaceId !== state.workspace) {
+    $("worktree-list").replaceChildren();
+    resetWorkspaceEdit();
+  }
+  resetRootHistory();
+  resetSessionHistory();
+  resetManagement();
+  resetRelease();
+  resetProviders();
+  resetFileSearch();
   state.workspace = workspaceId;
   state.root = rootId;
   state.fileStack = [];
-  state.reviewToken = null;
-  $("review-form").hidden = true;
-  $("review-form").reset();
+  resetReview();
+  resetFileEditor();
+  renderQueue();
   state.projectRead++;
   state.active = null;
+  renderDraft();
   renderNavigation();
   renderSession();
-  if (["review", "files", "worktrees"].includes(state.view)) return loadProject(state.view);
+  if (load && state.view === "management") return loadManagement();
+  if (load && state.view === "providers") return loadProviders();
+  if (load && ["review", "files", "worktrees"].includes(state.view)) return loadProject(state.view);
 }
 
 function selectSession(session) {
+  $("provider-key").value = "";
   state.view = "session";
   renderView();
   if (state.active?.id === session.id) return;
@@ -285,9 +570,17 @@ function selectSession(session) {
     ...session, cursor: 0, epoch: null, messages: [], live: new Map(), dialogs: new Map(),
     events: [], pendingActions: new Map(), attached: undefined, gap: false, actionStatus: "",
     models: [], commands: [], initialState: true, recovering: false,
+    historyRequest: null, pageCursors: [null], historyIndex: 0,
   };
+  if (!state.drafts.has(session.id)) {
+    state.drafts.set(session.id, {text: "", files: [], mode: "prompt", status: "", sending: false,
+      saved: null, dirty: false, draftStatus: "", conflict: false, syncing: false, unavailable: false});
+  }
+  active.draft = state.drafts.get(session.id);
   state.active = active;
-  $("composer").reset();
+  resetSessionHistory();
+  renderQueue();
+  renderDraft();
   $("rename").value = session.name;
   $("metadata-name").value = session.name;
   $("session-metadata").open = false;
@@ -298,6 +591,7 @@ function selectSession(session) {
   renderSessionList();
   renderSession();
   poll(active);
+  if (has("session_actions") && !active.archived) run(() => syncDraft(active, "read"));
 }
 
 async function poll(active) {
@@ -315,18 +609,33 @@ async function poll(active) {
       active.live.clear();
       active.dialogs.clear();
       active.pendingActions.clear();
+      active.historyRequest = active.queueRequest = null;
+      resetSessionHistory();
       active.recovering = false;
       $("extensions").replaceChildren();
     }
+    if (active.draft.submission?.epoch && page.epoch !== active.draft.submission.epoch) {
+      active.draft.sending = false;
+      active.draft.submission = null;
+      active.draft.status = "The host restarted. Check the transcript before sending again.";
+      renderDraft();
+    }
+    const fork = state.forks.get(active.id);
+    if (fork?.epoch && page.epoch !== fork.epoch) state.forks.delete(active.id);
     active.epoch = page.epoch || null;
     active.status = page.status;
     active.attached = page.attached;
+    if (!page.attached && active.queue) {
+      active.queue = null;
+      renderQueue();
+    }
     active.gap = active.gap || page.gap;
     if (page.gap) active.live.clear();
     let changed = Boolean(epochChanged || page.gap);
     for (const row of page.events) {
       if (row.seq > active.cursor) {
         applyEvent(active, row.event);
+        if (state.active !== active) return;
         active.events.push(row);
         changed = true;
       }
@@ -410,16 +719,37 @@ function applyEvent(active, event) {
     if (event.method === "cancel") active.dialogs.delete(event.targetId);
     else if (event.method === "notify") active.actionStatus = event.message;
     else if (event.method === "set_editor_text" && !$("message").value && !active.initialState) {
-      $("message").value = event.text || "";
+      setDraftText(active, event.text || "", false);
     } else noteDialog(active, event);
   } else if (event.type === "host_dialog_resolved") {
     active.dialogs.delete(event.id);
     active.actionStatus = "Extension response delivered.";
+  } else if (event.type === "queue_update") {
+    active.queue = event;
+    renderQueue(active);
   } else if (event.type === "prompt_result") {
     active.actionStatus = event.status === "error" ? event.error?.message || "Prompt failed." :
       event.status === "aborted" ? "Prompt stopped." : "Prompt completed.";
   } else if (event.type === "extension_error") {
     active.actionStatus = event.error || "Extension failed";
+  } else if (event.type === "host_session_forked" && event.session && isCurrentFork(active, event)) {
+    state.forks.delete(active.id);
+    const row = event.session;
+    state.sessions = [row, ...state.sessions.filter(({id}) => id !== row.id)];
+    openSession(row);
+  } else if (event.type === "host_protocol_error" && active.historyRequest) {
+    const request = active.pendingActions.get(active.historyRequest);
+    active.pendingActions.delete(active.historyRequest);
+    active.historyRequest = null;
+    if (request?.action === "get_tree") {
+      run(() => requestHistory("get_entries", {}, 0, true));
+    } else if (!state.forks.has(active.id)) {
+      setStatus("history-status", event.message || "OMP returned an unreadable history response.");
+    }
+  } else if (event.type === "host_fork_error" && isCurrentFork(active, event)) {
+    state.forks.delete(active.id);
+    active.historyRequest = null;
+    setStatus("history-status", event.message || "The host could not register the fork.");
   } else if (event.type === "model_changed") {
     active.model = event.model || active.model;
   } else if (event.type === "response") {
@@ -427,11 +757,30 @@ function applyEvent(active, event) {
   }
 }
 
+function isCurrentFork(active, event) {
+  return state.forks.get(active.id)?.id === event.id && Boolean(event.id);
+}
+
 function handleResponse(active, event) {
   const request = active.pendingActions.get(event.id);
   active.pendingActions.delete(event.id);
   if (event.command === "get_messages") active.recovering = false;
+  if (active.queueRequest && active.queueRequest === event.id) {
+    active.queueRequest = null;
+    renderQueue(active);
+  }
+  if (active.draft.submission && active.draft.submission.id === event.id) {
+    finishPrompt(active, active.draft.submission, event);
+  }
+  if (request?.history) {
+    handleHistoryResponse(active, request, event);
+  } else if (event.command === "fork" && isCurrentFork(active, event) &&
+      (event.success === false || event.data === false || event.data?.cancelled)) {
+    state.forks.delete(active.id);
+    setStatus("history-status", event.error || "Fork cancelled.");
+  }
   if (event.success === false) {
+    if (queueActions.includes(event.command)) setStatus("queue-status", event.error || "OMP rejected the queue action.");
     active.actionStatus = `${event.command}: ${event.error}`;
     return;
   }
@@ -458,10 +807,14 @@ function handleResponse(active, event) {
     active.commands = data?.commands || data || [];
     $("commands").replaceChildren(...active.commands.map((command) =>
       button(`/${command.name}${command.description ? ` · ${command.description}` : ""}`, () => {
-        $("message").value = `/${command.name} `;
+        setDraftText(active, `/${command.name} `);
         $("message").focus();
       })));
   } else if (event.command === "get_state") {
+    if (data?.queuedMessages) {
+      active.queue = data.queuedMessages;
+      renderQueue(active);
+    }
     active.model = data?.model;
     if (data?.thinkingLevel) setThinking(data.thinkingLevel);
   } else if (event.command === "set_model") {
@@ -474,6 +827,12 @@ function handleResponse(active, event) {
     const row = state.sessions.find(({id}) => id === active.id);
     if (row) row.name = active.name;
     renderSessionList();
+  }
+  if (request?.queue && queueActions.includes(event.command)) {
+    const status = event.command === "remove_queued_message" ? (data?.removed ? "Removed from queue." : "That message has left the queue.") :
+      event.command === "promote_queued_message" ? (data?.promoted ? "Moved to steering." : "That follow-up has left the queue.") :
+      (data?.aborted ? "Stopped the current work and delivered the queue." : "No work was stopped.");
+    setStatus("queue-status", status);
   }
   if (request && event.command !== "prompt") active.actionStatus = `${event.command.replaceAll("_", " ")} completed.`;
 }
@@ -495,6 +854,8 @@ function renderSession(changed = true) {
   const writable = Boolean(active && has("session_actions"));
   $("session-controls").hidden = !writable || active.archived;
   $("session-metadata").hidden = !writable;
+  $("session-history").hidden = !writable || !supports("sessions");
+  renderHistoryControls(active);
   $("pin-session").textContent = active?.pinned ? "Unpin" : "Pin";
   $("archive-session").textContent = active?.archived ? "Restore" : "Archive";
   $("archive-session").hidden = !active?.archived && !supports("detach");
@@ -511,19 +872,239 @@ function renderSession(changed = true) {
   if (changed) {
     const list = $("messages");
     const stick = list.scrollHeight - list.scrollTop - list.clientHeight < 36;
-    const rows = (active?.messages || []).slice(-150).flatMap((row) => {
-      const content = blockText(row);
-      if (!content) return [];
-      const article = elem("article");
-      article.className = row.role === "user" ? "message user" : "message";
-      article.append(elem("strong", row.role === "assistant" ? "OMP" : row.role || "Message"), elem("p", content));
-      return [article];
-    });
-    list.replaceChildren(...rows);
+    renderMessages(list, (active?.messages || []).slice(-150));
     if (stick) list.scrollTop = list.scrollHeight;
     renderEventLog();
   }
   renderDialogs(active);
+}
+
+const queueActions = ["remove_queued_message", "promote_queued_message", "abort_and_deliver_queue"];
+
+function renderQueue(active) {
+  const {steering = [], followUp = [], liveSteered = 0} = active?.queue || {};
+  const count = steering.length + followUp.length;
+  $("prompt-queue").hidden = !(count || liveSteered || $("queue-status").textContent);
+  $("deliver-queue").disabled = !count || Boolean(active?.queueRequest);
+  $("queue-summary").textContent = `Queued messages (${count + liveSteered})`;
+  if (!active) {
+    $("prompt-queue").hidden = true;
+    $("prompt-queue").open = false;
+    setStatus("queue-status");
+  }
+  const entries = [];
+  for (const [queue, messages] of [["steering", steering], ["followUp", followUp]]) {
+    for (const message of messages) {
+      const row = elem("div");
+      row.className = "queued-message";
+      const controls = elem("div");
+      controls.className = "actions";
+      const remove = button("Remove", () => queueAction("remove_queued_message", {queue, message}, active));
+      controls.append(remove);
+      if (queue === "followUp") {
+        controls.append(button("Move to steering", () => queueAction("promote_queued_message", {message}, active)));
+      }
+      for (const control of controls.children) control.disabled = Boolean(active.queueRequest);
+      row.append(elem("p", `${queue === "steering" ? "Steering" : "Follow-up"} · ${message || "[Image]"}`), controls);
+      entries.push(row);
+    }
+  }
+  if (liveSteered) {
+    entries.push(elem("p", `${liveSteered} steering ${liveSteered === 1 ? "message is" : "messages are"} being delivered.`));
+  }
+  $("queue-entries").replaceChildren(...entries);
+}
+
+async function queueAction(action, data = {}, active = state.active) {
+  if (!active || active !== state.active || active.queueRequest) return;
+  setStatus("queue-status", "Waiting for OMP…");
+  try {
+    await sendAction(action, data, active, {queue: true});
+  } catch (error) {
+    if (state.active === active && error.status !== 401) setStatus("queue-status", error.message);
+    else if (error.status === 401) throw error;
+  }
+}
+
+function renderDraft() {
+  const draft = state.active?.draft;
+  $("message").value = draft?.text || "";
+  $("send-mode").value = draft?.mode || "prompt";
+  $("prompt-images").value = "";
+  renderAttachments();
+  renderDraftSync();
+}
+
+function setDraftText(active, text, persist = true) {
+  const draft = active.draft;
+  if ($("message").value !== text) $("message").value = text;
+  if (draft.text === text && (!persist || !draft.localOnly)) return;
+  draft.text = text;
+  draft.localOnly = !persist;
+  draft.dirty = persist && draft.saved?.text !== text;
+  queueDraftSave(active);
+}
+
+function renderDraftSync() {
+  const draft = state.active?.draft;
+  $("draft-conflict").hidden = !draft?.conflict;
+  $("draft-use-host").disabled = $("draft-keep-local").disabled = Boolean(draft?.syncing);
+  setStatus("draft-status", draft?.draftStatus);
+}
+
+function queueDraftSave(active) {
+  const draft = active.draft;
+  clearTimeout(draft.timer);
+  if (!draft.saved || !draft.dirty || draft.syncing || draft.conflict || draft.unavailable) {
+    if (state.active === active) renderDraftSync();
+    return;
+  }
+  const device = state.device;
+  draft.timer = window.setTimeout(() => {
+    if (state.device === device) run(() => syncDraft(active, "save"));
+  }, 650);
+}
+
+async function syncDraft(active, mode) {
+  const draft = active.draft;
+  if (!has("session_actions") || active.archived || draft.unavailable || draft.syncing) return;
+  if (mode === "save" && (!draft.dirty || !draft.saved || draft.conflict)) return;
+  const device = state.device;
+  const path = `${sessionPath(active.id)}/draft`;
+  draft.syncing = true;
+  const text = draft.text;
+  let followUp = false;
+  let errorMessage = "";
+  try {
+    if (["read", "load-host", "keep-local"].includes(mode)) {
+      const previous = draft.saved;
+      const remote = await api(path);
+      if (state.device !== device) return;
+      draft.saved = remote;
+      if ((mode === "load-host" && draft.text === text) || (!draft.dirty && !draft.localOnly)) {
+        draft.text = remote.text;
+        draft.localOnly = false;
+      }
+      draft.dirty = !draft.localOnly && draft.text !== remote.text;
+      draft.conflict = draft.dirty && mode !== "keep-local" &&
+        (draft.conflict || (previous ? previous.revision !== remote.revision : Boolean(remote.text)));
+      if (state.active?.draft === draft) $("message").value = draft.text;
+    }
+    if ((mode === "save" || mode === "keep-local") && draft.dirty) {
+      if (new TextEncoder().encode(draft.text).length > 128 * 1024) {
+        errorMessage = "The host saves drafts up to 128 KiB.";
+        return;
+      }
+      const saved = await api(path, "PATCH", {text: draft.text, expected: draft.saved.revision});
+      if (state.device !== device) return;
+      draft.saved = saved;
+      draft.dirty = draft.text !== saved.text;
+      draft.conflict = false;
+    }
+    followUp = true;
+  } catch (error) {
+    if (state.device !== device) return;
+    if (error.status === 404) draft.unavailable = true;
+    else if (error.status === 409) draft.conflict = true;
+    else if (error.status === 401) throw error;
+    else errorMessage = error.message;
+  } finally {
+    draft.syncing = false;
+    if (state.device === device) {
+      draft.draftStatus = errorMessage || (draft.conflict ?
+        "Another client edited this draft. Your changes are still here." : "");
+      if (state.active?.draft === draft) renderDraftSync();
+      if (followUp) queueDraftSave(active);
+    }
+  }
+}
+
+function renderAttachments() {
+  const draft = state.active?.draft;
+  const files = draft?.files || [];
+  $("attachments").replaceChildren(...files.map((file) => {
+    const row = elem("li");
+    const remove = button("Remove", () => {
+      draft.files = draft.files.filter((selected) => selected !== file);
+      draft.status = "";
+      renderAttachments();
+      $("prompt-images").focus();
+    });
+    remove.setAttribute("aria-label", `Remove ${file.name}`);
+    row.append(elem("span", file.name), remove);
+    return row;
+  }));
+  $("attachments").hidden = !files.length;
+  $("send-prompt").disabled = Boolean(draft?.sending);
+  setStatus("composer-status", draft?.status);
+}
+
+function readImage(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error(`Could not read ${file.name}.`));
+    reader.onload = () => resolve({
+      type: "image", mimeType: file.type, data: reader.result.split(",", 2)[1],
+    });
+    reader.readAsDataURL(file);
+  });
+}
+
+async function submitPrompt() {
+  const active = state.active;
+  if (!active || active.archived || !has("session_actions") || active.draft.sending) return;
+  const draft = active.draft;
+  const submission = {text: draft.text, files: draft.files, epoch: active.epoch};
+  if (!submission.text.trim() && !submission.files.length) {
+    draft.status = "Enter a message or attach an image.";
+    renderAttachments();
+    return;
+  }
+  const mode = draft.mode;
+  draft.sending = true;
+  draft.status = "";
+  renderAttachments();
+  try {
+    const images = await Promise.all(submission.files.map(readImage));
+    if (state.active !== active) {
+      draft.sending = false;
+      return;
+    }
+    const data = {message: submission.text, ...(images.length ? {images} : {})};
+    if (new TextEncoder().encode(JSON.stringify(data)).length > maxActionBytes) {
+      throw new Error("The message and images exceed OMP’s 1 MiB frame limit.");
+    }
+    await sendAction(mode, data, active, {submission});
+  } catch (error) {
+    if (draft.submission === submission) draft.submission = null;
+    draft.sending = false;
+    if (error.status === 401) throw error;
+    draft.status = error.message;
+    if (state.active?.draft === draft) renderAttachments();
+  }
+}
+
+function finishPrompt(active, submission, response) {
+  const draft = active.draft;
+  draft.submission = null;
+  draft.sending = false;
+  draft.status = response.success === false ? response.error || "OMP rejected the message." : "";
+  if (response.success !== false && draft.text === submission.text && draft.files === submission.files) {
+    setDraftText(active, "", !draft.localOnly);
+    draft.files = [];
+  }
+  renderAttachments();
+}
+
+function renderMessages(list, rows) {
+  list.replaceChildren(...rows.flatMap((row) => {
+    const content = blockText(row);
+    if (!content) return [];
+    const article = elem("article");
+    article.className = row.role === "user" ? "message user" : "message";
+    article.append(elem("strong", row.role === "assistant" ? "OMP" : row.role || "Message"), elem("p", content));
+    return [article];
+  }));
 }
 
 function renderEventLog() {
@@ -646,10 +1227,171 @@ function makeDialog(active, dialog) {
   return form;
 }
 
-async function sendAction(action, data = {}, active = state.active) {
+function resetSessionHistory() {
+  $("session-history").open = false;
+  for (const id of ["history-transcript", "history-entries", "tree-entry"]) $(id).replaceChildren();
+  for (const id of ["history-transcript", "history-entries", "history-pages", "history-tree"]) $(id).hidden = true;
+  setStatus("history-status");
+}
+
+function renderHistoryControls(active) {
+  const busy = Boolean(active?.historyRequest || state.forks.has(active?.id));
+  for (const id of ["load-transcript", "load-entries", "load-tree", "fork-session"]) {
+    $(id).disabled = busy;
+    $(id).hidden = Boolean(active?.archived);
+  }
+  const entry = $("tree-entry").value;
+  $("navigate-tree").disabled = $("fork-entry").disabled = busy || !entry;
+  $("history-previous").disabled = busy || !active?.historyIndex;
+  $("history-next").disabled = busy || !active?.pageCursors[active.historyIndex + 1];
+}
+
+async function requestHistory(action, data = {}, index = 0, flatTree = false) {
+  const active = state.active;
+  if (!active || active.historyRequest || state.forks.has(active.id)) return;
+  setStatus("history-status", "Waiting for OMP…");
+  try {
+    await sendAction(action, data, active, {history: {index, flatTree}});
+  } catch (error) {
+    if (state.active === active && error.status !== 401) setStatus("history-status", error.message);
+    else throw error;
+  }
+}
+
+function changeHistoryPage(offset) {
+  const active = state.active;
+  const index = active.historyIndex + offset;
+  const cursor = active.pageCursors[index];
+  if (cursor === undefined) return;
+  return requestHistory("get_messages_page", {...(cursor ? {cursor} : {}), limit: 50}, index);
+}
+
+function historyEntryLabel(entry, label) {
+  const preview = blockText({blocks: contentBlocks(entry.message?.content)})
+    .replace(/\s+/g, " ").trim().slice(0, 120);
+  return [label, entry.message?.role || entry.type, preview].filter(Boolean).join(" · ");
+}
+
+function showTree(tree, leafId) {
+  const stack = [...tree].reverse().map((node) => ({node, depth: 0}));
+  const rows = [];
+  while (stack.length) {
+    const {node, depth} = stack.pop();
+    if (node.entry?.id) {
+      const prefix = depth ? `${"  ".repeat(Math.min(depth, 12))}↳ ` : "";
+      rows.push([node.entry.id, prefix + historyEntryLabel(node.entry, node.label)]);
+    }
+    for (let i = node.children.length - 1; i >= 0; i--) {
+      stack.push({node: node.children[i], depth: depth + 1});
+    }
+  }
+  options($("tree-entry"), rows, leafId, "No tree entries");
+  $("history-tree").hidden = false;
+}
+
+function showFlatTree(entries, leafId) {
+  const nodes = new Map(entries.map((entry) => [entry.id, {entry, children: []}]));
+  const tree = [];
+  for (const node of nodes.values()) {
+    const parent = nodes.get(node.entry.parentId);
+    if (parent) parent.children.push(node);
+    else tree.push(node);
+  }
+  showTree(tree, leafId);
+}
+
+function handleHistoryResponse(active, request, event) {
+  if (event.id !== active.historyRequest) return;
+  active.historyRequest = null;
+  const data = event.data;
+  if (event.success === false) {
+    if (event.command === "fork") state.forks.delete(active.id);
+    if (event.command === "get_messages_page" && ["session_busy", "stale_cursor"].includes(event.code)) {
+      run(() => requestHistory("get_messages"));
+    } else if (event.command === "get_tree") {
+      run(() => requestHistory("get_entries", {}, 0, true));
+    } else {
+      setStatus("history-status", event.error || "OMP rejected the history request.");
+    }
+  } else if (event.command === "get_messages_page" || event.command === "get_messages") {
+    const messages = data?.messages || data || [];
+    const index = request.history.index;
+    const paged = event.command === "get_messages_page";
+    active.historyIndex = index;
+    active.pageCursors.length = index + 1;
+    if (data?.nextCursor) active.pageCursors[index + 1] = data.nextCursor;
+    renderMessages($("history-transcript"), messages.map(({role, content}) => ({role, blocks: contentBlocks(content)})));
+    $("history-transcript").hidden = false;
+    $("history-transcript").scrollTop = 0;
+    $("history-pages").hidden = !paged || !(index || data?.nextCursor);
+    const count = data?.totalMessages ?? messages.length;
+    setStatus("history-status", count ? (paged ? `Page ${index + 1} · ${count} messages` :
+      `${count} messages`) : "No messages.");
+  } else if (event.command === "get_entries") {
+    const entries = data?.entries || [];
+    if (request.history.flatTree) {
+      showFlatTree(entries, data?.leafId);
+    } else {
+      $("history-entries").replaceChildren(...entries.map((entry) =>
+        elem("li", historyEntryLabel(entry, entry.id === data.leafId ? "Current entry" : ""))));
+      $("history-entries").hidden = !entries.length;
+    }
+    setStatus("history-status", entries.length ? `${entries.length} entries` : "No history entries.");
+  } else if (event.command === "get_tree") {
+    showTree(data?.tree || [], data?.leafId);
+    setStatus("history-status", data?.tree?.length ? "" : "No tree entries.");
+  } else if (event.command === "navigate_tree") {
+    if (data?.cancelled || data?.aborted) {
+      setStatus("history-status", "Navigation cancelled.");
+    } else {
+      if (data?.editorText && !active.draft.text) setDraftText(active, data.editorText, false);
+      active.messages = [];
+      active.live.clear();
+      run(() => requestHistory("get_messages_page", {limit: 50}));
+    }
+  } else if (event.command === "fork") {
+    if (data === false || data?.cancelled) {
+      state.forks.delete(active.id);
+      setStatus("history-status", "Fork cancelled.");
+    } else {
+      setStatus("history-status", "Waiting for the host to register the fork…");
+    }
+  }
+  renderHistoryControls(active);
+}
+
+async function exportSession() {
+  const active = state.active;
+  if (!active || state.forks.has(active.id)) return;
+  const file = await api(`${sessionPath(active.id)}/export`, "POST", {});
+  if (state.active !== active) return;
+  const url = URL.createObjectURL(new Blob([file.html], {type: "application/octet-stream"}));
+  const link = elem("a");
+  link.href = url;
+  link.download = file.filename;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function sendAction(action, data = {}, active = state.active, context = {}) {
   if (!active || active.archived || state.active !== active) return;
   const id = crypto.randomUUID();
-  active.pendingActions.set(id, {action, data});
+  active.pendingActions.set(id, {
+    action, data: context.submission ? {} : data, ...context,
+  });
+  if (context.submission) {
+    context.submission.id = id;
+    active.draft.submission = context.submission;
+  }
+  if (context.queue) {
+    active.queueRequest = id;
+    renderQueue(active);
+  }
+  if (context.history) {
+    active.historyRequest = id;
+    if (action === "fork") state.forks.set(active.id, {id, epoch: active.epoch});
+    renderHistoryControls(active);
+  }
   if (active.pendingActions.size > 120) active.pendingActions.delete(active.pendingActions.keys().next().value);
   try {
     const reply = await api(`${sessionPath(active.id)}/actions`, "POST", {id, action, data});
@@ -660,6 +1402,13 @@ async function sendAction(action, data = {}, active = state.active) {
     }
   } catch (error) {
     active.pendingActions.delete(id);
+    if (active.queueRequest === id) {
+      active.queueRequest = null;
+      if (state.active === active) renderQueue(active);
+    }
+    if (active.historyRequest === id) active.historyRequest = null;
+    if (state.forks.get(active.id)?.id === id && error.status) state.forks.delete(active.id);
+    if (state.active === active) renderHistoryControls(active);
     throw error;
   }
 }
@@ -669,12 +1418,16 @@ function applyMetadata(row) {
   if (active?.id !== row.id) return;
   if ($("metadata-name").value === active.name) $("metadata-name").value = row.name;
   if ($("rename").value === active.name) $("rename").value = row.name;
+  const restored = active.archived && !row.archived;
   if (row.archived) {
     active.attached = false;
     active.initialState = true;
+    if (!active.archived) resetSessionHistory();
   }
-  Object.assign(active, {name: row.name, pinned: row.pinned, archived: row.archived});
+  Object.assign(active, {name: row.name, pinned: row.pinned, archived: row.archived,
+    cwd: row.cwd, environment: row.environment});
   renderSession(false);
+  if (restored) run(() => syncDraft(active, "read"));
 }
 
 async function updateMetadata(patch) {
@@ -705,7 +1458,11 @@ async function updateMetadata(patch) {
 async function detachSession(active) {
   await api(`${sessionPath(active.id)}/detach`, "POST", {});
   active.attached = false;
-  if (state.active === active) renderSession(false);
+  active.queue = null;
+  if (state.active === active) {
+    renderQueue();
+    renderSession(false);
+  }
 }
 
 async function createWorktree() {
@@ -749,7 +1506,7 @@ async function removeWorktree(row) {
   if (state.device === device) await refresh();
 }
 
-async function loadProject(view, stack = state.fileStack) {
+async function loadProject(view, stack = state.fileStack, line = 0) {
   if (view === "worktrees") {
     const request = ++state.projectRead;
     const rows = await api("/v1/worktrees");
@@ -769,11 +1526,15 @@ async function loadProject(view, stack = state.fileStack) {
   if (!root()) return;
   const request = ++state.projectRead;
   if (view === "review") {
+    const selected = state.fileReview?.file.path;
     const result = await api(`${rootPath()}/review`);
     if (request !== state.projectRead) return;
     renderReview(result);
+    if (selected && result.files?.some(({path}) => path === selected)) await openReviewFile(selected);
+    else clearFileReview();
   } else if (view === "files") {
     const path = stack.at(-1) || "";
+    resetFileEditor();
     const result = await api(`${rootPath()}/files?${new URLSearchParams({path})}`);
     if (request !== state.projectRead) return;
     state.fileStack = stack;
@@ -781,6 +1542,20 @@ async function loadProject(view, stack = state.fileStack) {
     $("file-path").textContent = result.path || path || root().path;
     $("file-text").hidden = typeof result.text !== "string";
     $("file-text").textContent = result.text || "";
+    if (line && typeof result.text === "string") {
+      const lines = result.text.split("\n");
+      if (line <= lines.length) {
+        const match = elem("mark", lines[line - 1] || " ");
+        $("file-text").replaceChildren(lines.slice(0, line - 1).join("\n") + (line > 1 ? "\n" : ""), match,
+          lines.length > line ? "\n" + lines.slice(line).join("\n") : "");
+        match.scrollIntoView({block: "nearest"});
+      }
+    }
+    if (path && typeof result.text === "string" && has("admin") && (!root().environment || root().environment === "windows")) {
+      state.previewFile = path;
+      if (line) $("editor-line").value = String(line);
+      $("file-editor").hidden = false;
+    }
     $("file-entries").replaceChildren(...(result.entries || []).map((entry) => {
       const row = elem("li");
       row.append(button(entry.directory ? `${entry.name}/` : entry.name,
@@ -790,19 +1565,484 @@ async function loadProject(view, stack = state.fileStack) {
   }
 }
 
+function resetFileEditor() {
+  state.previewFile = "";
+  $("file-editor").hidden = true;
+  $("file-editor").reset();
+  setStatus("editor-status");
+}
+
+async function openPreviewInEditor() {
+  const path = state.previewFile;
+  const target = root();
+  const request = state.projectRead;
+  if (!path || !has("admin") || !target || (target.environment && target.environment !== "windows")) return;
+  const line = $("editor-line").valueAsNumber;
+  if (!Number.isInteger(line) || line < 1 || line > 0xffffffff) return;
+  try {
+    await api(`${rootPath()}/editor`, "POST", {path, line});
+    if (state.projectRead === request && has("admin")) setStatus("editor-status", "Opened on the workstation.");
+  } catch (error) {
+    if (state.projectRead === request && error.status !== 401) setStatus("editor-status", error.message);
+    else if (error.status === 401) throw error;
+  }
+}
+
+function resetFileSearch() {
+  state.searchRead++;
+  $("file-search").open = false;
+  $("file-search-form").reset();
+  $("file-search-results").replaceChildren();
+  setStatus("file-search-status");
+}
+
+async function searchFiles() {
+  if (!root() || !has("files")) return;
+  const q = $("file-search-query").value.trim();
+  if (!q) return;
+  const request = ++state.searchRead;
+  $("file-search-results").replaceChildren();
+  setStatus("file-search-status", "Searching…");
+  try {
+    const result = await api(`${rootPath()}/search?${new URLSearchParams({q})}`);
+    if (request !== state.searchRead) return;
+    $("file-search-results").replaceChildren(...result.matches.map(({path, line, text}) => {
+      const match = button(`${path}:${line}`, () => {
+        const parts = path.split(/[\\/]/);
+        const stack = parts.map((_, index) => parts.slice(0, index + 1).join("/"));
+        return loadProject("files", stack, line);
+      });
+      const snippet = elem("span", ` · ${text}`);
+      snippet.className = "muted";
+      match.append(snippet);
+      return match;
+    }));
+    setStatus("file-search-status", result.truncated ? "Showing partial results." :
+      result.matches.length ? "" : "No matches.");
+  } catch (error) {
+    if (error.status === 401) throw error;
+    if (request === state.searchRead) setStatus("file-search-status", error.message);
+  }
+}
+
+function clearFileReview() {
+  state.fileReview = null;
+  $("review-file").open = false;
+  $("review-file").hidden = true;
+  $("review-file-name").textContent = "File diff";
+  $("review-file-actions").replaceChildren();
+  $("review-file-diffs").replaceChildren();
+}
+
+function resetReview() {
+  state.review = null;
+  clearFileReview();
+  for (const id of ["branch", "review-files", "git-status", "diff", "staged"]) $(id).replaceChildren();
+  setStatus("review-status");
+}
+
 function renderReview(result) {
+  state.review = result;
   $("branch").textContent = result.branch || result.error || "Detached HEAD";
   $("git-status").textContent = result.status || "Working tree clean";
   $("diff").textContent = result.diff || "No unstaged diff";
   $("staged").textContent = result.staged || "No staged diff";
-  state.reviewToken = result.token || null;
-  $("review-form").hidden = !(state.reviewToken && has("review_write"));
+  $("review-files").replaceChildren(...(result.files || []).map((file) => {
+    const path = file.old_path ? `${file.old_path} → ${file.path}` : file.path;
+    const status = `${file.index}${file.worktree}`.trim();
+    const item = button(`${path} · ${status}${file.binary ? " · Binary" : ""}`, () => openReviewFile(file.path));
+    item.setAttribute("aria-pressed", String(state.fileReview?.file.path === file.path));
+    return item;
+  }));
+  if (state.fileReview) renderFileReview();
+  if (result.truncated) setStatus("review-status", "Showing partial checkout changes.");
+}
+
+async function openReviewFile(path) {
+  if (!has("review") || !root() || state.reviewBusy) return;
+  const request = ++state.projectRead;
+  clearFileReview();
+  setStatus("review-status", "Loading file diff…");
+  try {
+    const result = await api(`${rootPath()}/review/file?${new URLSearchParams({path})}`);
+    if (request !== state.projectRead || !has("review")) return;
+    state.fileReview = result;
+    renderReview(state.review);
+    $("review-file").open = true;
+    setStatus("review-status", result.truncated ? "This file diff is partial." : "");
+  } catch (error) {
+    if (error.status === 401) throw error;
+    if (request === state.projectRead) setStatus("review-status", error.message);
+  }
+}
+
+function reviewButton(label, kind, file, hunk) {
+  const control = button(label, () => updateReview(kind, file, hunk));
+  control.disabled = state.reviewBusy;
+  return control;
+}
+
+function diffBlocks(patch) {
+  const blocks = [{lines: []}];
+  for (const line of patch.replace(/\r?\n$/, "").split(/\r?\n/)) {
+    if (line.startsWith("@@ ")) blocks.push({header: line, lines: []});
+    else blocks.at(-1).lines.push(line);
+  }
+  return blocks;
+}
+
+function splitDiff(lines) {
+  const grid = elem("div");
+  grid.className = "diff-split";
+  grid.setAttribute("role", "group");
+  grid.setAttribute("aria-label", "Before and after");
+  const cell = (text, kind) => {
+    const node = elem("code", text || " ");
+    if (kind) node.className = `diff-${kind}`;
+    return node;
+  };
+  let before = [], after = [];
+  const flush = () => {
+    for (let i = 0; i < Math.max(before.length, after.length); i++) {
+      grid.append(cell(before[i] || "", before[i] === undefined ? "" : "remove"),
+        cell(after[i] || "", after[i] === undefined ? "" : "add"));
+    }
+    before = [];
+    after = [];
+  };
+  for (const line of lines) {
+    if (line.startsWith("-")) before.push(line.slice(1));
+    else if (line.startsWith("+")) after.push(line.slice(1));
+    else {
+      flush();
+      grid.append(cell(line.replace(/^ /, "")), cell(line.replace(/^ /, "")));
+    }
+  }
+  flush();
+  return grid;
+}
+
+function renderFileReview() {
+  const review = state.fileReview;
+  if (!review) return;
+  const {file, hunks = []} = review;
+  const writable = Boolean(has("review_write") && review.token &&
+    ![file.index, file.worktree].includes("U") &&
+    !["DD", "AA"].includes(file.index + file.worktree));
+  const canDiscard = writable && !review.truncated && ["M", "D", "T"].includes(file.worktree);
+  const controls = $("review-file-actions");
+  controls.replaceChildren();
+  if (writable && file.worktree !== " ") controls.append(reviewButton("Stage file", "stage", review));
+  if (writable && ![" ", "?"].includes(file.index)) controls.append(reviewButton("Unstage file", "unstage", review));
+  if (canDiscard) controls.append(reviewButton("Discard file changes", "discard", review));
+  const diffs = $("review-file-diffs");
+  diffs.replaceChildren();
+  $("review-file-name").textContent = file.path;
+  $("review-file").hidden = false;
+  const split = $("review-layout").value === "split";
+  if (split && (review.diff || review.staged)) {
+    const legend = elem("div");
+    legend.className = "diff-legend";
+    legend.append(elem("span", "Before"), elem("span", "After"));
+    diffs.append(legend);
+  }
+  for (const [side, title, patch] of [["worktree", "Unstaged", review.diff], ["index", "Staged", review.staged]]) {
+    if (!patch) continue;
+    diffs.append(elem("h2", title));
+    const available = hunks.filter((hunk) => hunk.side === side);
+    let index = 0;
+    for (const block of diffBlocks(patch)) {
+      if (block.header) diffs.append(elem("p", block.header));
+      const body = split && block.header ? splitDiff(block.lines) : elem("pre", block.lines.join("\n"));
+      body.tabIndex = 0;
+      diffs.append(body);
+      if (!block.header) continue;
+      const hunk = available[index++];
+      if (!writable || review.truncated || hunk?.header !== block.header) continue;
+      const actions = elem("div");
+      actions.className = "actions";
+      actions.append(side === "index" ? reviewButton("Unstage hunk", "unstage", review, hunk) :
+        reviewButton("Stage hunk", "stage", review, hunk));
+      if (side === "worktree" && canDiscard) actions.append(reviewButton("Discard hunk", "discard", review, hunk));
+      diffs.append(actions);
+    }
+  }
+  if (!diffs.childElementCount) diffs.append(elem("p", file.binary ? "Binary file." : "No text diff."));
+}
+
+async function updateReview(kind, review, hunk) {
+  if (!has("review_write") || state.reviewBusy || state.fileReview !== review) return;
+  const {file: {path}, token} = review;
+  if (kind === "discard" && !window.confirm(`Discard ${hunk ? "this hunk" : "unstaged changes"} in “${path}” on the host?`)) return;
+  const request = ++state.projectRead;
+  const target = rootPath();
+  const device = state.device;
+  const stillReviewing = () => state.device === device && state.view === "review" && has("review") && rootPath() === target;
+  state.reviewBusy = true;
+  renderFileReview();
+  try {
+    const body = {kind, path, token, ...(hunk ? {hunk: hunk.id} : {}), ...(kind === "discard" ? {confirmed: true} : {})};
+    const result = await api(`${target}/review`, "POST", body);
+    if (request !== state.projectRead || !stillReviewing()) return;
+    state.reviewBusy = false;
+    renderReview(result);
+    if (result.files?.some((entry) => entry.path === path)) await openReviewFile(path);
+    else clearFileReview();
+    if (stillReviewing()) setStatus("review-status", "Change applied.");
+  } catch (error) {
+    if (error.status === 401) throw error;
+    if (request !== state.projectRead) return;
+    if (error.status === 409) {
+      state.reviewBusy = false;
+      await loadProject("review");
+    }
+    if (stillReviewing()) setStatus("review-status", error.message);
+  } finally {
+    state.reviewBusy = false;
+    if (state.fileReview) renderFileReview();
+  }
+}
+
+function resetAdminPanels() {
+  state.adminEpoch++;
+  resetManagement();
+  resetProviders();
+  resetRelease();
+  resetFileEditor();
+  $("engine-details").replaceChildren();
+  $("engine-install").disabled = $("engine-rollback").disabled = true;
+}
+
+function resetProviders() {
+  state.providerRead++;
+  state.providerCatalog = null;
+  $("provider-form").reset();
+  $("provider-form").hidden = $("providers-catalog").hidden = true;
+  $("provider-remove").hidden = true;
+  $("provider-models").replaceChildren();
+  $("providers-target").textContent = "";
+  setStatus("providers-status");
+}
+
+function renderProviders(result) {
+  const selected = $("provider-models").value;
+  state.providerCatalog = result;
+  $("providers-target").textContent = [root()?.environment || "windows", result.agent_dir].filter(Boolean).join(" · ");
+  const models = result.models || [];
+  options($("provider-models"), models.map(({selector}) => [selector, selector]), selected, "No models");
+  $("provider-check").disabled = !models.length;
+  $("provider-form").hidden = $("providers-catalog").hidden = false;
+  const custom = models.find(({provider}) => provider === result.custom_provider_id);
+  $("provider-remove").hidden = !custom;
+  if (custom && !$("provider-model").value) $("provider-model").value = custom.id;
+}
+
+function providerTarget() {
+  return {workspace_id: state.workspace, root_id: state.root};
+}
+
+async function loadProviders() {
+  if (!has("admin") || !root() || state.providerBusy) return;
+  const request = ++state.providerRead;
+  if (!state.providerCatalog) $("providers-target").textContent = root().environment || "windows";
+  setStatus("providers-status", "Loading model catalog…");
+  try {
+    const result = await api(`/v1/providers?${new URLSearchParams(providerTarget())}`, "GET", undefined, 45000);
+    if (request !== state.providerRead || !has("admin")) return;
+    renderProviders(result);
+    setStatus("providers-status");
+  } catch (error) {
+    if (error.status === 401) throw error;
+    if (request === state.providerRead) setStatus("providers-status", error.message);
+  }
+}
+
+async function changeProvider(operation) {
+  if (!has("admin") || !root() || !state.providerCatalog || state.providerBusy) return;
+  const check = operation === "check";
+  const remove = operation === "remove";
+  const target = providerTarget();
+  const model = $("provider-models").value;
+  if (check && !model) return;
+  const choice = check ? `Send a small OMP request to “${model}”? Provider charges may apply.` :
+    remove ? "Remove the GUI-owned provider and its API key from the selected OMP profile?" :
+      "Save the custom provider and replace its API key in the selected OMP profile?";
+  const accepted = window.confirm(choice + `\n\n${$("providers-target").textContent}`);
+  const key = operation === "save" && accepted ? $("provider-key").value : "";
+  $("provider-key").value = "";
+  if (!accepted) return;
+  const request = ++state.providerRead;
+  state.providerBusy = true;
+  let body = {...target, confirmed: true};
+  const form = $("provider-form");
+  form.inert = true;
+  try {
+    if (check) body.model = model;
+    else if (!remove) {
+      body = {...body, base_url: $("provider-url").value.trim(), model_id: $("provider-model").value.trim(),
+        context_window: $("provider-context").valueAsNumber, max_tokens: $("provider-tokens").valueAsNumber, api_key: key};
+    }
+    setStatus("providers-status", check ? "Checking the selected model…" : "Updating the custom provider…");
+    const result = await api(check ? "/v1/providers/check" : "/v1/providers/custom", remove ? "DELETE" : "POST", body, 60000);
+    if (request !== state.providerRead || !has("admin")) return;
+    if (check) {
+      if (!result.ok || result.model !== model) throw new Error("OMP did not confirm the selected model.");
+      setStatus("providers-status", `OMP completed the check for ${result.model}.`);
+    } else {
+      if (remove) form.reset();
+      renderProviders(result);
+      setStatus("providers-status", remove ? "Custom provider removed." : "Custom provider saved.");
+    }
+  } catch (error) {
+    if (error.status === 401) throw error;
+    if (request === state.providerRead) setStatus("providers-status", error.message);
+  } finally {
+    state.providerBusy = false;
+    form.inert = false;
+    if (request !== state.providerRead && state.view === "providers" && has("admin")) {
+      await loadProviders();
+    }
+  }
+}
+
+function resetManagement() {
+  state.managementRead++;
+  state.resourceRead++;
+  state.openedResource = null;
+  for (const id of ["management-root", "management-inventory", "management-resources"]) $(id).replaceChildren();
+  for (const id of ["management-config", "management-resource", "management-plugin"]) $(id).reset();
+  setStatus("management-status");
+}
+
+async function loadManagement() {
+  const selected = root();
+  if (!selected) return;
+  const request = ++state.managementRead;
+  const path = `${rootPath()}/management`;
+  $("management-root").textContent = selected.path;
+  setStatus("management-status", "Loading OMP inventory…");
+  try {
+    const data = await api(path, "GET", undefined, 180000);
+    if (request !== state.managementRead) return;
+    const {resources = [], warnings = [], ...inventory} = data;
+    $("management-inventory").textContent = JSON.stringify(inventory, null, 2);
+    $("management-resources").replaceChildren(...resources.map((row) => {
+      const label = `${row.name} · ${row.kind} · ${row.scope}`;
+      if (!row.editable) return elem("p", label);
+      return button(label, async () => {
+        $("resource-scope").value = row.scope;
+        $("resource-kind").value = row.kind;
+        $("resource-name").value = row.name;
+        await openManagementResource();
+      });
+    }));
+    setStatus("management-status", warnings.join("\n"));
+  } catch (error) {
+    if (request === state.managementRead && error.status !== 401) setStatus("management-status", error.message);
+    else if (error.status === 401) throw error;
+  }
+}
+
+function resourceTarget() {
+  return {
+    scope: $("resource-scope").value,
+    kind: $("resource-kind").value,
+    name: $("resource-name").value.trim(),
+  };
+}
+
+async function openManagementResource() {
+  const target = resourceTarget();
+  if (!target.name) throw new Error("Enter a resource name.");
+  const request = ++state.resourceRead;
+  const query = new URLSearchParams(target);
+  const resource = await api(`${rootPath()}/management?${query}`, "GET", undefined, 180000);
+  if (request !== state.resourceRead || String(new URLSearchParams(resourceTarget())) !== String(query)) return;
+  state.openedResource = {query: String(query), revision: resource.revision};
+  $("resource-content").value = resource.content;
+}
+
+async function writeManagement(route, body, verb, subject) {
+  if (!has("admin") || state.managementBusy || !root()) return false;
+  const target = root();
+  const device = state.device;
+  const epoch = state.adminEpoch;
+  const path = `${rootPath()}/management/${route}`;
+  if (!subject) throw new Error("Enter a name or target.");
+  if (!window.confirm(`${verb} “${subject}” in the ${body.scope} OMP scope for ${target.path}?`)) return false;
+  state.managementBusy = true;
+  try {
+    await api(path, "POST", {...body, confirmed: true}, 180000);
+    if (state.device !== device || state.adminEpoch !== epoch || !has("admin") ||
+        root()?.id !== target.id || root()?.path !== target.path) return false;
+    await loadManagement();
+    if ($("management-status").hidden) setStatus("management-status", "Change saved.");
+    return true;
+  } finally {
+    state.managementBusy = false;
+  }
+}
+
+function managementForm(id, work) {
+  $(id).addEventListener("submit", (event) => {
+    event.preventDefault();
+    const control = event.submitter;
+    if (!control || state.managementBusy) return;
+    run(async () => {
+      try {
+        setStatus("management-status");
+        await work(control.value);
+      } catch (error) {
+        if (error.status === 401) throw error;
+        setStatus("management-status", error.message);
+      }
+    }, control);
+  });
+}
+
+function resetRelease() {
+  state.releaseRead++;
+  $("engine-release-result").replaceChildren();
+  $("engine-release-result").hidden = true;
+}
+
+async function checkEngineRelease() {
+  const request = ++state.releaseRead;
+  const target = root();
+  const query = target?.environment?.startsWith("wsl:") ?
+    "?" + new URLSearchParams({workspace_id: state.workspace, root_id: target.id}) : "";
+  const status = $("engine-release-result");
+  status.textContent = "Checking the upstream release…";
+  status.hidden = false;
+  try {
+    const result = await api(`/v1/engine/releases${query}`, "GET", undefined, 30000);
+    if (request !== state.releaseRead) return;
+    const release = result.available;
+    const version = (value) => value?.version || value || "Unavailable";
+    const installed = result.probe_error || version(result.installed);
+    status.replaceChildren(elem("p", `${result.environment} · Installed ${installed} · Pinned ${version(result.pinned)}`),
+      elem("p", release ? `Upstream ${release.version} · ${release.compatible ? "Compatible" : "Incompatible with this app"}` :
+        result.release_error || "No upstream release information."));
+    const published = new Date(release?.published_at);
+    if (!Number.isNaN(published.valueOf())) status.append(elem("p", `Published ${published.toLocaleDateString()}`));
+    if (release?.url && release.url.startsWith("https://")) {
+      const link = elem("a", "Release notes");
+      link.href = release.url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      status.append(link);
+    }
+  } catch (error) {
+    if (request === state.releaseRead && error.status !== 401) status.textContent = error.message;
+    else if (error.status === 401) throw error;
+  }
 }
 
 async function loadEngine() {
   const device = state.device;
+  const epoch = state.adminEpoch;
   const result = await api("/v1/engine");
-  if (state.device !== device) return;
+  if (state.device !== device || !has("admin") || state.adminEpoch !== epoch) return;
   const engine = result.engine || {};
   const version = (release) => release?.version || (typeof release === "string" ? release : "");
   $("engine-details").textContent = [
@@ -816,17 +2056,20 @@ async function loadEngine() {
 }
 
 async function changeEngine(operation) {
-  if (state.engineBusy || !window.confirm(`${operation === "install" ? "Install the pinned OMP release" : "Roll back the OMP engine"} on the host?`)) return;
+  if (!has("admin") || state.engineBusy || !window.confirm(`${operation === "install" ? "Install the pinned OMP release" : "Roll back the OMP engine"} on the host?`)) return;
   state.engineBusy = true;
+  const epoch = state.adminEpoch;
   const installWasDisabled = $("engine-install").disabled;
   const rollbackWasDisabled = $("engine-rollback").disabled;
   $("engine-install").disabled = $("engine-rollback").disabled = true;
   try {
     await api(`/v1/engine/${operation}`, "POST", {confirmed: true});
-    await loadEngine();
+    if (has("admin") && state.adminEpoch === epoch) await loadEngine();
   } catch (error) {
-    $("engine-install").disabled = installWasDisabled;
-    $("engine-rollback").disabled = rollbackWasDisabled;
+    if (has("admin") && state.adminEpoch === epoch) {
+      $("engine-install").disabled = installWasDisabled;
+      $("engine-rollback").disabled = rollbackWasDisabled;
+    }
     throw error;
   } finally {
     state.engineBusy = false;
@@ -853,6 +2096,21 @@ $("refresh").addEventListener("click", () => run(refresh, $("refresh")));
 $("workspace").addEventListener("change", () => run(() =>
   selectRoot($("workspace").value, state.workspaces.find(({id}) => id === $("workspace").value)?.roots[0]?.id || "")));
 $("root").addEventListener("change", () => run(() => selectRoot(state.workspace, $("root").value)));
+$("session-search").addEventListener("input", renderSessionList);
+$("edit-workspace").querySelector("summary").addEventListener("click", () => {
+  const current = workspace();
+  if ($("edit-workspace").open || !current) return;
+  state.workspaceEdit = current;
+  $("edit-roots").replaceChildren();
+  $("edit-project").value = current.project;
+  $("edit-name").value = current.name;
+  setStatus("workspace-edit-status");
+  current.roots.forEach(addEditRoot);
+  updateEditRoots();
+});
+$("add-root").addEventListener("click", () => addEditRoot().focus());
+onForm("workspace-edit-form", saveWorkspace);
+onForm("root-history-form", loadRootHistory);
 onForm("workspace-form", async () => {
   const paths = $("workspace-paths").value.split(/\r?\n/).map((path) => path.trim()).filter(Boolean);
   const environment = $("workspace-environment").value || "windows";
@@ -878,14 +2136,48 @@ onForm("session-form", async () => {
   await refresh();
   selectSession(result);
 });
-onForm("composer", async () => {
-  const field = $("message");
-  const text = field.value;
-  if (!text.trim()) throw new Error("Enter a message.");
-  const active = state.active;
-  await sendAction($("send-mode").value, {message: text}, active);
-  if (state.active === active && field.value === text) field.value = "";
+$("composer").addEventListener("submit", (event) => {
+  event.preventDefault();
+  run(submitPrompt);
 });
+$("message").addEventListener("input", () => {
+  if (state.active) setDraftText(state.active, $("message").value);
+});
+$("draft-use-host").addEventListener("click", () => run(() => syncDraft(state.active, "load-host")));
+$("draft-keep-local").addEventListener("click", () => run(() => syncDraft(state.active, "keep-local")));
+$("send-mode").addEventListener("change", () => {
+  if (state.active) state.active.draft.mode = $("send-mode").value;
+});
+$("prompt-images").addEventListener("change", () => {
+  const {draft} = state.active || {};
+  const field = $("prompt-images");
+  const selected = [...field.files];
+  field.value = "";
+  if (!draft || !selected.length) return;
+  const files = [...draft.files, ...selected];
+  if (selected.some((file) => !imageTypes.includes(file.type) || !file.size)) {
+    draft.status = "Choose a PNG, JPEG, GIF, or WebP image.";
+  } else if (files.length > maxImages || files.reduce((bytes, file) => bytes + file.size, 0) > maxImageBytes) {
+    draft.status = "Attach up to four images totaling 680 KiB or less.";
+  } else {
+    draft.files = files;
+    draft.status = "";
+  }
+  renderAttachments();
+});
+for (const [id, action, data] of [
+  ["load-transcript", "get_messages_page", () => ({limit: 50})],
+  ["load-entries", "get_entries"], ["load-tree", "get_tree"], ["fork-session", "fork"],
+  ["navigate-tree", "navigate_tree", () => ({entryId: $("tree-entry").value})],
+  ["fork-entry", "fork", () => ({entryId: $("tree-entry").value})],
+]) {
+  $(id).addEventListener("click", () => run(() => requestHistory(action, data?.())));
+}
+$("tree-entry").addEventListener("change", () => renderHistoryControls(state.active));
+$("history-previous").addEventListener("click", () => run(() => changeHistoryPage(-1)));
+$("history-next").addEventListener("click", () => run(() => changeHistoryPage(1)));
+$("export-session").addEventListener("click", () => run(exportSession, $("export-session")));
+$("deliver-queue").addEventListener("click", () => run(() => queueAction("abort_and_deliver_queue")));
 $("abort").addEventListener("click", () => run(() => sendAction("abort"), $("abort")));
 $("detach").addEventListener("click", () => run(() => detachSession(state.active), $("detach")));
 for (const control of document.querySelectorAll("[data-action]")) {
@@ -908,34 +2200,79 @@ $("create-worktree").addEventListener("click", () => run(createWorktree, $("crea
 $("refresh-worktrees").addEventListener("click", () => run(() => loadProject("worktrees"), $("refresh-worktrees")));
 $("event-details").addEventListener("toggle", renderEventLog);
 $("refresh-review").addEventListener("click", () => run(() => loadProject("review"), $("refresh-review")));
-$("review-form").addEventListener("submit", (event) => {
-  event.preventDefault();
-  if (!event.submitter || !state.reviewToken) return;
-  const controls = [...$("review-form").querySelectorAll("button")];
-  if (controls.some((control) => control.disabled)) return;
-  const request = ++state.projectRead;
-  const path = $("review-path").value;
-  const body = {id: crypto.randomUUID(), kind: event.submitter.value, path, token: state.reviewToken};
-  controls.forEach((control) => control.disabled = true);
-  run(async () => {
-    try {
-      const review = await api(`${rootPath()}/review`, "POST", body);
-      if (request === state.projectRead) renderReview(review);
-    } finally {
-      controls.forEach((control) => control.disabled = false);
-    }
-  });
+try {
+  if (localStorage.getItem("omp-gui.diff-layout") === "split") $("review-layout").value = "split";
+} catch {}
+$("review-layout").addEventListener("change", () => {
+  try { localStorage.setItem("omp-gui.diff-layout", $("review-layout").value); } catch {}
+  renderFileReview();
 });
+onForm("file-search-form", searchFiles);
+onForm("provider-form", () => changeProvider("save"));
+$("provider-remove").addEventListener("click", () => run(() => changeProvider("remove"), $("provider-remove")));
+$("provider-check").addEventListener("click", () => run(() => changeProvider("check"), $("provider-check")));
+$("providers-refresh").addEventListener("click", () => run(loadProviders, $("providers-refresh")));
+onForm("file-editor", openPreviewInEditor);
 $("file-up").addEventListener("click", () => run(() => loadProject("files", state.fileStack.slice(0, -1))));
+options($("resource-kind"), [
+  "skill", "extension", "agent", "rule", "hook_pre", "hook_post", "template", "command",
+  "instructions", "context", "sticky_rules", "system_prompt", "system_template",
+].map((value) => [value, value.replaceAll("_", " ")]), "template", "");
+options($("plugin-action"), [
+  "install", "uninstall", "upgrade", "enable", "disable", "link",
+  "marketplace_add", "marketplace_remove", "marketplace_update",
+].map((value) => [value, value.replaceAll("_", " ")]), "", "");
+managementForm("management-config", async (operation) => {
+  const kind = $("config-kind").value;
+  const key = $("config-key").value.trim();
+  let value = null;
+  if (kind === "mcp_enabled" || kind === "mcp_disabled") {
+    value = operation === "save";
+  } else if (operation === "save") {
+    try { value = JSON.parse($("config-value").value); }
+    catch { throw new Error("Enter a valid JSON value."); }
+    if (value === null) throw new Error("Use Remove override to clear the value.");
+  }
+  await writeManagement("config", {scope: $("config-scope").value, kind, key, value},
+    operation === "save" ? "Save" : "Remove", key);
+});
+managementForm("management-resource", async (operation) => {
+  if (operation === "open") return openManagementResource();
+  const target = resourceTarget();
+  const opened = state.openedResource;
+  const revision = opened?.query === String(new URLSearchParams(target)) ? opened.revision : undefined;
+  const remove = operation === "remove";
+  if (remove && !revision) throw new Error("Open the resource before deleting it.");
+  const content = remove ? null : $("resource-content").value;
+  if (await writeManagement("resource", {...target, content, revision}, remove ? "Delete" : "Save", target.name)) {
+    if (remove) {
+      state.openedResource = null;
+      $("resource-content").value = "";
+    } else if (String(new URLSearchParams(resourceTarget())) === String(new URLSearchParams(target))) {
+      await openManagementResource();
+    }
+  }
+});
+managementForm("management-plugin", async () => {
+  const control = $("plugin-action");
+  const target = $("plugin-target").value.trim();
+  await writeManagement("plugin", {scope: $("plugin-scope").value, action: control.value, target},
+    control.selectedOptions[0].textContent, target);
+});
+$("management-refresh").addEventListener("click", () => run(loadManagement, $("management-refresh")));
+$("engine-release").addEventListener("click", () => run(checkEngineRelease, $("engine-release")));
 $("engine-refresh").addEventListener("click", () => run(loadEngine, $("engine-refresh")));
 $("engine-install").addEventListener("click", () => run(() => changeEngine("install")));
 $("engine-rollback").addEventListener("click", () => run(() => changeEngine("rollback")));
 for (const control of tabs) {
   control.addEventListener("click", () => run(async () => {
+    if (state.view === "providers") $("provider-key").value = "";
     state.view = control.dataset.view;
     state.projectRead++;
     renderView();
     if (state.view === "engine") await loadEngine();
+    else if (state.view === "management") await loadManagement();
+    else if (state.view === "providers") await loadProviders();
     else if (state.view === "terminal") await terminalView?.load();
     else if (state.view !== "session") await loadProject(state.view);
   }));

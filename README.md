@@ -12,7 +12,7 @@ This is the 0.1.0 preview. See [capabilities and acceptance](docs/capabilities.m
 4. For an existing OMP profile, use its configured model or enter a `provider/model` selector. For first run, open **Host → Providers** for a custom OpenAI-compatible endpoint or use the separate OMP terminal and upstream sign-in. Credentials entered for a custom provider are saved in OMP's native user config. [Provider setup and storage](docs/providers.md)
 5. Use **Host → Shut down host** to see and confirm which sessions and terminals will stop. Use session **Detach engine** before opening that same OMP history in the CLI.
 
-Remote access is opt-in. Follow the [HTTPS and pairing setup](docs/remote.md) before using a phone. The host binds locally and the browser needs an authorized device session.
+Remote access is opt-in. Use [HTTPS on a private LAN](docs/remote.md#private-lan-with-caddy) to pair an Android browser without a VPN. The host binds locally and the browser needs an authorized device session. [Remote acceptance record](docs/remote-acceptance.md)
 
 ## Build and verify
 

@@ -80,6 +80,7 @@ def exercise(host, desktop, env, root, port):
                        headers={**forwarded, "Cookie": lease})
 
     assert request(port, "/v1/hello")[0] == 403
+    assert request(port, "/", headers={**forwarded, "Connection": "Upgrade", "Upgrade": "websocket"})[0] == 403
     assert remote("/v1/hello")[0] == 401
     status, _, invite = local("/v1/remote/invites", "POST")
     assert status == 201 and invite["url"].startswith(ORIGIN + "/#pair=")

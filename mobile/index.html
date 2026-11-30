@@ -64,10 +64,41 @@
           </form>
         </details>
 
+        <details id="edit-workspace" hidden>
+          <summary>Edit workspace</summary>
+          <form id="workspace-edit-form">
+            <label for="edit-project">Project name</label>
+            <input id="edit-project" required>
+            <label for="edit-name">Workspace name</label>
+            <input id="edit-name" required>
+            <div id="edit-roots"></div>
+            <div class="actions">
+              <button id="add-root" type="button">Add root</button>
+              <button class="primary" type="submit">Save workspace</button>
+            </div>
+            <p id="workspace-edit-status" role="status" hidden></p>
+          </form>
+        </details>
+
         <div class="section-head session-head">
           <h2>Sessions</h2>
         </div>
+        <div id="session-search-field" hidden>
+          <label for="session-search">Search sessions</label>
+          <input id="session-search" type="search" autocomplete="off" placeholder="Name, workspace or root">
+        </div>
         <div id="sessions" class="session-list"></div>
+
+        <details id="root-history" hidden>
+          <summary>Browse OMP history</summary>
+          <form id="root-history-form">
+            <label for="root-history-search">Search OMP history in this root</label>
+            <input id="root-history-search" type="search" maxlength="256" autocomplete="off">
+            <button type="submit">Load OMP history</button>
+          </form>
+          <p id="root-history-status" role="status" hidden></p>
+          <div id="root-history-results" class="session-list"></div>
+        </details>
 
         <details id="new-session" hidden>
           <summary>New session</summary>
@@ -91,6 +122,8 @@
           <button type="button" data-view="review" aria-pressed="false" hidden>Git review</button>
           <button type="button" data-view="worktrees" aria-pressed="false" hidden>Worktrees</button>
           <button type="button" data-view="files" aria-pressed="false" hidden>Files</button>
+          <button type="button" data-view="management" aria-pressed="false" hidden>OMP management</button>
+          <button type="button" data-view="providers" aria-pressed="false" hidden>Providers</button>
           <button type="button" data-view="engine" aria-pressed="false" hidden>Engine</button>
           <button type="button" data-view="terminal" aria-pressed="false" hidden>Terminal</button>
         </nav>
@@ -113,6 +146,31 @@
               <button type="button" id="archive-session">Archive</button>
             </div>
           </details>
+          <details id="session-history" hidden>
+            <summary>Session history</summary>
+            <div class="actions">
+              <button type="button" id="load-transcript">Load transcript</button>
+              <button type="button" id="load-entries">Load entries</button>
+              <button type="button" id="load-tree">Load tree</button>
+              <button type="button" id="fork-session">Fork session</button>
+              <button type="button" id="export-session">Download HTML</button>
+            </div>
+            <p id="history-status" role="status" hidden></p>
+            <div id="history-transcript" class="messages" aria-label="Transcript page" hidden></div>
+            <div id="history-pages" class="actions" hidden>
+              <button type="button" id="history-previous">Previous page</button>
+              <button type="button" id="history-next">Next page</button>
+            </div>
+            <ul id="history-entries" class="history-entries" hidden></ul>
+            <div id="history-tree" hidden>
+              <label for="tree-entry">Tree entry</label>
+              <select id="tree-entry"></select>
+              <div class="actions">
+                <button type="button" id="navigate-tree">Go to entry</button>
+                <button type="button" id="fork-entry">Fork at entry</button>
+              </div>
+            </div>
+          </details>
           <p id="event-gap" class="warning" hidden>The host dropped some events from this stream.</p>
           <div id="messages" class="messages" aria-label="Conversation"></div>
 
@@ -120,7 +178,16 @@
             <section id="extensions" aria-label="Extension requests" hidden></section>
             <form id="composer" class="composer">
               <label for="message">Message</label>
-              <textarea id="message" rows="3" placeholder="Send a message to OMP" required></textarea>
+              <textarea id="message" rows="3" placeholder="Send a message to OMP"></textarea>
+              <label for="prompt-images">Attach images</label>
+              <input id="prompt-images" type="file" multiple accept="image/png,image/jpeg,image/gif,image/webp">
+              <ul id="attachments" class="file-list" aria-label="Attached images" hidden></ul>
+              <p id="composer-status" role="status" hidden></p>
+              <p id="draft-status" role="status" hidden></p>
+              <div id="draft-conflict" class="actions" hidden>
+                <button type="button" id="draft-use-host">Load host draft</button>
+                <button type="button" id="draft-keep-local">Save my draft</button>
+              </div>
               <div class="actions">
                 <label class="sr-only" for="send-mode">Delivery</label>
                 <select id="send-mode">
@@ -128,11 +195,20 @@
                   <option value="steer">Steer</option>
                   <option value="follow_up">Follow-up</option>
                 </select>
-                <button class="primary" type="submit">Send</button>
+                <button class="primary" id="send-prompt" type="submit">Send</button>
                 <button type="button" id="abort">Stop</button>
                 <button type="button" id="detach" hidden>Detach</button>
               </div>
             </form>
+
+            <details id="prompt-queue" hidden>
+              <summary id="queue-summary">Queued messages</summary>
+              <div id="queue-entries" class="session-list"></div>
+              <div class="actions">
+                <button id="deliver-queue" type="button">Stop and deliver queue</button>
+              </div>
+              <p id="queue-status" role="status" hidden></p>
+            </details>
 
             <details class="session-tools">
               <summary>Session controls</summary>
@@ -142,6 +218,7 @@
                 <button type="button" data-action="get_commands">Commands</button>
                 <button type="button" data-action="get_available_models">Models</button>
                 <button type="button" data-action="compact">Compact</button>
+                <button type="button" data-action="resume">Continue or retry</button>
               </div>
               <form id="model-form" hidden>
                 <label for="models">Model</label>
@@ -178,20 +255,24 @@
             <button type="button" id="refresh-review">Refresh</button>
           </div>
           <p id="branch" class="muted"></p>
-          <form id="review-form" hidden>
-            <label for="review-path">Repository-relative file path</label>
-            <input id="review-path" required autocomplete="off">
-            <div class="actions">
-              <button type="submit" value="stage">Stage file</button>
-              <button type="submit" value="unstage">Unstage file</button>
-            </div>
-          </form>
-          <h2>Status</h2>
-          <pre id="git-status" tabindex="0" aria-label="Git status"></pre>
-          <h2>Diff</h2>
-          <pre id="diff" tabindex="0" aria-label="Git diff"></pre>
-          <h2>Staged diff</h2>
-          <pre id="staged" tabindex="0" aria-label="Staged diff"></pre>
+          <p id="review-status" role="status" hidden></p>
+          <div id="review-files" class="session-list" aria-label="Changed files"></div>
+          <details id="review-file" hidden>
+            <summary id="review-file-name">File diff</summary>
+            <label for="review-layout">Diff layout</label>
+            <select id="review-layout"><option value="unified">Unified</option><option value="split">Split</option></select>
+            <div class="actions" id="review-file-actions"></div>
+            <div id="review-file-diffs"></div>
+          </details>
+          <details id="review-overview">
+            <summary>Checkout overview</summary>
+            <h2>Status</h2>
+            <pre id="git-status" tabindex="0" aria-label="Git status"></pre>
+            <h2>Diff</h2>
+            <pre id="diff" tabindex="0" aria-label="Git diff"></pre>
+            <h2>Staged diff</h2>
+            <pre id="staged" tabindex="0" aria-label="Staged diff"></pre>
+          </details>
         </section>
 
         <section id="view-worktrees" class="panel view" aria-labelledby="worktrees-title" hidden>
@@ -208,9 +289,122 @@
             <h1 id="files-title">Files</h1>
             <button type="button" id="file-up" disabled>Up</button>
           </div>
+          <details id="file-search">
+            <summary>Search files</summary>
+            <form id="file-search-form">
+              <label for="file-search-query">Search text</label>
+              <input id="file-search-query" type="search" autocomplete="off" maxlength="256" required>
+              <button type="submit">Search checkout</button>
+            </form>
+            <p id="file-search-status" role="status" hidden></p>
+            <div id="file-search-results" class="session-list"></div>
+          </details>
           <p id="file-path" class="muted"></p>
           <ul id="file-entries" class="file-list"></ul>
           <pre id="file-text" tabindex="0" aria-label="File contents" hidden></pre>
+          <form id="file-editor" hidden>
+            <label for="editor-line">Line</label>
+            <div class="actions">
+              <input type="number" id="editor-line" min="1" max="4294967295" step="1" value="1" required>
+              <button type="submit">Open on Windows workstation</button>
+            </div>
+            <p id="editor-status" role="status" hidden></p>
+          </form>
+        </section>
+
+        <section id="view-management" class="panel view" aria-labelledby="management-title" hidden>
+          <div class="section-head">
+            <h1 id="management-title">OMP management</h1>
+            <button type="button" id="management-refresh">Refresh</button>
+          </div>
+          <p id="management-root" class="muted"></p>
+          <p id="management-status" role="status" hidden></p>
+          <details>
+            <summary>Environment inventory</summary>
+            <pre id="management-inventory" tabindex="0" aria-label="OMP inventory"></pre>
+          </details>
+          <details>
+            <summary>Settings, model roles, and MCP</summary>
+            <form id="management-config">
+              <label for="config-scope">Configuration scope</label>
+              <select id="config-scope"><option value="project">Project</option><option value="user">User</option></select>
+              <label for="config-kind">Configuration type</label>
+              <select id="config-kind">
+                <option value="setting">Setting</option><option value="role">Model role</option><option value="mcp">MCP server</option>
+                <option value="mcp_enabled">MCP allowlist</option><option value="mcp_disabled">MCP denylist</option>
+              </select>
+              <label for="config-key">Setting key, role, or server name</label>
+              <input id="config-key" required autocomplete="off">
+              <label for="config-value">JSON value</label>
+              <textarea id="config-value" rows="3" autocomplete="off"></textarea>
+              <div class="actions">
+                <button type="submit" value="save">Save configuration</button>
+                <button type="submit" value="remove">Remove override</button>
+              </div>
+            </form>
+          </details>
+          <details>
+            <summary>Resources</summary>
+            <div id="management-resources" class="session-list"></div>
+            <form id="management-resource">
+              <label for="resource-scope">Resource scope</label>
+              <select id="resource-scope"><option value="project">Project</option><option value="user">User</option></select>
+              <label for="resource-kind">Resource type</label>
+              <select id="resource-kind"></select>
+              <label for="resource-name">Resource name</label>
+              <input id="resource-name" required autocomplete="off">
+              <label for="resource-content">Resource text</label>
+              <textarea id="resource-content" rows="6" autocomplete="off"></textarea>
+              <div class="actions">
+                <button type="submit" value="open">Open resource</button>
+                <button type="submit" value="save">Save resource</button>
+                <button type="submit" value="remove">Delete resource</button>
+              </div>
+            </form>
+          </details>
+          <details>
+            <summary>Plugins</summary>
+            <form id="management-plugin">
+              <label for="plugin-scope">Plugin scope</label>
+              <select id="plugin-scope"><option value="user">User</option><option value="project">Project</option></select>
+              <label for="plugin-action">Plugin action</label>
+              <select id="plugin-action"></select>
+              <label for="plugin-target">Package, plugin, or marketplace target</label>
+              <input id="plugin-target" required autocomplete="off">
+              <button type="submit">Apply plugin action</button>
+            </form>
+          </details>
+        </section>
+
+        <section id="view-providers" class="panel view" aria-labelledby="providers-title" hidden>
+          <div class="section-head">
+            <h1 id="providers-title">OMP providers</h1>
+            <button id="providers-refresh" type="button">Refresh</button>
+          </div>
+          <p id="providers-target" class="muted"></p>
+          <p id="providers-status" role="status" hidden></p>
+          <div id="providers-catalog" hidden>
+            <label for="provider-models">Model catalog</label>
+            <select id="provider-models"></select>
+            <button id="provider-check" type="button">Check selected model</button>
+          </div>
+          <form id="provider-form" autocomplete="off" hidden>
+            <h2>Custom OpenAI-compatible provider</h2>
+            <label for="provider-url">API base URL</label>
+            <input id="provider-url" type="url" required placeholder="https://api.example.com/v1">
+            <label for="provider-model">Model ID</label>
+            <input id="provider-model" required>
+            <label for="provider-context">Context window</label>
+            <input id="provider-context" type="number" min="1" max="4294967295" step="1" required>
+            <label for="provider-tokens">Maximum output tokens</label>
+            <input id="provider-tokens" type="number" min="1" max="4294967295" step="1" required>
+            <label for="provider-key">New API key</label>
+            <input id="provider-key" type="password" autocomplete="new-password" required>
+            <div class="actions">
+              <button type="submit" class="primary">Save custom provider</button>
+              <button id="provider-remove" type="button" hidden>Remove custom provider</button>
+            </div>
+          </form>
         </section>
 
         <section id="view-engine" class="panel view" aria-labelledby="engine-title" hidden>
@@ -222,7 +416,9 @@
           <div class="actions">
             <button class="primary" type="button" id="engine-install" disabled>Install pinned release</button>
             <button type="button" id="engine-rollback" disabled>Roll back</button>
+            <button type="button" id="engine-release">Check upstream release</button>
           </div>
+          <div id="engine-release-result" role="status" hidden></div>
         </section>
 
         <section id="view-terminal" class="panel view" aria-labelledby="terminal-title" hidden>

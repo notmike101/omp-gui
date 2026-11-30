@@ -379,16 +379,20 @@ async fn public_boundary(State(remote): State<Remote>, request: Request, next: N
     let https = headers
         .get("x-forwarded-proto")
         .is_some_and(|value| value == "https");
-    let mut response =
-        if host != Some(remote.authority.as_str()) || !https || wrong_origin || cross_site {
-            error(
-                StatusCode::FORBIDDEN,
-                "Request must come from the configured HTTPS origin",
-            )
-            .into_response()
-        } else {
-            next.run(request).await
-        };
+    let mut response = if host != Some(remote.authority.as_str())
+        || !https
+        || wrong_origin
+        || cross_site
+        || headers.contains_key(header::UPGRADE)
+    {
+        error(
+            StatusCode::FORBIDDEN,
+            "Request must come from the configured HTTPS origin",
+        )
+        .into_response()
+    } else {
+        next.run(request).await
+    };
     let headers = response.headers_mut();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     headers.insert(

@@ -1,8 +1,42 @@
 # Remote access
 
-OMP GUI serves the mobile workbench through Tailscale Serve. The Windows host runs a separate IPv4 loopback listener for the mobile web assets, pairing, and the scoped v1 API. The desktop listener uses its own Bearer credential from `%LOCALAPPDATA%\OMP GUI\host.json`.
+OMP GUI serves the mobile workbench through an HTTPS reverse proxy. The Windows host uses a separate IPv4 loopback listener for mobile web assets, pairing, and the scoped v1 API. The desktop listener uses its own Bearer credential from `%LOCALAPPDATA%\OMP GUI\host.json`.
 
-## Enable on Windows
+## Private LAN with Caddy
+
+Use the workstation’s address on a private Ethernet or Wi-Fi network. Replace the example `192.168.1.25` with that address. Keep the endpoint on the LAN and reserve the address in DHCP or update the origin and certificate when it changes.
+
+1. Save the following as `Caddyfile` outside the repository. Run `caddy run --config .\Caddyfile --adapter caddyfile` in its directory. If prompted by Windows Firewall, allow Caddy on the Private network profile. On managed networks, ask the administrator to allow TCP 8443 to this address from the phone’s subnet.
+
+   ```caddyfile
+   {
+       admin off
+       skip_install_trust
+       auto_https disable_redirects
+   }
+
+   https://192.168.1.25:8443 {
+       bind 192.168.1.25
+       tls internal
+       reverse_proxy 127.0.0.1:31844
+   }
+   ```
+
+2. Run `caddy environ` to find `caddy.AppDataDir`. Copy only `pki\authorities\local\root.crt` from that directory to the Android device. Follow Android’s **Encryption & credentials → Install a certificate → CA certificate** flow and verify the certificate fingerprint before installing. The private key stays on the workstation. A certificate already trusted by the phone can be supplied via Caddy’s `tls <cert_file> <key_file>` directive instead, with a matching address or hostname in its subject alternative names. [Caddy installation](https://caddyserver.com/docs/install) · [Caddy TLS and proxy configuration](https://caddyserver.com/docs/caddyfile/directives/tls) · [Android certificate settings](https://support.google.com/pixelphone/answer/2844832)
+
+3. Shut down the old OMP host from the desktop. Set the external HTTPS origin and start OMP GUI as the workstation user.
+
+   ```powershell
+   $env:OMP_REMOTE_ORIGIN = 'https://192.168.1.25:8443'
+   $env:OMP_REMOTE_PORT = '31844'
+   & 'C:\path\to\omp-gui.exe'
+   ```
+
+4. On Android, open the configured origin in Chrome and use **Host → Pair a device** in the Windows window to issue and approve an invitation. Chrome should load with a verified certificate before you pair. For Android Studio, enter the same LAN address in the emulator. The certificate must cover the address typed into Chrome. [Android Emulator networking](https://developer.android.com/studio/run/emulator-networking)
+
+5. To disable LAN access, stop Caddy and revoke devices in **Host → Pair a device**. Remove `OMP_REMOTE_ORIGIN` and `OMP_REMOTE_PORT` and restart the host to remove its secondary listener. Remove the LAN CA from Android if it is no longer needed.
+
+## Existing Tailscale VPN
 
 1. Install Tailscale on the PC and phone and connect both to the tailnet. Grant network access to the PC's HTTPS Serve endpoint only to tailnet members who should be able to request pairing.
 2. In a Windows administrator terminal, run these commands. Follow the Tailscale prompt if it needs to enable HTTPS certificates.
@@ -23,7 +57,7 @@ OMP GUI serves the mobile workbench through Tailscale Serve. The Windows host ru
 4. Open the Serve HTTPS URL on the phone or scan a desktop QR invitation. Enter a device name and request pairing. On the host PC, locate the pending request by name, compare the eight-character code displayed on the phone, and enter that code while approving the request. Select scopes for the device.
 5. Revoke the device from the local desktop API to remove its access. To stop serving the URL, run `tailscale serve --https=443 off` in the administrator terminal. To turn off the host's remote listener, remove both environment variables and restart the host.
 
-Use Tailscale **Serve** to keep the URL inside the tailnet. Point the proxy at the dedicated port from `OMP_REMOTE_PORT` and keep the desktop listener out of the Serve configuration. The remote listener checks the exact configured Host and requires Serve to forward `X-Forwarded-Proto: https`. Requests that modify state must also carry the exact HTTPS Origin. A plain HTTP connection to the loopback port receives 403.
+Use Tailscale **Serve** to keep the URL inside the tailnet. Point either proxy at the dedicated port from `OMP_REMOTE_PORT`. The remote listener checks the exact configured Host and requires `X-Forwarded-Proto: https`. Requests that modify state must also carry the exact HTTPS Origin. A plain HTTP connection to the loopback port receives 403.
 
 [Tailscale Serve CLI reference](https://tailscale.com/docs/reference/tailscale-cli/serve) · [Windows Serve setup examples](https://tailscale.com/docs/reference/examples/serve)
 
@@ -38,10 +72,12 @@ Use Tailscale **Serve** to keep the URL inside the tailnet. Point the proxy at t
 | `review` | Read Git branch, status, staged diff, and unstaged diff in registered roots. |
 | `review_write` | Stage and unstage a literal repo-relative path using the current review token. The browser needs `review` to obtain that token. |
 | `files` | List and preview text in registered roots. Review this carefully alongside `create_workspaces`. |
-| `admin` | Read engine metadata, install the pinned release, roll back an engine selection, and access the provider setup API. Engine path selection and host shutdown are local desktop operations. |
+| `admin` | Check upstream engine releases, install the pin, roll back, manage providers and OMP resources, and open a root-relative path in the workstation’s configured editor. Engine path selection and host shutdown are local desktop operations. |
 | `terminal` | Open, read, resize, send input to, and close PowerShell and independent OMP CLI processes. Treat this as permission to run arbitrary commands with the host Windows user's access. |
 
 The scopes apply to the host's workspaces and sessions as a whole. A device can hold any combination. Responses and assets are marked `no-store`. Pairing and device credentials are held in memory, so a host restart requires re-pairing. Challenges expire after five minutes and are claimable once by the requesting browser. A device lease expires after twelve hours. Revocation blocks subsequent API requests. Already accepted OMP work and open terminal processes can continue on the host.
+
+Clients poll for events, terminal output and lease status over HTTPS. The proxy entry rejects protocol upgrades.
 
 ## Local desktop API
 
@@ -49,11 +85,12 @@ Use the desktop listener, the host file's Bearer token, and the local loopback H
 
 | Method and path | Request and result |
 | --- | --- |
-| `GET /v1/remote` | Returns `{origin, scopes, pairings, devices}`. Pairings contain `{id,name,status,expires_in}`. Devices contain `{id,name,scopes,expires_in}`. Remaining lifetimes are in seconds. |
+| `GET /v1/remote` | Returns `{origin, bind, scopes, pairings, devices}`. Pairings contain `{id,name,status,expires_in}`. Devices contain `{id,name,scopes,expires_in}`. Remaining lifetimes are in seconds. |
 | `POST /v1/remote/invites` | Issues a five-minute, one-time QR invitation. Response is `201 {url}`. Encode the full URL in the QR. The challenge is carried only in its fragment. |
 | `POST /v1/remote/pairings/{id}/approve` | Takes `{code,scopes}`, where `code` is entered from the phone and `scopes` is a nonempty list. Returns `{status:"approved"}`. |
 | `POST /v1/remote/pairings/{id}/deny` | Denies a pending or approved but unclaimed request. Returns `{status:"denied"}`. |
 | `DELETE /v1/remote/devices/{id}` | Revokes the device. Returns `{status:"revoked"}`. |
+| `DELETE /v1/remote/devices/{id}/scopes/{scope}` | Removes one permission while leaving the device’s other permissions active. Returns updated device metadata. |
 
 ## Host integration
 

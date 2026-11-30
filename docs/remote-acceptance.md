@@ -29,14 +29,29 @@ cargo test --locked --lib remote::tests
 
 For the existing release build, pass `target/x86_64-pc-windows-msvc/release` in place of `target/debug`. The harness opens and closes a test desktop window. The model and host listeners are loopback-only.
 
-## Trusted Android Chrome acceptance
+## Trusted Android Chrome over LAN
 
-**Blocked in this run.** An earlier execution review rejected inline host actions that would enable emulator access. The installed Android SDK contained an Android 37 Google Play system image. The emulator listed no AVD, and ADB listed no connected device. The Windows checks found no Tailscale executable on PATH or in the standard install directories, no Tailscale service, and no listener on port 443. The Android client needs an authorized, provisioned HTTPS origin. No host access settings or certificate stores were changed.
+### November 30, 2026 result
 
-Run the following against an authorized test tailnet with an existing trusted [Serve HTTPS origin](remote.md), a disposable Android AVD, and a dedicated Windows host using the same synthetic model fixture and a workspace containing only generated data. Record the Android, Chrome, GUI, and OMP versions. Keep pairing codes, invitation fragments, and credentials out of the record.
+**Blocked before Chrome navigation.** Android Emulator 36.6.11.0 booted the disposable `OmpGuiAcceptance` AVD with the Android 37 Google Play x86_64 image. A dedicated desktop and host started with the synthetic workspace and model. The HTTPS proxy listened on the physical Ethernet address on an ephemeral port. The host's remote listener remained on IPv4 loopback. An offline certificate check verified the leaf's signature, the CA basic constraint, and the IPv4 subject alternative name.
 
-1. Open the invitation URL in Android Chrome and confirm that Chrome accepts the certificate and marks the exact origin secure without a certificate exception. Request pairing, compare the displayed code on the PC, and approve only `view`, `create_sessions`, and `session_actions`. Confirm the browser enters the workbench, reloads under the lease, and cannot use a scope that was withheld. Confirm the invitation cannot be reused.
-2. Open a fixture session and send a prompt that asks for the fixture form. Wait for the form, close the Windows desktop window normally, and confirm the desktop process exited. In Chrome, complete the form and observe the synthetic assistant response while the background host remains up.
-3. With another form pending, race answers from Chrome and a second authorized client. Capture one HTTP 200, one HTTP 409, and one completed turn.
-4. With a further form pending, disconnect the AVD from the test tailnet. Confirm a Chrome API request fails while the host retains the pending OMP form. Reconnect the AVD, then confirm the same lease and session recover and the form can be answered once. Verify there was no duplicate turn. Record whether recovery occurred automatically or required a browser action.
-5. Revoke the lease from the desktop API while Chrome is connected and an OMP form is pending. Confirm the next authenticated API request returns 401, Chrome returns to pairing and clears the visible workspace content, and the host can complete the accepted turn through an authorized local client.
+The execution tool rejected the combined Android CA transfer, Settings launch, and initial HTTPS probe with `rejected: blocked by policy`. There was no successful certificate installation or Chrome navigation. Chrome trust, pairing, network-loss recovery, and revocation over LAN remain unverified. The test processes and listeners were stopped. The Windows certificate stores and firewall were left untouched. The prior loopback results above still apply.
+
+### Reproduce on an interactive Windows desktop
+
+1. Identify the private IPv4 address of the physical LAN adapter with `Get-NetIPConfiguration`. Start a disposable Android Studio AVD with Chrome from Device Manager. The URL in this test uses the physical LAN address. Android's `10.0.2.2` address is a special alias for the host loopback interface. [Android Emulator network addresses](https://developer.android.com/studio/run/emulator-networking-address)
+2. With the pinned OMP 19.3.0 engine, built Windows desktop and host binaries, and Python 3 with `cryptography` available, run the fixture below. It creates a new test directory with a disposable host profile, synthetic model and workspace, and private CA and leaf certificate. The proxy listens only on the chosen LAN IPv4 address. It forwards the configured `Host` and `X-Forwarded-Proto: https` to the host's remote listener on IPv4 loopback. The desktop bearer listener and synthetic model stay on loopback as well.
+
+   ```powershell
+   $lan = '<private IPv4 of the physical LAN adapter>'
+   $scratch = Join-Path $env:TEMP ('omp-lan-' + [guid]::NewGuid().ToString('N'))
+   $omp = (Get-Command omp.exe -CommandType Application).Source
+   py -3 -B tests/remote_lan_fixture.py target/debug $omp $lan $scratch
+   ```
+
+3. Transfer only `OMP-LAN-acceptance-CA.crt` from the printed fixture directory to the AVD. On Android, open **Settings → Security & privacy → More security settings → Encryption & credentials → Install a certificate → CA certificate**, select the file, and confirm. Keep the private leaf key and desktop authorization files on the workstation. Use normal Chrome navigation and certificate validation. [Android certificate settings](https://support.google.com/pixelphone/answer/2844832)
+4. Open the printed HTTPS origin in Android Chrome. Check that the site security panel reports a secure connection. Record the Android, Chrome, GUI, and OMP versions. Use the desktop's pairing invitation and compare the code displayed in Chrome. Approve only `view`, `create_sessions`, and `session_actions`. Confirm that the workbench opens, a reload retains the lease, a withheld scope is refused, and the invitation cannot be reused. Keep codes, invitation fragments, cookies, and credentials out of the record.
+5. Create a fixture session in Chrome. Send `Show the fixture form using the ask tool, then answer.` Wait for the form, close the native desktop window normally, and confirm that its process exits. In Chrome, complete the form and observe the fixture's final response. With a second form pending, race a Chrome answer with an authorized local answer. Record one HTTP 200, one HTTP 409, and one completed turn.
+6. With another form pending, take the AVD offline using its network controls. Verify an actual Chrome API request fails while the host retains the form. Restore connectivity and verify that the same lease and session recover. Complete the form and verify one settled turn. Record whether recovery required a reload.
+7. Reopen the desktop with the same disposable app data directory or use the local API to revoke the Chrome lease while a form is pending. Look for HTTP 401 on the next authenticated Chrome request, a return to pairing, and cleared workspace content. Complete the outstanding turn through the authorized local client.
+8. Stop the fixture with Ctrl+C. Remove the test CA from the disposable AVD's user credentials, close the emulator, and discard the fixture directory after retaining any sanitized evidence.
