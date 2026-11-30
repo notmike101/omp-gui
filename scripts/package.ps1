@@ -54,13 +54,21 @@ $output = [IO.Directory]::CreateDirectory($ExecutionContext.SessionState.Path.Ge
 $work = [IO.Directory]::CreateDirectory((Join-Path $output ".package-$([guid]::NewGuid())")).FullName
 $installer = Join-Path $work "omp-gui-$version-windows-x64-setup.exe"
 $zip = Join-Path $work "omp-gui-$version-windows-x64-portable.zip"
+$checksums = Join-Path $work 'SHA256SUMS.txt'
 try {
     & $compiler.Source /WX "/DAPP_VERSION=$version" "/DBIN_DIR=$BinDir" "/DINSTALL_DOC=$guide" "/DOUTPUT_FILE=$installer" (Join-Path $repo 'packaging/installer.nsi')
     if ($LASTEXITCODE -ne 0) { throw "NSIS failed with exit code $LASTEXITCODE." }
     Compress-Archive -LiteralPath ($payload + $guide) -DestinationPath $zip
-    Move-Item -LiteralPath $installer, $zip -Destination $output -Force
-    Get-Item -LiteralPath (Join-Path $output (Split-Path -Leaf $installer)), (Join-Path $output (Split-Path -Leaf $zip))
+    $records = foreach ($package in $installer, $zip) {
+        $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $package).Hash.ToLowerInvariant()
+        "$digest  $(Split-Path -Leaf $package)"
+    }
+    $records | Set-Content -LiteralPath $checksums -Encoding ascii
+    Move-Item -LiteralPath $installer, $zip, $checksums -Destination $output -Force
+    $installer, $zip, $checksums | ForEach-Object {
+        Get-Item -LiteralPath (Join-Path $output (Split-Path -Leaf $_))
+    }
 } finally {
-    Remove-Item -LiteralPath $installer, $zip -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $installer, $zip, $checksums -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $work
 }

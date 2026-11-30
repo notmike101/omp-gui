@@ -18,6 +18,19 @@ if ($manifest -notmatch '(?m)^version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"') { throw
 $version = $Matches[1]
 $setup = Join-Path $PackageDir "omp-gui-$version-windows-x64-setup.exe"
 $archive = Join-Path $PackageDir "omp-gui-$version-windows-x64-portable.zip"
+$checksums = @(Get-Content -LiteralPath (Join-Path $PackageDir 'SHA256SUMS.txt'))
+if ($checksums.Count -ne 2) { throw 'SHA256SUMS.txt must contain the installer and portable ZIP digests.' }
+$index = 0
+foreach ($package in $setup, $archive) {
+    $name = Split-Path -Leaf $package
+    $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $package).Hash.ToLowerInvariant()
+    if ($checksums[$index] -cne "$digest  $name") {
+        throw "SHA-256 checksum mismatch for $name."
+    }
+    $index++
+}
+Write-Host 'Windows installer and portable ZIP match SHA256SUMS.txt.'
+$checksums | Write-Host
 $appFiles = @('omp-gui.exe', 'omp-host.exe', 'install.md')
 $scratch = Join-Path ([IO.Path]::GetTempPath()) "omp-gui-smoke-$([guid]::NewGuid())"
 $portable = Join-Path $scratch 'Portable OMP GUI'
