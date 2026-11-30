@@ -95,6 +95,7 @@ pub(super) struct Terminals {
     resuming: Option<String>,
     closing: bool,
     confirm_stop: Option<String>,
+    screen_text: Option<(String, bool)>,
     pub expanded: bool,
     next_poll: Option<Instant>,
     next_resize: Option<Instant>,
@@ -451,6 +452,9 @@ impl Desktop {
             if ui.small_button("Copy screen").clicked() {
                 ui.ctx().copy_text(screen.parser.screen().contents());
             }
+            if ui.small_button("Read screen").clicked() {
+                self.terminals.screen_text = Some((screen.parser.screen().contents(), true));
+            }
             if screen.ended {
                 let status = screen
                     .exit
@@ -524,6 +528,39 @@ impl Desktop {
                 None,
                 None,
             );
+        }
+    }
+
+    pub(super) fn terminal_screen_text(&mut self, ctx: &egui::Context) {
+        let Some((contents, focus)) = self.terminals.screen_text.as_mut() else {
+            return;
+        };
+        let modal =
+            egui::Modal::new(egui::Id::unique("omp-terminal-screen-text")).show(ctx, |ui| {
+                let viewport = ctx.content_rect();
+                ui.set_width((viewport.width() - 64.0).clamp(300.0, 640.0));
+                let title = ui.heading("Terminal screen text");
+                egui::ScrollArea::vertical()
+                    .max_height(viewport.height() * 0.6)
+                    .show(ui, |ui| {
+                        let mut text = contents.as_str();
+                        let response = ui
+                            .add(
+                                egui::TextEdit::multiline(&mut text)
+                                    .font(egui::TextStyle::Monospace)
+                                    .desired_width(f32::INFINITY)
+                                    .desired_rows(10)
+                                    .lock_focus(false),
+                            )
+                            .labelled_by(title.id);
+                        if std::mem::take(focus) {
+                            response.request_focus();
+                        }
+                    });
+                ui.button("Close").clicked()
+            });
+        if modal.inner || modal.should_close() {
+            self.terminals.screen_text = None;
         }
     }
 

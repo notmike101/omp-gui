@@ -48,6 +48,9 @@ remove(&self, id: TerminalId) -> io::Result<()>
 ## Windows verification
 
 Run `cargo test --locked --lib terminal::tests`. The synthetic Windows test opens a real ConPTY, answers the cursor query, sends PowerShell keystrokes, and verifies the literal cwd, resized console dimensions, normal exit status, forced termination, and cleanup on manager drop. Unit tests cover byte-cursor loss and the WSL and OMP launch argument structure.
+
+In the desktop Terminal pane, **Read screen** opens a focused, read-only text snapshot of the visible terminal output. You can select and copy the text, then press Escape or choose **Close** to return to the terminal. To verify the accessibility path, run `Write-Output 'OMP_UIA_SCREEN_MARKER'` in a disposable PowerShell terminal and activate **Read screen**. Windows UI Automation should report a focused edit control with the marker exposed through both Value and Text patterns and with Value marked read-only. This passed on Windows 11 with the release build and a real ConPTY. Narrator speech still needs a live check.
+
 ## Saved OMP history in the terminal
 
 On a phone, use **Terminal line** and **Send line** to enter a command with the device keyboard. **Send text** transmits the exact text without Enter, for example a single key requested by an OMP extension. The terminal surface also accepts direct keystrokes. The buttons below it send Escape, Tab, Ctrl+C, Up, and Down to the running process.
