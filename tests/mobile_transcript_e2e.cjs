@@ -30,6 +30,7 @@ let savedAvailable = true;
 let draftText = "";
 let engineStateRequests = 0;
 let deviceId = "fixture-device";
+let pending = [];
 let bunUpdated = false;
 let bunStarted = false;
 let bunRequest;
@@ -155,7 +156,7 @@ const server = http.createServer(async (request, response) => {
     if (revoked) return reply({error: "Device revoked"}, 401);
     return reply({epoch: "fixture", cursor: events.length, status: detached ? "detached" : "idle", attached: !detached,
       root_registered: !removedRoot, has_saved_history: detached && savedAvailable,
-      events: events.slice(Number(url.searchParams.get("after") || 0)), pending: []});
+      events: events.slice(Number(url.searchParams.get("after") || 0)), pending});
   }
   if (route === "/v1/sessions/s/saved-history") {
     assert(detached);
@@ -372,14 +373,19 @@ async function main() {
     assert.equal(await page.locator("#message").inputValue(), "");
     const beforeReload = engineStateRequests;
     draftText = "Fixture draft stored only on the host";
+    pending = [{id: "fixture-reload-form", method: "form", html:
+      '<label>Fixture answer<input name="answer"></label><label for="detail">Fixture detail</label><input id="detail" name="detail">'}];
     await page.reload();
     await transcript.getByText("Branch selected from desktop", {exact: true}).waitFor();
     await page.waitForFunction(text => document.getElementById("message").value === text, draftText);
+    await page.locator("#extensions").getByRole("textbox", {name: "Fixture answer", exact: true}).waitFor();
+    await page.locator("#extensions").getByRole("textbox", {name: "Fixture detail", exact: true}).waitFor();
     assert.equal(await page.locator("#root").inputValue(), root.id);
     assert.equal(engineStateRequests, beforeReload, "reload must read the attached engine without requesting attachment");
     const stored = await page.evaluate(() => JSON.parse(sessionStorage.getItem("omp-gui.tab-navigation")));
     assert.deepEqual(stored, {device: "fixture-device", workspace: "w", root: root.id, session: session.id, view: "session"});
     console.log("PASS reload restored the selected session and host draft with only opaque identifiers saved in the tab");
+    pending = [];
     detached = true;
     await page.locator("#session-status").getByText("detached", {exact: true}).waitFor();
     await page.locator("#session-history summary").tap();

@@ -1810,6 +1810,8 @@ function addFormFields(form, html) {
   // Parse inert markup and rebuild native controls so extension scripts and attributes never run.
   const source = elem("template");
   source.innerHTML = typeof html === "string" ? html : "";
+  const labels = new Map([...source.content.querySelectorAll("label[for]")]
+    .map((label) => [label.htmlFor, label.textContent.trim()]));
   const inputTypes = ["text", "password", "email", "number", "checkbox", "radio", "hidden", "search", "tel", "url", "date", "time"];
   for (const original of source.content.querySelectorAll("input[name], textarea[name], select[name]")) {
     if (original.disabled || (original.tagName === "INPUT" && !inputTypes.includes(original.type))) continue;
@@ -1831,7 +1833,8 @@ function addFormFields(form, html) {
       input.value = original.value;
       input.placeholder = original.placeholder;
     }
-    const label = elem("label", original.getAttribute("aria-label") || original.labels?.[0]?.textContent.trim() || original.name);
+    const label = elem("label", original.getAttribute("aria-label") || labels.get(original.id) ||
+      original.closest("label")?.textContent.trim() || original.name);
     label.append(input);
     form.append(input.type === "hidden" ? input : label);
   }
