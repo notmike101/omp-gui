@@ -352,6 +352,10 @@ impl Desktop {
         if self.local.view.selected.root.is_empty()
             || self.hello.is_none()
             || !self.local.view.side_open
+            || self.sessions.iter().any(|session| {
+                self.local.view.session.as_ref() == Some(&session.id)
+                    && session.root_registered == Some(false)
+            })
         {
             return;
         }
@@ -476,6 +480,14 @@ impl Desktop {
     }
 
     fn action(&mut self, session: &str, action: &str, data: Value) -> Option<String> {
+        if self
+            .sessions
+            .iter()
+            .any(|item| item.id == session && item.root_registered == Some(false))
+        {
+            self.error = Some("This session’s execution root was removed.".into());
+            return None;
+        }
         if self.terminals.holds(session) {
             self.error =
                 Some("Exit OMP and remove its terminal before reattaching this session.".into());
@@ -558,18 +570,21 @@ impl Desktop {
             }
             Reply::Workspaces => {
                 self.workspaces = Self::decode(result)?;
-                if !self.workspaces.iter().any(|workspace| {
-                    workspace.id == self.local.view.selected.workspace
-                        && workspace
-                            .roots
-                            .iter()
-                            .any(|root| root.id == self.local.view.selected.root)
-                }) && let Some(selection) = self.workspaces.iter().find_map(|workspace| {
-                    workspace.roots.first().map(|root| Selection {
-                        workspace: workspace.id.clone(),
-                        root: root.id.clone(),
+                if self.local.view.session.is_none()
+                    && !self.workspaces.iter().any(|workspace| {
+                        workspace.id == self.local.view.selected.workspace
+                            && workspace
+                                .roots
+                                .iter()
+                                .any(|root| root.id == self.local.view.selected.root)
                     })
-                }) {
+                    && let Some(selection) = self.workspaces.iter().find_map(|workspace| {
+                        workspace.roots.first().map(|root| Selection {
+                            workspace: workspace.id.clone(),
+                            root: root.id.clone(),
+                        })
+                    })
+                {
                     self.choose_root(selection);
                 }
             }
@@ -611,10 +626,11 @@ impl Desktop {
                 self.form = None;
                 self.auto_select = false;
                 let retain = workspace.id == self.local.view.selected.workspace
-                    && workspace
-                        .roots
-                        .iter()
-                        .any(|root| root.id == self.local.view.selected.root);
+                    && (self.local.view.session.is_some()
+                        || workspace
+                            .roots
+                            .iter()
+                            .any(|root| root.id == self.local.view.selected.root));
                 if !retain {
                     self.choose_root(Selection {
                         workspace: workspace.id.clone(),
@@ -693,7 +709,9 @@ impl Desktop {
                     }
                     transcript.apply(event.seq, event.event);
                 }
-                let detached = transcript.detached || self.terminals.holds(&session);
+                let detached = transcript.detached
+                    || page.root_registered == Some(false)
+                    || self.terminals.holds(&session);
                 transcript.cursor = transcript.cursor.max(page.cursor);
                 transcript.dialogs = page.pending.into();
                 if let Some(editor_text) = transcript.editor_text.take() {
@@ -706,6 +724,7 @@ impl Desktop {
                 if let Some(record) = self.sessions.iter_mut().find(|item| item.id == session) {
                     record.status = page.status;
                     record.interruption_reason = page.interruption_reason;
+                    record.root_registered = page.root_registered.or(record.root_registered);
                 }
                 for event in &history_events {
                     self.history_event(&session, event);

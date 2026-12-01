@@ -551,6 +551,19 @@ def main():
                 assert b"Invalid selection" in transcript
                 assert host.request(route, method="DELETE")["closed"]
                 print("PASS: provider sign-in PTY reaches the upstream OAuth chooser without signing in")
+            second = next(row for row in host.request("/v1/workspaces") if row["id"] == second_workspace["id"])
+            assert host.request("/v1/workspaces/" + second["id"], {
+                "expected": second["revision"], "roots": [{"path": str(primary), "environment": "windows"}],
+            }, method="PATCH")["roots"][0]["id"] != independent_root["id"]
+            retired = host.request(independent_route + "/events")
+            assert retired["root_registered"] is False and retired["attached"] is False
+            rejects(409, lambda: host.request(independent_route + "/actions", {
+                "id": str(uuid.uuid4()), "action": "get_state", "data": {},
+            }))
+            saved = host.request(independent_route + "/saved-history", {"limit": 32})
+            assert "Synthetic answer received." in json.dumps(saved["messages"])
+            assert Path(original).is_file() and extra.is_dir()
+            print("PASS: removed root kept its real saved transcript read-only beside a different checkout")
             print("PASS: concurrent actual OMP tool calls, isolated dialogs, one dialog answer, settlement, CLI history, and crash recovery")
         finally:
             if host is not None:

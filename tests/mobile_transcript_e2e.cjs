@@ -25,6 +25,7 @@ let revoked = false;
 let viewing = false;
 let managing = false;
 let detached = false;
+let removedRoot = false;
 let bunUpdated = false;
 let bunStarted = false;
 let bunRequest;
@@ -53,7 +54,7 @@ const server = http.createServer(async (request, response) => {
   if (route === "/v1/remote/me") return reply({name: "Fixture", scopes: viewing ? ["view"] :
     ["view", "session_actions", "files", ...(managing ? ["admin", "terminal"] : [])]});
   if (route === "/v1/hello") return reply({version: 1, capabilities: ["workspaces", "sessions", "view-history", "saved-history", "files", "management", "engine-change-status"]});
-  if (route === "/v1/workspaces") return reply([{id: "w", project: "Synthetic", name: "Root", roots: [root, linuxRoot]}]);
+  if (route === "/v1/workspaces") return reply([{id: "w", project: "Synthetic", name: "Root", roots: removedRoot ? [linuxRoot] : [root, linuxRoot]}]);
   if (route === "/v1/engine" || route === "/v1/engine/releases") {
     assert(managing && !viewing && url.searchParams.get("root_id") === linuxRoot.id);
     const installed = bunUpdated ? "19.3.0" : "19.2.0";
@@ -115,9 +116,11 @@ const server = http.createServer(async (request, response) => {
     return reply({path: previewPath, text: "Synthetic file",
       omp_mention: `@"${route.includes("/linux/") ? linuxRoot.path : root.path}/${previewPath}"`});
   }
-  if (route === "/v1/sessions") return reply([detached ? {...session, omp_file: "D:/synthetic/saved.jsonl", status: "detached"} : session]);
+  if (route === "/v1/sessions") return reply([detached ? {...session, root_registered: !removedRoot,
+    omp_file: "D:/synthetic/saved.jsonl", status: "detached"} : session]);
   if (route === "/v1/sessions/s/draft") return reply({revision: 0, text: ""});
   if (route === "/v1/sessions/s/actions" || route === "/v1/sessions/s/history-page") {
+    assert(!removedRoot, "removed root must not submit actions to OMP");
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     const input = JSON.parse(Buffer.concat(chunks));
@@ -146,7 +149,8 @@ const server = http.createServer(async (request, response) => {
   if (route === "/v1/sessions/s/events") {
     if (revoked) return reply({error: "Device revoked"}, 401);
     return reply({epoch: "fixture", cursor: events.length, status: detached ? "detached" : "idle", attached: !detached,
-      has_saved_history: detached, events: events.slice(Number(url.searchParams.get("after") || 0)), pending: []});
+      root_registered: !removedRoot, has_saved_history: detached,
+      events: events.slice(Number(url.searchParams.get("after") || 0)), pending: []});
   }
   if (route === "/v1/sessions/s/saved-history") {
     assert(detached);
@@ -423,6 +427,27 @@ async function main() {
     assert(await saved.locator("#composer").isHidden());
     assert.deepEqual(errors, []);
     console.log("PASS View device browsed saved transcript pages with engine detached");
+    await saved.close();
+    viewing = false;
+    removedRoot = true;
+    const retired = await browser.newPage({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true});
+    retired.setDefaultTimeout(8000);
+    retired.on("pageerror", error => errors.push(error.message));
+    await retired.goto(`http://127.0.0.1:${server.address().port}`);
+    await retired.locator("#session-search").fill("Synthetic transcript");
+    await retired.getByRole("button", {name: /Synthetic transcript/}).tap();
+    await retired.locator("#session-root-status").getByText(/root was removed/).waitFor();
+    assert.equal(await retired.locator("#root").inputValue(), root.id);
+    assert.equal(await retired.locator("#workspace option:checked").textContent(), "Synthetic · Root");
+    assert(await retired.locator("#composer").isHidden());
+    assert(await retired.getByRole("button", {name: "Files", exact: true}).isHidden());
+    await retired.locator("#refresh").click();
+    await retired.locator("#session-history summary").tap();
+    await retired.getByRole("button", {name: "Load saved transcript"}).tap();
+    await retired.locator("#history-transcript").getByText(/Synthetic row #49 /).waitFor();
+    assert.equal(await retired.locator("#root").inputValue(), root.id);
+    assert.deepEqual(errors, []);
+    console.log("PASS writable browser kept a removed root selected and opened its saved history");
   } finally {
     await browser.close();
   }

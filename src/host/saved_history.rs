@@ -26,7 +26,7 @@ pub(super) async fn page(
             "Use a saved-history cursor and a limit between 1 and 128",
         ));
     }
-    let (source, root) = {
+    let (source, root, registered) = {
         let host = app.lock()?;
         if host.stopping || host.live.contains_key(&id) {
             return Err(ApiError::conflict(
@@ -45,7 +45,12 @@ pub(super) async fn page(
             .ok_or_else(|| ApiError::conflict("This session has no saved OMP history"))?;
         (
             source,
-            store::root(&host.db, &session.workspace_id, &session.root_id)?,
+            workspace::Root {
+                id: session.root_id,
+                path: session.cwd.into(),
+                environment: session.environment,
+            },
+            session.root_registered,
         )
     };
     let permit = READS.try_acquire().map_err(|_| {
@@ -80,7 +85,9 @@ pub(super) async fn page(
             return Err(history_changed());
         }
         let header = history::read_header_from(bytes.as_slice())?;
-        if !history::same_root(&header, &root)? {
+        let root_matches = (!registered && FsPath::new(&header.cwd) == root.path)
+            || history::same_root(&header, &root)?;
+        if !root_matches {
             return Err(ApiError::bad(
                 "The OMP session belongs to a different working directory",
             ));

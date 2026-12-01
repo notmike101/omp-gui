@@ -173,6 +173,7 @@ impl Terminals {
 
 pub(super) fn can_resume(session: &api::Session, attached: Option<bool>, held: bool) -> bool {
     !session.archived
+        && session.root_registered != Some(false)
         && !held
         && attached == Some(false)
         && session

@@ -256,6 +256,7 @@ pub struct Session {
     pub omp_file: Option<String>,
     pub omp_environment: String,
     pub interruption_reason: Option<String>,
+    pub root_registered: bool,
     #[serde(skip)]
     pub context_ids: Vec<String>,
 }
@@ -263,7 +264,7 @@ pub struct Session {
 const SESSION_QUERY: &str =
     "SELECT s.id, s.workspace_id, s.root_id, s.name, s.status, s.model, r.path, s.created,
             s.updated, s.omp_file, s.context_ids, r.environment, s.archived, s.pinned,
-            s.omp_environment, s.interruption_reason FROM session s JOIN root r ON r.id = s.root_id";
+            s.omp_environment, s.interruption_reason, r.removed = 0 FROM session s JOIN root r ON r.id = s.root_id";
 
 fn read_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
     let contexts: String = row.get(10)?;
@@ -286,6 +287,7 @@ fn read_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
         omp_file: row.get(9)?,
         omp_environment: row.get(14)?,
         interruption_reason: row.get(15)?,
+        root_registered: row.get(16)?,
         context_ids,
     })
 }
@@ -348,14 +350,16 @@ mod tests {
         let db = Connection::open(&path).unwrap();
         db.execute_batch(
             "CREATE TABLE workspace (id TEXT PRIMARY KEY);
-             CREATE TABLE root (id TEXT PRIMARY KEY, environment TEXT NOT NULL, path TEXT NOT NULL);
+             CREATE TABLE root (id TEXT PRIMARY KEY, environment TEXT NOT NULL, path TEXT NOT NULL,
+                removed INTEGER NOT NULL DEFAULT 0);
              CREATE TABLE session (
                 id TEXT PRIMARY KEY, workspace_id TEXT, root_id TEXT, name TEXT, status TEXT,
                 omp_file TEXT UNIQUE, model TEXT, context_ids TEXT, created TEXT, updated TEXT,
                 archived INTEGER, pinned INTEGER);
              CREATE TABLE mutation (id TEXT PRIMARY KEY, session_id TEXT REFERENCES session(id), digest BLOB);
              INSERT INTO workspace VALUES('w');
-             INSERT INTO root VALUES('a','wsl:Alpine','/home/dev/project'),('b','wsl:Ubuntu','/home/dev/project');
+             INSERT INTO root(id, environment, path) VALUES
+                ('a','wsl:Alpine','/home/dev/project'),('b','wsl:Ubuntu','/home/dev/project');
              INSERT INTO session VALUES('s','w','a','Test','working','/sessions/session.jsonl',NULL,'[]',
                 CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,0,1);
              INSERT INTO mutation VALUES('m','s',X'11');
@@ -375,6 +379,7 @@ mod tests {
         assert_eq!(session.omp_environment, "wsl:Alpine");
         assert_eq!(session.status, "interrupted");
         assert!(session.pinned);
+        assert!(session.root_registered);
         assert_eq!(
             db.query_row("SELECT digest FROM mutation WHERE id='m'", [], |r| r
                 .get::<_, Vec<u8>>(0))

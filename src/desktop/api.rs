@@ -146,6 +146,7 @@ pub(super) struct Session {
     pub archived: bool,
     pub pinned: bool,
     pub omp_file: Option<String>,
+    pub root_registered: Option<bool>,
 }
 
 fn windows_environment() -> String {
@@ -219,6 +220,7 @@ pub(super) struct EventPage {
     pub epoch: String,
     pub pending: Vec<Value>,
     pub attached: bool,
+    pub root_registered: Option<bool>,
 }
 
 #[derive(Deserialize)]

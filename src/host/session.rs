@@ -106,6 +106,11 @@ pub(super) fn ensure_live(app: &App, host: &mut Host, session: &store::Session) 
     if host.live.contains_key(&session.id) {
         return Ok(());
     }
+    if !session.root_registered {
+        return Err(ApiError::conflict(
+            "The session's execution root was removed from its workspace",
+        ));
+    }
     if host.live.len() >= MAX_LIVE {
         return Err(ApiError::conflict(
             "Detach an idle session before opening another engine",
@@ -593,6 +598,7 @@ pub(super) async fn events(
         "events":events, "cursor":cursor, "gap":gap || reset, "status":session.status, "epoch":app.epoch,
         "pending":pending, "attached":host.live.contains_key(&id),
         "has_saved_history":session.omp_file.is_some() && session.omp_environment == session.environment,
+        "root_registered":session.root_registered,
         "interruption_reason":session.interruption_reason
     })))
 }

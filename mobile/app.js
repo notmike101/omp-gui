@@ -34,6 +34,7 @@ const has = (scope) => state.device?.scopes.includes(scope);
 const supports = (capability) => !state.capabilities || state.capabilities.includes(capability);
 const canViewHistory = (active) => active?.attached && has("view") && supports("view-history");
 const hasSavedHistory = (active) => active?.hasSavedHistory ?? Boolean(active?.omp_file);
+const hasExecutionRoot = (active) => active && active.root_registered !== false;
 const canViewSavedHistory = (active) => active?.attached === false && hasSavedHistory(active) &&
   has("view") && supports("saved-history");
 const encode = encodeURIComponent;
@@ -293,13 +294,14 @@ async function refresh() {
   if (state.device !== device || request !== state.refreshRead) return;
   state.workspaces = workspaces;
   state.sessions = sessions;
-  if (state.root && !root()) {
+  const current = sessions.find(({id}) => id === state.active?.id);
+  const historicalRoot = current && current.workspace_id === state.workspace && current.root_id === state.root;
+  if (state.root && !root() && !historicalRoot) {
     const next = workspace() || workspaces[0];
     return selectRoot(next?.id || "", next?.roots[0]?.id || "");
   }
   if (!workspace()) state.workspace = workspaces[0]?.id || "";
-  if (!root()) state.root = workspace()?.roots[0]?.id || "";
-  const current = sessions.find(({id}) => id === state.active?.id);
+  if (!root() && !historicalRoot) state.root = workspace()?.roots[0]?.id || "";
   if (current) applyMetadata(current);
   renderNavigation();
   if (state.view === "management") await loadManagement();
@@ -309,11 +311,12 @@ async function refresh() {
 }
 
 function renderNavigation() {
-  options($("workspace"), state.workspaces.map((row) => [row.id, row.name]), state.workspace, "No workspaces");
+  options($("workspace"), state.workspaces.map((row) => [row.id, `${row.project} · ${row.name}`]), state.workspace, "No workspaces");
   const roots = workspace()?.roots || [];
-  options($("root"), roots.map((row) =>
-    [row.id, row.environment && row.environment !== "windows" ? `${row.path} · ${row.environment}` : row.path]),
-  state.root, "No roots");
+  const rootOptions = roots.map((row) =>
+    [row.id, row.environment && row.environment !== "windows" ? `${row.path} · ${row.environment}` : row.path]);
+  if (state.root && !root()) rootOptions.unshift([state.root, `Removed root${state.active?.cwd ? ` · ${state.active.cwd}` : ""}`]);
+  options($("root"), rootOptions, state.root, "No roots");
   const source = root();
   const context = $("context-roots");
   const selectedContext = new Set([...context.selectedOptions].map(({value}) => value));
@@ -455,7 +458,8 @@ async function saveWorkspace() {
     if (state.workspace === updated.id) {
       const oldRoot = before.roots.find(({id}) => id === state.root);
       const nextRoot = root();
-      if (oldRoot && (!nextRoot || oldRoot.path !== nextRoot.path || oldRoot.environment !== nextRoot.environment)) {
+      const retainedHistory = !nextRoot && state.active?.root_id === oldRoot?.id;
+      if (!retainedHistory && oldRoot && (!nextRoot || oldRoot.path !== nextRoot.path || oldRoot.environment !== nextRoot.environment)) {
         selectRoot(updated.id, nextRoot?.id || updated.roots[0]?.id || "", false);
       }
     }
@@ -552,10 +556,8 @@ async function loadRootHistory() {
 
 function openSession(session) {
   state.view = "session";
-  const owner = state.workspaces.find(({id}) => id === session.workspace_id);
-  const target = owner?.roots.find(({id}) => id === session.root_id) || owner?.roots[0];
-  if (owner && (state.workspace !== owner.id || state.root !== (target?.id || ""))) {
-    selectRoot(owner.id, target?.id || "");
+  if (state.workspace !== session.workspace_id || state.root !== session.root_id) {
+    selectRoot(session.workspace_id, session.root_id);
   }
   selectSession(session);
 }
@@ -642,7 +644,7 @@ function selectSession(session) {
   $("model-form").hidden = true;
   renderMessages($("messages"), []);
   $("extensions").replaceChildren();
-  renderSessionList();
+  renderNavigation();
   renderSession();
   poll(active);
   if (has("session_actions") && !active.archived) run(() => syncDraft(active, "read"));
@@ -687,6 +689,7 @@ async function poll(active) {
     active.status = page.status;
     active.interruption_reason = page.interruption_reason;
     active.attached = page.attached;
+    if (typeof page.root_registered === "boolean") active.root_registered = page.root_registered;
     active.hasSavedHistory = page.has_saved_history;
     if (wasAttached !== undefined && wasAttached !== active.attached) {
       if (active.historyRequest) active.pendingActions.delete(active.historyRequest);
@@ -753,7 +756,7 @@ async function poll(active) {
     const savedDetached = !page.attached && (hasSavedHistory(active) || Boolean(active.omp_file));
     if (!active.archived && !active.metadataBusy && has("session_actions") && active.initialState) {
       active.initialState = false;
-      if (!savedDetached) await sendAction("get_state", {}, active);
+      if (!savedDetached && hasExecutionRoot(active)) await sendAction("get_state", {}, active);
     }
     const firstView = active.initialState && canViewHistory(active);
     if ((has("session_actions") || canViewHistory(active)) && !active.archived && !active.metadataBusy &&
@@ -1125,7 +1128,9 @@ function renderSession(changed = true) {
   setStatus("session-context", Number.isFinite(tokens) && Number.isFinite(contextWindow) ?
     `Context: ${tokens.toLocaleString()} / ${contextWindow.toLocaleString()} tokens` : "");
   const writable = Boolean(active && has("session_actions"));
-  $("session-controls").hidden = !writable || active.archived;
+  $("session-controls").hidden = !writable || active.archived || !hasExecutionRoot(active);
+  setStatus("session-root-status", active?.root_registered === false ?
+    `This session’s execution root was removed.${hasSavedHistory(active) ? " Open its saved transcript from Session history." : ""}` : "");
   $("restore-conversation").hidden = !active?.attached;
   $("restore-conversation").disabled = Boolean(active?.recovering);
   $("mcp-check-form").hidden = !writable || active.archived || !supports("mcp-check");
@@ -1134,7 +1139,7 @@ function renderSession(changed = true) {
   if ($("mcp-check-result").textContent !== (active?.mcpResult || "")) {
     setStatus("mcp-check-result", active?.mcpResult || "");
   }
-  const detached = writable && !active.archived && active.attached === false && hasSavedHistory(active);
+  const detached = writable && hasExecutionRoot(active) && !active.archived && active.attached === false && hasSavedHistory(active);
   $("detached-actions").hidden = !detached;
   const canHandoff = detached && has("terminal") && supports("terminal-resume");
   $("open-saved-terminal").hidden = $("saved-terminal-help").hidden = !canHandoff;
@@ -1573,7 +1578,7 @@ function readImage(file) {
 
 async function submitPrompt() {
   const active = state.active;
-  if (!active || active.archived || !has("session_actions") || active.draft.sending || active.draft.preparingImages) return;
+  if (!hasExecutionRoot(active) || active.archived || !has("session_actions") || active.draft.sending || active.draft.preparingImages) return;
   const draft = active.draft;
   const submission = {text: draft.text, files: draft.files, epoch: active.epoch};
   if (!submission.text.trim() && !submission.files.length) {
@@ -1873,7 +1878,7 @@ function resetSessionHistory() {
 
 function renderHistoryControls(active) {
   const busy = Boolean(active?.historyRequest || state.forks.has(active?.id));
-  const writable = has("session_actions");
+  const writable = has("session_actions") && hasExecutionRoot(active);
   const saved = canViewSavedHistory(active);
   const readable = saved || (active?.attached && (writable || canViewHistory(active)) && !active.archived);
   $("load-transcript").hidden = !readable;
@@ -2033,6 +2038,7 @@ async function exportSession() {
 
 async function sendAction(action, data = {}, active = state.active, context = {}) {
   if (!active || active.archived || state.active !== active) return;
+  if (!hasExecutionRoot(active)) throw new Error("The session’s execution root was removed.");
   const uuid = crypto.randomUUID();
   const viewHistory = action === "get_messages_page" && !has("session_actions") && canViewHistory(active);
   const id = viewHistory ? `view-history:${uuid}` : uuid;
@@ -2087,7 +2093,8 @@ function applyMetadata(row) {
     if (!active.archived) resetSessionHistory();
   }
   Object.assign(active, {name: row.name, pinned: row.pinned, archived: row.archived,
-    cwd: row.cwd, environment: row.environment, omp_file: row.omp_file});
+    cwd: row.cwd, environment: row.environment, omp_file: row.omp_file,
+    root_registered: row.root_registered ?? active.root_registered});
   renderSession(false);
   if (restored) run(() => syncDraft(active, "read"));
 }
@@ -2131,7 +2138,7 @@ async function detachSession(active) {
 
 async function openSavedTerminal() {
   const active = state.active;
-  if (!active || active.archived || !hasSavedHistory(active) || active.attached !== false ||
+  if (!hasExecutionRoot(active) || active.archived || !hasSavedHistory(active) || active.attached !== false ||
       !has("terminal") || !has("session_actions") || !supports("terminal-resume")) return;
   const id = active.terminalHandoffId ||= crypto.randomUUID();
   let terminal;

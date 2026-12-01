@@ -429,6 +429,7 @@ impl Desktop {
         let transcript = self.transcripts.get(&session.id);
         let attached = transcript.is_some_and(|item| item.attached);
         let held = self.terminals.holds(&session.id);
+        let registered = session.root_registered != Some(false);
         let detached = transcript.is_some_and(|item| item.detached);
         let has_messages = transcript.is_some_and(|item| !item.messages.is_empty());
         let sharing_checkout = self.sessions.iter().any(|other| {
@@ -503,7 +504,7 @@ impl Desktop {
                                 );
                                 ui.close();
                             }
-                            if ui.add_enabled(!session.archived && !held,
+                            if ui.add_enabled(registered && !session.archived && !held,
                                 Button::new(if detached { "Reattach in workbench" } else { "Refresh transcript" }),
                             ).clicked() {
                                 self.hydrate(&session.id);
@@ -527,7 +528,7 @@ impl Desktop {
                                 self.resume_terminal(&session);
                                 ui.close();
                             }
-                            if !session.archived && !held {
+                            if registered && !session.archived && !held {
                                 if ui
                                     .add_enabled(
                                         !busy(&session.status),
@@ -568,7 +569,7 @@ impl Desktop {
                                 }
                             }
                             if ui
-                                .add_enabled(!busy(&session.status), Button::new("Export HTML…"))
+                                .add_enabled(registered && !busy(&session.status), Button::new("Export HTML…"))
                                 .clicked()
                             {
                                 self.export_session(&session.id);
@@ -606,6 +607,18 @@ impl Desktop {
                     });
                 });
             });
+        if !registered {
+            render::frame(ui, BASE, 18).show(ui, |ui| {
+                ui.label("This session’s execution root was removed.");
+                if session.omp_file.is_some() && ui.button("Browse saved transcript…").clicked() {
+                    self.open_saved_history(session.clone());
+                }
+                if has_messages {
+                    self.show_transcript(ui, &session.id);
+                }
+            });
+            return;
+        }
         if session.archived {
             render::frame(ui, BASE, 18).show(ui, |ui| {
                 ui.label("This session is archived. Restore it from the Session menu to continue.");
@@ -919,6 +932,13 @@ impl Desktop {
     }
 
     fn side(&mut self, ui: &mut Ui) {
+        if !self.workspaces.is_empty()
+            && !self.local.view.selected.root.is_empty()
+            && self.selected_root().is_none()
+        {
+            ui.label("Select a registered root in Projects to open its files, review or terminal.");
+            return;
+        }
         let mut requested = self.local.view.side_tab;
         let mut refresh = false;
         ui.horizontal(|ui| {

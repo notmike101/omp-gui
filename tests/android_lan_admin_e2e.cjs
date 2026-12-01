@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict");
-const {readFile} = require("node:fs/promises");
+const {mkdir, readFile} = require("node:fs/promises");
 const {join} = require("node:path");
 const {randomUUID} = require("node:crypto");
 const {execFileSync} = require("node:child_process");
@@ -312,6 +312,33 @@ async function main() {
     assert.equal((await saved.row()).omp_file, saved.path);
     assert((await saved.events()).attached);
     console.log("PASS Android Chrome resumed the same OMP history, controlled the native extension, and handed it back to the workbench");
+
+    const row = await saved.row();
+    const [workspace] = (await (await local("/v1/workspaces")).json()).filter(item => item.id === row.workspace_id);
+    const replacement = join(scratch, "replacement-" + randomUUID());
+    await mkdir(replacement);
+    await waitFor(async () => (await saved.events()).status === "idle", "reattached engine settlement");
+    const detached = await local(`/v1/sessions/${row.id}/detach`, "POST", {});
+    assert.equal(detached.status, 200, await detached.clone().text());
+    const edited = await local(`/v1/workspaces/${workspace.id}`, "PATCH", {
+      expected: workspace.revision, roots: [{path: replacement, environment: "windows"}],
+    });
+    assert.equal(edited.status, 200, await edited.clone().text());
+    await page.locator("#session-root-status").getByText(/execution root was removed/).waitFor();
+    if (await page.locator("#navigation-toggle").getAttribute("aria-expanded") === "false") {
+      await tap(page.locator("#navigation-toggle"));
+    }
+    await tap(page.locator("#refresh"));
+    await page.locator("#root option:checked").getByText(/Removed root/).waitFor({state: "attached"});
+    assert.equal(await page.locator("#root").inputValue(), row.root_id);
+    assert(await page.locator("#composer").isHidden());
+    if (await page.locator("#session-history").getAttribute("open") === null) {
+      await tap(page.locator("#session-history summary"));
+    }
+    await tap(page.getByRole("button", {name: "Load saved transcript", exact: true}));
+    await page.locator("#history-transcript").getByText("Synthetic answer received.", {exact: true}).waitFor();
+    assert.equal((await saved.events()).attached, false);
+    console.log("PASS Android Chrome kept the removed root selected and read the original OMP transcript");
   } finally {
     if (device) await local("/v1/remote/devices/" + device.id, "DELETE");
     await devtools.detach();
