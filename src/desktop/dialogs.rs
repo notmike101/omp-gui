@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, ComboBox, ScrollArea, TextEdit};
+use regress::Regex;
 use scraper::{ElementRef, Html, Selector};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -129,6 +131,7 @@ struct Text {
     max: Option<f64>,
     min_len: Option<usize>,
     max_len: Option<usize>,
+    pattern: Option<(String, Box<Regex>)>,
 }
 
 #[derive(Default)]
@@ -356,9 +359,10 @@ impl Form {
 
     fn data(&self) -> Result<Map<String, Value>, String> {
         let mut data = self.hidden.clone();
+        let pattern_deadline = Instant::now() + Duration::from_millis(20);
         for field in &self.fields {
             let value = match &field.control {
-                Control::Text(text) => Some(text.value(field.required)),
+                Control::Text(text) => Some(text.value(field.required, pattern_deadline)),
                 Control::Choices(choices) => {
                     // OMP restores its hidden value when the same-name visible choice is unanswered.
                     if choices.multi
@@ -432,15 +436,22 @@ impl Text {
         ) {
             return Err("Unsupported extension input type.");
         }
-        // shortcut: decline JavaScript patterns and disabled text fields until their OMP semantics can be matched.
-        if disabled
-            || element
-                .attr("pattern")
-                .is_some_and(|pattern| !pattern.is_empty())
-            || kind == "email" && element.attr("multiple").is_some()
-        {
+        // shortcut: decline disabled text fields until their OMP semantics can be matched.
+        if disabled || kind == "email" && element.attr("multiple").is_some() {
             return Err("Unsupported extension text field constraint.");
         }
+        let source = element
+            .attr("pattern")
+            .filter(|source| kind != "textarea" && !source.is_empty());
+        if source.is_some_and(|source| source.len() > 512) {
+            return Err("Extension field pattern exceeds the desktop size limit.");
+        }
+        // Match OMP's UnicodeSets syntax and its handling of malformed patterns.
+        let pattern = source.and_then(|source| {
+            Regex::with_flags(&format!("^(?:{source})$"), "v")
+                .ok()
+                .map(|regex| (source.to_owned(), Box::new(regex)))
+        });
         let number = |name| {
             element
                 .attr(name)
@@ -465,6 +476,7 @@ impl Text {
             max: number("max"),
             min_len: length("minlength"),
             max_len: length("maxlength"),
+            pattern,
         })
     }
 
@@ -484,9 +496,12 @@ impl Text {
                 .hint_text(&self.placeholder),
         )
         .labelled_by(label.id);
+        if let Some((source, _)) = &self.pattern {
+            ui.small(format!("Pattern {source}"));
+        }
     }
 
-    fn value(&self, required: bool) -> Result<Value, &'static str> {
+    fn value(&self, required: bool, pattern_deadline: Instant) -> Result<Value, &'static str> {
         let trimmed = self.value.trim();
         if trimmed.is_empty() {
             return if required {
@@ -522,15 +537,28 @@ impl Text {
             }
             json!(self.value)
         };
-        let length = if let Some(number) = value.as_f64() {
-            number.to_string().len()
-        } else {
-            self.value.encode_utf16().count()
-        };
+        let number_text = value.as_f64().map(|number| number.to_string());
+        let text = number_text.as_deref().unwrap_or(&self.value);
+        let length = text.encode_utf16().count();
         if self.min_len.is_some_and(|min| length < min)
             || self.max_len.is_some_and(|max| length > max)
         {
             return Err("Check the field's allowed text length.");
+        }
+        if let Some((_, pattern)) = &self.pattern {
+            const TOO_COMPLEX: &str =
+                "This pattern is too complex to validate in the desktop form.";
+            let expired = || Instant::now() >= pattern_deadline;
+            if expired() {
+                return Err(TOO_COMPLEX);
+            }
+            if pattern
+                .find_from_interruptible(text, 0, expired)
+                .map_err(|_| TOO_COMPLEX)?
+                .is_none()
+            {
+                return Err("Enter a value matching the displayed pattern.");
+            }
         }
         Ok(value)
     }
@@ -877,17 +905,110 @@ of text</textarea>
     #[test]
     fn unsupported_controls_only_allow_cancellation() {
         let mut dialog = DialogForm::default();
-        for (id, html) in [
-            ("file", r#"<form><input type="file" name="upload"></form>"#),
-            (
-                "pattern",
-                r#"<form><input name="answer" pattern="[a-z]+"></form>"#,
-            ),
-        ] {
-            dialog.prepare(&json!({"id": id, "method": "form", "html": html}));
-            assert!(dialog.submission().is_err());
-            assert_eq!(dialog.cancellation(), json!({"id": id, "cancelled": true}));
+        dialog.prepare(&json!({
+            "id": "file", "method": "form",
+            "html": r#"<form><input type="file" name="upload"></form>"#
+        }));
+        assert!(dialog.submission().is_err());
+        assert_eq!(
+            dialog.cancellation(),
+            json!({"id": "file", "cancelled": true})
+        );
+    }
+
+    #[test]
+    fn pattern_fields_follow_omp_unicode_set_and_full_value_rules() {
+        let mut dialog = DialogForm::default();
+        dialog.prepare(&json!({
+            "id": "pattern", "method": "form",
+            "html": r#"<form><label>Code<input name="code" value="1AZ" pattern="[\p{ASCII}&amp;&amp;\p{Letter}]{2}" required></label>
+              <input name="ignored" value="unchanged" pattern="[">
+              <input name="optional" pattern="[A-Z]+"></form>"#
+        }));
+        let Ok(Request::Form(form)) = &mut dialog.request else {
+            panic!("expected a native form with ECMAScript patterns");
+        };
+        assert!(form.data().unwrap_err().starts_with("Code"));
+        let Control::Text(code) = &mut form.fields[0].control else {
+            panic!("expected a text field");
+        };
+        code.value = "AZ".into();
+        assert_eq!(
+            dialog.submission().unwrap(),
+            json!({
+                "id": "pattern", "data": {"code": "AZ", "ignored": "unchanged", "optional": ""}
+            })
+        );
+    }
+
+    #[test]
+    fn an_expensive_pattern_keeps_the_dialog_pending() {
+        let mut form =
+            Form::parse(r#"<form><input name="answer" pattern="(a+)+"></form>"#).unwrap();
+        let Control::Text(text) = &mut form.fields[0].control else {
+            panic!("expected a text field");
+        };
+        text.value = format!("{}c", "a".repeat(64));
+        assert!(form.data().unwrap_err().contains("too complex"));
+    }
+
+    #[test]
+    #[ignore = "run through tests/fixtures/omp/probe.py with the pinned OMP executable"]
+    fn probe_pinned_omp_native_pattern() {
+        use omp_gui::engine::{Engine, EngineEvent};
+        use std::{path::PathBuf, sync::mpsc::channel};
+
+        let executable = PathBuf::from(std::env::var_os("OMP_PROBE_EXE").unwrap());
+        let cwd = PathBuf::from(std::env::var_os("OMP_PROBE_ROOT").unwrap()).join("primary");
+        let (sender, incoming) = channel();
+        let mut engine = Engine::spawn(&executable, &cwd, None, &[], move |event| {
+            let _ = sender.send(event);
+        })
+        .unwrap();
+        engine
+            .send(&json!({"id": "native-probe", "type": "prompt",
+            "message": "Show the native pattern fixture using the ask tool."}))
+            .unwrap();
+        let mut replied = false;
+        let mut tool_succeeded = false;
+        loop {
+            let EngineEvent::Frame(frame) = incoming.recv_timeout(Duration::from_secs(15)).unwrap()
+            else {
+                panic!("OMP stopped sending frames before settlement");
+            };
+            if frame["type"] == "extension_ui_request" && frame["method"] == "form" {
+                let mut dialog = DialogForm::default();
+                dialog.prepare(&frame);
+                let Ok(Request::Form(form)) = &mut dialog.request else {
+                    panic!("expected an upstream OMP form: {}", frame["html"]);
+                };
+                for (input, matches) in [("1AZ", false), ("AZ", true)] {
+                    let Control::Text(text) = &mut form.fields[0].control else {
+                        panic!("expected a text field");
+                    };
+                    text.value = input.into();
+                    if !matches {
+                        let problem = form.data().unwrap_err();
+                        assert!(problem.contains("displayed pattern"), "{problem}");
+                    }
+                }
+                let mut reply = dialog.submission().unwrap();
+                reply["type"] = json!("extension_ui_response");
+                engine.send(&reply).unwrap();
+                replied = true;
+            } else if frame["type"] == "tool_execution_end" && frame["toolName"] == "ask" {
+                tool_succeeded = frame["isError"] == false;
+            } else if frame["type"] == "prompt_result" && frame["id"] == "native-probe" {
+                assert_eq!(frame["status"], "completed");
+                assert!(replied && tool_succeeded);
+                break;
+            }
         }
+        drop(engine);
+        while !matches!(
+            incoming.recv_timeout(Duration::from_secs(15)).unwrap(),
+            EngineEvent::Exited
+        ) {}
     }
 
     #[test]

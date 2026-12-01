@@ -32,12 +32,16 @@ class SyntheticModel(http.server.BaseHTTPRequestHandler):
             reason = "stop"
         else:
             controls = '<label>Fixture answer<input name="answer"></label>'
-            if latest_user >= 0 and "Android handoff fixture" in json.dumps(messages[latest_user]["content"]):
+            prompt = json.dumps(messages[latest_user]["content"]) if latest_user >= 0 else ""
+            if "Android handoff fixture" in prompt:
                 controls = (
                     '<label>Fixture answer<input name="answer" required pattern="Android handoff fixture"></label>'
                     '<label>Fixture scope<input name="scope" readonly value="Synthetic Android workspace"></label>'
                     '<label>Fixture limit<input name="limit" type="number" required min="1" max="5"></label>'
                 )
+            elif "native pattern fixture" in prompt:
+                controls = (r'<label>Code<input name="code" value="1AZ" '
+                            r'pattern="[\p{ASCII}&amp;&amp;\p{Letter}]{2}" required></label>')
             delta = {
                 "role": "assistant",
                 "tool_calls": [{
@@ -69,7 +73,8 @@ class SyntheticModel(http.server.BaseHTTPRequestHandler):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("omp", type=Path, help="path to the OMP 19.3.0 executable")
-    parser.add_argument("test", type=Path, help="compiled engine_rpc test executable")
+    parser.add_argument("test", type=Path, help="compiled Rust test executable")
+    parser.add_argument("--test-name", default="probe_pinned_omp", help="exact Rust test name")
     args = parser.parse_args()
     omp = args.omp.resolve(strict=True)
     test = args.test.resolve(strict=True)
@@ -109,7 +114,7 @@ def main():
         thread.start()
         try:
             subprocess.run(
-                [test, "--ignored", "--exact", "probe_pinned_omp", "--nocapture"],
+                [test, "--ignored", "--exact", args.test_name, "--nocapture"],
                 cwd=root / "primary", env=env, check=True, timeout=90,
             )
         finally:

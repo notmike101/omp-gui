@@ -134,7 +134,13 @@ The browser fixture restores 3,000 synthetic messages through 128-message pages 
 
 The compact Chrome fixture also changed branches from a simulated peer. Both writable and View-only tabs replaced the old transcript, and the writable observer's composer stayed empty when the navigation response included editor text. In the native long-history fixture, a second client used real OMP 19.3.0 to move from the end of an 8,192-message history to its second message. The running desktop automatically requested the resulting two-message transcript. The real host fixture separately verified that navigating to a user entry returns its prompt text and moves the leaf before that entry.
 
-The Chrome fixture reloads a pending OMP extension form, checks that read-only controls keep their values and disabled controls and options cannot be submitted, and verifies text-pattern and numeric-bound validation. It submits a fractional value with the original read-only value to the same request. For a field the native form cannot render, cancel the pending request before opening the OMP terminal to run the workflow there.
+The Chrome fixture reloads a pending OMP extension form, checks that read-only controls keep their values and disabled controls and options cannot be submitted, and verifies text-pattern and numeric-bound validation. It submits a fractional value with the original read-only value to the same request.
+
+The native client checks text patterns using OMP's anchored ECMAScript Unicode-set syntax. Pattern sources are limited to 512 UTF-8 bytes and matching has one 20 ms deadline per reply. If matching times out, the dialog stays open. For a field the native form cannot render, cancel the pending request before opening the OMP terminal to run the workflow there. To exercise the native form's actual reply path with real OMP without opening a desktop window, use the test executable printed by `cargo test --locked --bin omp-gui --no-run`.
+
+```powershell
+py -3 tests/fixtures/omp/probe.py $engine $desktopTestExe --test-name desktop::dialogs::tests::probe_pinned_omp_native_pattern
+```
 
 ```powershell
 $fixtureTools = Join-Path $env:TEMP 'omp-gui-browser-tools'
