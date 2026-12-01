@@ -10,7 +10,7 @@ use uuid::Uuid;
 use vt100::{Color, MouseProtocolEncoding, MouseProtocolMode, Parser};
 
 use super::{
-    Desktop, SideTab,
+    Desktop, Selection, SideTab,
     api::{self, Reply},
     render::{ACCENT, BASE, MUTED, TEXT},
 };
@@ -25,6 +25,7 @@ pub(super) struct Terminal {
     environment: Option<String>,
     shell: String,
     model: Option<String>,
+    provider: Option<String>,
     session_id: Option<String>,
 }
 
@@ -215,18 +216,35 @@ impl Desktop {
     }
 
     pub(super) fn provider_login(&mut self) {
-        let selected = &self.local.view.selected;
+        self.open_provider_terminal(&self.local.view.selected.clone(), None);
+    }
+
+    pub(super) fn open_provider_terminal(
+        &mut self,
+        selected: &Selection,
+        login: Option<(&str, &str, &str)>,
+    ) -> bool {
         if self.hello.is_some()
             && !self.connecting
             && !self.terminals.starting
             && !selected.root.is_empty()
         {
+            let mut payload = json!({"id": Uuid::new_v4(), "workspace_id": selected.workspace, "root_id": selected.root,
+                "cols": 80, "rows": 24});
+            if let Some((provider, environment, path)) = login {
+                payload["provider"] = json!(provider);
+                payload["expected_environment"] = json!(environment);
+                payload["expected_path"] = json!(path);
+            }
             self.terminals.starting = self.http(
-                Reply::TerminalCreated, "/v1/terminals/provider-login", None,
-                Some(json!({"id": Uuid::new_v4(), "workspace_id": selected.workspace, "root_id": selected.root,
-                    "cols": 80, "rows": 24})),
+                Reply::TerminalCreated,
+                "/v1/terminals/provider-login",
+                None,
+                Some(payload),
             );
+            return self.terminals.starting;
         }
+        false
     }
 
     pub(super) fn selected_root(&self) -> Option<&api::Root> {
@@ -540,6 +558,9 @@ impl Desktop {
             if entry.session_id.is_some() {
                 ui.label("Same saved history. Exit OMP and remove this terminal before reattaching in the workbench.");
             } else if entry.shell == "omp-login" {
+                if let Some(provider) = &entry.provider {
+                    ui.small(format!("Provider · {provider}"));
+                }
                 ui.label("OMP loads provider extensions for this environment and may open the workstation browser.");
             } else if let Some(model) = &entry.model {
                 ui.small(format!("Requested model · {model}"));

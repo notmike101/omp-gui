@@ -232,6 +232,37 @@ async function main() {
       await tap(list);
       await account.locator("option").filter({hasText: "No stored accounts"}).waitFor({state: "attached"});
       console.log("PASS Android Chrome removed a stored OMP API key over trusted LAN HTTPS");
+
+      const hello = await (await local("/v1/hello")).json();
+      if (hello.capabilities.includes("provider-login-target")) {
+        await tap(page.getByRole("button", {name: "Discover sign-in providers"}));
+        await page.locator('#provider-account-discovery option[value="fixture-android-login"]').waitFor({state: "attached"});
+        await provider.fill("fixture-android-login");
+        await provider.blur();
+        const [opened] = await Promise.all([
+          page.waitForResponse(result => result.url().endsWith("/v1/terminals/provider-login")),
+          tap(page.getByRole("button", {name: "Sign in to selected provider"})),
+        ]);
+        assert.equal(opened.status(), 200);
+        const terminal = await opened.json();
+        assert.equal(terminal.provider, "fixture-android-login");
+        await page.waitForFunction(() => document.querySelector("#terminal-target")?.textContent.includes("fixture-android-login"));
+        await page.waitForFunction(() => document.querySelector("#terminal-surface .xterm-rows")?.textContent.includes("Enter the synthetic Android sign-in word"));
+        const line = page.getByRole("textbox", {name: "Terminal line"});
+        await line.fill("fixture-approve");
+        await line.blur();
+        await tap(page.getByRole("button", {name: "Send line", exact: true}));
+        await page.waitForFunction(() => document.querySelector("#terminal-surface .xterm-rows")?.textContent.includes("Credentials saved to"));
+        const metadata = {workspace_id: terminal.workspace_id, root_id: terminal.root_id,
+          action: "list", provider: terminal.provider};
+        const saved = await (await local("/v1/providers/accounts", "POST", metadata)).json();
+        assert.equal(saved.accounts.length, 1);
+        assert.doesNotMatch(JSON.stringify(saved), /synthetic-android-sign-in-key/);
+        await tap(page.getByRole("button", {name: "Remove terminal", exact: true}));
+        await tap(page.getByRole("button", {name: "Providers", exact: true}));
+        await form.waitFor();
+        console.log("PASS Android Chrome targeted an OMP provider, submitted its terminal prompt and stored the credential");
+      }
     }
     const status = page.locator("#providers-status");
     const save = form.getByRole("button", {name: "Save custom provider"});

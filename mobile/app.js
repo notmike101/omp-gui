@@ -9,6 +9,7 @@ const state = {
   adminEpoch: 0, engineRead: 0, engineResult: null, engineChange: null, engineChangeRead: 0,
   shutdownRead: 0, shutdownPreview: null, shutdownBusy: false,
   providerRead: 0, providerBusy: false, providerCatalog: null, providerAccountsRead: 0, providerAccountRoot: null,
+  providerDiscoveryRoot: null,
   review: null, fileReview: null, reviewBusy: false, searchRead: 0,
   worktreeRequests: new Map(), drafts: new Map(), forks: new Map(),
   refreshRead: 0, workspaceEdit: null, historyRead: 0, managementRead: 0, resourceRead: 0,
@@ -53,7 +54,7 @@ function terminalIdentity(record) {
   const environment = record.environment || registered?.environment || "Environment unavailable";
   const shell = record.shell === "omp-login" ? "Provider sign-in" : record.session_id ? "OMP · Saved history" :
     record.shell === "omp" ? "OMP CLI" : record.shell === "wsl" || environment.startsWith("wsl:") ? "WSL shell" : "PowerShell";
-  return [shell, environment, record.cwd, record.model && `Requested model ${record.model}`].filter(Boolean).join(" · ");
+  return [shell, environment, record.cwd, record.provider, record.model && `Requested model ${record.model}`].filter(Boolean).join(" · ");
 }
 const usesDirectory = (session, environment, path) => {
   if (session.archived || (session.environment || "windows") !== environment) return false;
@@ -2617,6 +2618,8 @@ function resetProviders() {
   state.providerAccountsRead++;
   $("provider-account-id").value = "";
   $("provider-account-discovery").replaceChildren();
+  state.providerDiscoveryRoot = null;
+  renderSelectedProviderLogin();
   clearProviderAccounts();
   setStatus("provider-accounts-status");
   state.providerLoginRequest = null;
@@ -2654,6 +2657,19 @@ function renderProviderLogin() {
   $("provider-login-target").textContent = visible ?
     [target.environment || "windows", target.path].join(" · ") : "";
   $("provider-accounts-panel").hidden = !(target && has("admin") && supports("provider-accounts"));
+  renderSelectedProviderLogin();
+}
+
+function discoveredSignInProvider() {
+  const target = root();
+  const reviewed = state.providerDiscoveryRoot;
+  if (!target || !reviewed || reviewed.path !== target.path || reviewed.environment !== target.environment) return;
+  const provider = $("provider-account-id").value.trim();
+  return [...$("provider-account-discovery").options].find(item => item.value === provider && item.dataset.available === "true")?.value;
+}
+
+function renderSelectedProviderLogin() {
+  $("provider-account-sign-in").hidden = !(has("admin") && has("terminal") && supports("provider-login-target") && discoveredSignInProvider());
 }
 
 function clearProviderAccounts() {
@@ -2695,7 +2711,13 @@ async function providerAccounts(action) {
     if (request !== state.providerAccountsRead || !has("admin")) return;
     let status = "";
     if (action === "providers") {
-      $("provider-account-discovery").replaceChildren(...result.providers.map(item => new Option(item.name, item.id)));
+      state.providerDiscoveryRoot = rootAtRequest;
+      $("provider-account-discovery").replaceChildren(...result.providers.map(item => {
+        const choice = new Option(item.name, item.id);
+        choice.dataset.available = String(item.available);
+        return choice;
+      }));
+      renderSelectedProviderLogin();
     } else if (action === "list") {
       state.providerAccountRoot = rootAtRequest;
       options(selection, result.accounts.map(item => [String(item.credentialId), item.label]), "", "No stored accounts");
@@ -2714,14 +2736,17 @@ async function providerAccounts(action) {
   }
 }
 
-async function openProviderLogin() {
-  if (!root() || !has("admin") || !has("terminal") || !supports("provider-login")) return;
+async function openProviderLogin(provider) {
+  const executionRoot = root();
+  if (!executionRoot || !has("admin") || !has("terminal") || !supports("provider-login")) return;
   const target = providerTarget();
   const device = state.device;
-  const request = state.providerLoginRequest ||= {id: crypto.randomUUID()};
+  if (state.providerLoginRequest?.provider !== provider) state.providerLoginRequest = null;
+  const request = state.providerLoginRequest ||= {id: crypto.randomUUID(), provider};
+  const reviewed = provider ? {provider, expected_path: executionRoot.path, expected_environment: executionRoot.environment} : {};
   let terminal;
   try {
-    terminal = await api("/v1/terminals/provider-login", "POST", {...request, ...target, cols: 80, rows: 24});
+    terminal = await api("/v1/terminals/provider-login", "POST", {id: request.id, ...target, ...reviewed, cols: 80, rows: 24});
   } catch (error) {
     if (state.providerLoginRequest === request && error.status >= 400 && error.status < 500) {
       state.providerLoginRequest = null;
@@ -3430,6 +3455,11 @@ $("provider-account-id").addEventListener("input", () => {
   state.providerAccountsRead++;
   clearProviderAccounts();
   setStatus("provider-accounts-status");
+  renderSelectedProviderLogin();
+});
+$("provider-account-sign-in").addEventListener("click", () => {
+  const provider = discoveredSignInProvider();
+  if (provider) run(() => openProviderLogin(provider), $("provider-account-sign-in"));
 });
 for (const [id, action] of [["provider-accounts-discover", "providers"], ["provider-accounts-list", "list"], ["provider-account-remove", "remove"]]) {
   $(id).addEventListener("click", () => run(() => providerAccounts(action), action === "remove" ? null : $(id)));

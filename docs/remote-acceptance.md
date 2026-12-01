@@ -35,6 +35,8 @@ For the existing release build, pass `target/x86_64-pc-windows-msvc/release` in 
 
 The Android Studio API 37 emulator used Chrome over trusted private Ethernet HTTPS with no VPN. After approved pairing, **Providers → Stored OMP accounts** listed a disposable OMP API key by label, confirmed removal at the selected Windows root, and returned an empty account list on a fresh query. The test drove Android touch input and verified Chrome's normal TLS trust checks. The fixture seeded the key using upstream `omp auth import` in its own profile. The browser never received the key value. [Android fixture](../tests/android_lan_admin_e2e.cjs)
 
+On the same emulator setup, **Discover sign-in providers → Sign in to selected provider** opened the native Windows OMP terminal for the selected disposable provider. Chrome submitted a synthetic answer to OMP's terminal prompt. The host verified that OMP stored the credential for that provider and returned account metadata without its key value. This fixture uses a prompt-based provider extension. [Android fixture](../tests/android_lan_admin_e2e.cjs)
+
 ### Packaged file references on Android
 
 Android Studio's API 37 emulator used Chrome 145.0.7632.218 with Windows x64 portable build `a32bfd22d76e209a3206f75fadb3f689e7350934`. The ZIP SHA-256 was `497a66a24c2d4f65158e6a9caae7ad76bb1812fd4c6e3cb1115a590d4b54e6ea`. Over private Ethernet HTTPS without a VPN, Chrome reported a secure connection using the disposable CA and paired with host approval of the verification code.

@@ -26,6 +26,7 @@ struct Model {
 struct LoginProvider {
     id: String,
     name: String,
+    available: bool,
 }
 
 #[derive(Deserialize)]
@@ -177,9 +178,17 @@ impl Desktop {
             });
         let mut open = true;
         let mut request = None;
+        let mut sign_in = None;
+        let can_sign_in = self.hello.as_ref().is_some_and(|hello| {
+            hello
+                .capabilities
+                .iter()
+                .any(|capability| capability == "provider-login-target")
+        });
         let account_root = target.map(|root| (root.path.clone(), root.environment.clone()));
         if view.account_root != account_root {
             view.accounts.clear();
+            view.login_providers.clear();
             view.account_selection = None;
             view.confirm_account = false;
         }
@@ -237,6 +246,10 @@ impl Desktop {
                         let before = view.account_provider.clone();
                         field(ui, "Provider ID", &mut view.account_provider, false);
                         if before != view.account_provider { view.accounts.clear(); view.account_selection = None; }
+                        if can_sign_in && view.login_providers.iter().any(|provider| provider.available && provider.id == view.account_provider)
+                            && ui.button("Sign in to selected provider").clicked() {
+                            sign_in = account_root.clone();
+                        }
                         if ui.add_enabled(!view.account_provider.trim().is_empty(), Button::new("List stored accounts")).clicked() {
                             action = Some(json!({"action":"list","provider":view.account_provider.trim()}));
                         }
@@ -258,7 +271,7 @@ impl Desktop {
                             view.accounts.clear();
                             view.account_selection = None;
                             view.account_status = None;
-                            view.account_root = account_root;
+                            view.account_root = account_root.clone();
                             request = Some((Reply::ProviderAccounts, body));
                         }
                         if let Some(status) = &view.account_status { ui.label(status); }
@@ -310,6 +323,14 @@ impl Desktop {
             view.check_status = None;
             view.error = None;
             view.loading = self.http(reply, path, None, Some(payload));
+        }
+        if let Some((path, environment)) = sign_in
+            && self.open_provider_terminal(
+                &view.target,
+                Some((&view.account_provider, &environment, &path)),
+            )
+        {
+            open = false;
         }
         if open || view.loading {
             self.providers = Some(view);

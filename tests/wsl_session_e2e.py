@@ -318,20 +318,34 @@ def provider_oauth(request, scope, linux, fixture, repo, selected):
             wait_for(lambda: poll()["closed"], "stop provider OAuth terminal")
         assert request(route, method="DELETE")["closed"]
 
-    def sign_in():
+    def sign_in(targeted=False):
         nonlocal route, cursor, screen, answered
         payload = {**spec, "id": str(uuid.uuid4())}
+        if targeted:
+            payload.update(provider="fixture-oauth", expected_path=repo,
+                           expected_environment=scope_environment)
+            request(endpoint, {**payload, "provider": "--help"}, status=400)
+            request(endpoint, {**payload, "expected_path": fixture}, status=409)
         terminal = request(endpoint, payload)
         assert terminal["shell"] == "omp-login" and terminal["session_id"] is None
         assert request(endpoint, payload) == terminal
+        if targeted:
+            assert terminal["provider"] == "fixture-oauth"
+            request(endpoint, {**payload, "provider": "another-fixture"}, status=409)
+        else:
+            assert "provider" not in terminal
         route = "/v1/terminals/" + terminal["id"]
         cursor, screen, answered = 0, bytearray(), False
         try:
-            choice = wait_for(choice_prompt, "provider chooser")
-            request(route + "/input", {"text": choice[1].decode() + "\r"})
+            if not targeted:
+                choice = wait_for(choice_prompt, "provider chooser")
+                request(route + "/input", {"text": choice[1].decode() + "\r"})
             result = wait_for(lambda: (page := poll())["closed"] and page, "provider OAuth completion")
             assert result["exit_code"] == 0 and b"Credentials saved to" in screen
             assert b"fixture-access-" not in screen
+            if targeted:
+                assert b"Select a provider:" not in screen
+                print("PASS targeted WSL provider sign-in skipped the chooser and saved a new OAuth grant", flush=True)
         except AssertionError as error:
             raise AssertionError(f"{error}: {bytes(screen[-2400:])!r}") from error
         finally:
@@ -370,7 +384,8 @@ def provider_oauth(request, scope, linux, fixture, repo, selected):
     assert not any(row["provider"] == "fixture-oauth" for row in stored["credentials"])
     print("PASS WSL OMP account picker removed the credential from the guest profile", flush=True)
 
-    sign_in()
+    scope_environment = terminal["environment"]
+    sign_in(targeted=True)
     account_route = "/v1/providers/accounts"
     catalog = request(account_route, {**scope, "action": "providers"})["providers"]
     provider, = [item for item in catalog if item["id"] == "fixture-oauth"]

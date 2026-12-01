@@ -15,6 +15,8 @@ pub(super) struct Terminal {
     shell: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provider: Option<String>,
     session_id: Option<String>,
     #[serde(skip)]
     pub(super) context_ids: Vec<String>,
@@ -29,6 +31,8 @@ pub(super) struct Create {
     root_id: String,
     shell: String,
     model: Option<String>,
+    #[serde(skip)]
+    login: Option<LoginTarget>,
     cols: u16,
     rows: u16,
 }
@@ -48,6 +52,15 @@ pub(super) struct ProviderLogin {
     root_id: String,
     cols: u16,
     rows: u16,
+    provider: Option<String>,
+    expected_path: Option<String>,
+    expected_environment: Option<String>,
+}
+
+struct LoginTarget {
+    provider: String,
+    expected_path: String,
+    expected_environment: String,
 }
 
 pub(super) fn require_unbound(app: &App, id: &str) -> Result<()> {
@@ -113,6 +126,27 @@ pub(super) async fn provider_login(
     State(app): State<App>,
     Json(input): Json<ProviderLogin>,
 ) -> Result<Json<Terminal>> {
+    let login = match (
+        input.provider,
+        input.expected_path,
+        input.expected_environment,
+    ) {
+        (None, None, None) => None,
+        (Some(provider), Some(expected_path), Some(expected_environment))
+            if providers::valid_provider_id(&provider) =>
+        {
+            Some(LoginTarget {
+                provider,
+                expected_path,
+                expected_environment,
+            })
+        }
+        _ => {
+            return Err(ApiError::bad(
+                "Choose a valid provider ID and review its execution root",
+            ));
+        }
+    };
     launch(
         app,
         Create {
@@ -121,6 +155,7 @@ pub(super) async fn provider_login(
             root_id: input.root_id,
             shell: "omp-login".into(),
             model: None,
+            login,
             cols: input.cols,
             rows: input.rows,
         },
@@ -143,6 +178,7 @@ pub(super) async fn resume(
             root_id: session.root_id,
             shell: "omp".into(),
             model: None,
+            login: None,
             cols: input.cols,
             rows: input.rows,
         },
@@ -165,11 +201,13 @@ fn launch_locked(
     input: Create,
     session_id: Option<String>,
 ) -> Result<Json<Terminal>> {
+    let provider = input.login.as_ref().map(|target| &target.provider);
     if let Some(terminal) = records.get(&input.id) {
         if terminal.workspace_id == input.workspace_id
             && terminal.root_id == input.root_id
             && terminal.shell == input.shell
             && terminal.model == input.model
+            && terminal.provider.as_ref() == provider
             && terminal.session_id == session_id
         {
             return Ok(Json(terminal.clone()));
@@ -182,6 +220,14 @@ fn launch_locked(
             return Err(ApiError::conflict("Host is shutting down"));
         }
         let root = store::root(&host.db, &input.workspace_id, &input.root_id)?;
+        if let Some(target) = &input.login
+            && (root.path.to_string_lossy() != target.expected_path
+                || root.environment != target.expected_environment)
+        {
+            return Err(ApiError::conflict(
+                "The sign-in root changed. Refresh the provider list.",
+            ));
+        }
         if matches!(input.shell.as_str(), "omp" | "omp-login") {
             host.require_omp_available(&root.environment)?;
         }
@@ -250,7 +296,7 @@ fn launch_locked(
         cwd: cwd.clone(),
         shell,
         purpose: if input.shell == "omp-login" {
-            TerminalPurpose::ProviderLogin
+            TerminalPurpose::ProviderLogin(provider.cloned())
         } else if let Some(model) = &input.model {
             TerminalPurpose::FreshWithModel(model.clone())
         } else {
@@ -268,6 +314,7 @@ fn launch_locked(
         environment: selected.environment,
         shell: input.shell,
         model: input.model,
+        provider: provider.cloned(),
         session_id,
         context_ids,
         internal,

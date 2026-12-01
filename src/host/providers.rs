@@ -65,12 +65,7 @@ impl AccountAction {
             Self::Providers => return Ok(json!({"type":"get_login_providers","id":"accounts"})),
             Self::List { provider } | Self::Remove { provider, .. } => provider,
         };
-        if provider.is_empty()
-            || provider.len() > 128
-            || !provider
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
-        {
+        if !valid_provider_id(provider) {
             return Err(ApiError::bad("Choose a valid OMP provider identifier"));
         }
         match self {
@@ -94,6 +89,17 @@ impl AccountAction {
             }
         }
     }
+}
+
+pub(super) fn valid_provider_id(provider: &str) -> bool {
+    provider.len() <= 128
+        && provider
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        && provider
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
 }
 
 enum EngineTarget {

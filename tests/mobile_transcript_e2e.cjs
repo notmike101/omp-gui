@@ -36,6 +36,7 @@ let bunUpdated = false;
 let bunStarted = false;
 let bunRequest;
 let providerRemoval;
+let providerLogin;
 
 function emit(event) {
   events.push({seq: events.length + 1, event});
@@ -60,13 +61,19 @@ const server = http.createServer(async (request, response) => {
   }
   if (route === "/v1/remote/me") return reply({id: deviceId, name: "Fixture", scopes: viewing ? ["view"] :
     ["view", "session_actions", "files", ...(managing ? ["admin", "terminal"] : [])]});
-  if (route === "/v1/hello") return reply({version: 1, capabilities: ["workspaces", "sessions", "view-history", "saved-history", "files", "management", "engine-change-status", "mcp-check", "providers", "provider-accounts"]});
+  if (route === "/v1/hello") return reply({version: 1, capabilities: ["workspaces", "sessions", "view-history", "saved-history", "files", "management", "engine-change-status", "mcp-check", "providers", "provider-accounts", "provider-login", "provider-login-target"]});
+  if (route === "/v1/terminals/provider-login") {
+    let body = "";
+    for await (const chunk of request) body += chunk;
+    providerLogin = JSON.parse(body);
+    return reply({error: "Synthetic provider unavailable"}, 400);
+  }
   if (route === "/v1/providers") return reply({models: [], agent_dir: "/fixture/omp", custom_provider_id: "omp-gui-custom"});
   if (route === "/v1/providers/accounts") {
     let body = "";
     for await (const chunk of request) body += chunk;
     const action = JSON.parse(body);
-    if (action.action === "providers") return reply({providers: [{id: "fixture-oauth", name: "Fixture provider"}]});
+    if (action.action === "providers") return reply({providers: [{id: "fixture-oauth", name: "Fixture provider", available: true}]});
     if (action.action === "list") return reply({accounts: [{credentialId: 23, label: "Synthetic account", type: "oauth"}]});
     providerRemoval = action;
     return reply({removed: true, still_authenticated: true, disconnect_failed: false});
@@ -265,6 +272,12 @@ async function main() {
     await page.getByRole("button", {name: "Discover sign-in providers"}).tap();
     await page.waitForFunction(() => document.querySelector("#provider-account-discovery option")?.value === "fixture-oauth");
     await page.getByLabel("Provider ID", {exact: true}).fill("fixture-oauth");
+    const login = page.getByRole("button", {name: "Sign in to selected provider"});
+    await login.tap();
+    await page.getByText("Synthetic provider unavailable").waitFor();
+    assert.deepEqual({provider: providerLogin.provider, workspace_id: providerLogin.workspace_id, root_id: providerLogin.root_id,
+      path: providerLogin.expected_path, environment: providerLogin.expected_environment},
+    {provider: "fixture-oauth", workspace_id: "w", root_id: linuxRoot.id, path: linuxRoot.path, environment: linuxRoot.environment});
     await page.getByRole("button", {name: "List stored accounts"}).tap();
     await page.getByLabel("Stored account", {exact: true}).selectOption({label: "Synthetic account"});
     const accountConfirmation = new Promise(resolve => page.once("dialog", async dialog => {

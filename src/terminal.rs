@@ -45,7 +45,7 @@ pub enum TerminalPurpose {
     Normal,
     FreshWithModel(String),
     Resume(OmpResume),
-    ProviderLogin,
+    ProviderLogin(Option<String>),
 }
 
 impl TerminalPurpose {
@@ -54,7 +54,12 @@ impl TerminalPurpose {
             Self::Normal => {}
             Self::FreshWithModel(model) => command.arg(format!("--model={model}")),
             Self::Resume(resume) => resume.configure(command),
-            Self::ProviderLogin => command.arg("login"),
+            Self::ProviderLogin(provider) => {
+                command.arg("login");
+                if let Some(provider) = provider {
+                    command.arg(provider);
+                }
+            }
         }
     }
 }
