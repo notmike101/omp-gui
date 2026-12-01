@@ -88,13 +88,17 @@ To join the first-install, managed-onboarding, and uninstall checks, run the pac
     -InstallerLifecycle -ManagedOnboarding -EnginePath $engine -DesktopAutoStart
 ```
 
-The workbench keeps `interrupted` as the turn status and records a durable reason for confirmed host shutdown, unexpected host exit, Windows restart, or OMP exit. The recovery harnesses cover a forced host exit and confirmed shutdown. A simulated change to the stored Windows boot marker exercises reboot classification without restarting the test machine. A managed install can be changed and rolled back from either client. The confirmed Bun update passed on glibc x64 WSL. Production provider OAuth, a live Windows reboot, live Windows screen-reader and CJK IME behavior, and per-monitor DPI still need acceptance. [WSL Bun acceptance](wsl.md#november-30-2026-acceptance)
+The workbench keeps `interrupted` as the turn status and records a durable reason for confirmed host shutdown, unexpected host exit, Windows restart, or OMP exit. The recovery harnesses cover a forced host exit and confirmed shutdown. A simulated change to the stored Windows boot marker exercises reboot classification without restarting the test machine. A managed install can be changed and rolled back from either client. The confirmed Bun update passed on glibc x64 WSL. Production provider OAuth, a live Windows reboot, CJK IME behavior, and per-monitor DPI still need acceptance. [WSL Bun acceptance](wsl.md#november-30-2026-acceptance)
 
 ### Live Windows contrast and animation preferences
 
 Windows 11 Pro x64 build 26300 was running a disposable portable desktop profile with a real PowerShell ConPTY. Windows contrast changed to the active system palette with a black window background, white text and a purple link color. The workbench followed those colors without restarting, and the **Theme** menu showed **High contrast (Windows)** and **Reduce motion (Windows)** as checked and controlled by Windows. A synthetic line printed with black text on a black background became readable in the live terminal. The original Windows settings were restored, and the running app returned to its normal palette, ANSI colors and editable local controls. [Win32 preference API](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-systemparametersinfow)
 
 To reproduce, open the packaged desktop with a disposable project and show **Theme** and a synthetic terminal. Toggle a Windows contrast theme and animation effects in Windows Settings. Observe the active system colors and the Windows-controlled checkboxes in **Theme**. Restore the previous Windows settings and check that both the app palette and the local controls return without a restart.
+
+### Live Windows Narrator terminal check
+
+On Windows 11 Pro x64 build 26300, Windows Narrator spoke the focused read-only terminal snapshot, including a synthetic sentence printed by real PowerShell through ConPTY. Narrator's Speech recap showed both the control name and the exact terminal output. After closing the snapshot, Windows UI Automation identified **Read screen** as the focused control. [Terminal reproduction](terminal.md#windows-verification)
 
 ## Mobile transcript selection and responsiveness
 

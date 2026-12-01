@@ -256,7 +256,7 @@ impl Desktop {
         self.host_windows(ui.ctx());
         self.provider_window(ui.ctx());
         self.terminal_stop_confirmation(ui.ctx());
-        self.terminal_screen_text(ui.ctx());
+        self.terminals.show_screen_text(ui.ctx());
     }
 
     fn navigator(&mut self, ui: &mut Ui) {

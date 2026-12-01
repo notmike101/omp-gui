@@ -49,7 +49,9 @@ remove(&self, id: TerminalId) -> io::Result<()>
 
 Run `cargo test --locked --lib terminal::tests`. The synthetic Windows test opens a real ConPTY, answers the cursor query, sends PowerShell keystrokes, and verifies the literal cwd, resized console dimensions, normal exit status, forced termination, and cleanup on manager drop. Unit tests cover byte-cursor loss and the WSL and OMP launch argument structure.
 
-In the desktop Terminal pane, **Read screen** opens a focused, read-only text snapshot of the visible terminal output. You can select and copy the text, then press Escape or choose **Close** to return to the terminal. To verify the accessibility path, run `Write-Output 'OMP_UIA_SCREEN_MARKER'` in a disposable PowerShell terminal and activate **Read screen**. Windows UI Automation should report a focused edit control with the marker exposed through both Value and Text patterns and with Value marked read-only. This passed on Windows 11 with the release build and a real ConPTY. Narrator speech still needs a live check.
+In the desktop Terminal pane, **Read screen** opens a focused, read-only text snapshot of the visible terminal output. You can select and copy the text. Press Escape or choose **Close** to return keyboard focus to **Read screen**.
+
+To verify the screen-reader path, run `Write-Output 'The silver lantern is ready.'` in a disposable PowerShell terminal and activate **Read screen**. Windows UI Automation exposes a focused read-only edit control with the phrase in its Value and Text patterns. Start Narrator before opening the snapshot and use **Narrator + Alt + X** to see what Narrator spoke. On Windows 11, Speech recap included the read-only control and the exact line from a real ConPTY. [Narrator reading commands](https://support.microsoft.com/en-us/accessibility/windows/narrator/appendix-b-narrator-keyboard-commands-and-touch-gestures)
 
 ## Saved OMP history in the terminal
 

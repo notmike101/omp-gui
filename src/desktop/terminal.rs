@@ -95,10 +95,17 @@ pub(super) struct Terminals {
     resuming: Option<String>,
     closing: bool,
     confirm_stop: Option<String>,
-    screen_text: Option<(String, bool)>,
+    screen_text: Option<ScreenText>,
+    screen_text_return: Option<(egui::Id, egui::LayerId)>,
     pub expanded: bool,
     next_poll: Option<Instant>,
     next_resize: Option<Instant>,
+}
+
+struct ScreenText {
+    contents: String,
+    opener: egui::Id,
+    focus: bool,
 }
 
 impl Terminals {
@@ -108,6 +115,55 @@ impl Terminals {
                 .entries
                 .iter()
                 .any(|terminal| terminal.session_id.as_deref() == Some(session))
+    }
+
+    pub(super) fn show_screen_text(&mut self, ctx: &egui::Context) {
+        let Some(snapshot) = self.screen_text.as_mut() else {
+            if let Some((opener, layer)) = self.screen_text_return.take() {
+                match ctx.memory(|memory| memory.top_modal_layer()) {
+                    None => {
+                        ctx.memory_mut(|memory| memory.request_focus(opener));
+                        ctx.request_repaint();
+                    }
+                    Some(previous) if previous == layer => {
+                        self.screen_text_return = Some((opener, layer));
+                        ctx.request_repaint();
+                    }
+                    Some(_) => {}
+                }
+            }
+            return;
+        };
+        let modal =
+            egui::Modal::new(egui::Id::unique("omp-terminal-screen-text")).show(ctx, |ui| {
+                let viewport = ctx.content_rect();
+                ui.set_width((viewport.width() - 64.0).clamp(300.0, 640.0));
+                let title = ui.heading("Terminal screen text");
+                egui::ScrollArea::vertical()
+                    .max_height(viewport.height() * 0.6)
+                    .show(ui, |ui| {
+                        let mut text = snapshot.contents.as_str();
+                        let response = ui
+                            .add(
+                                egui::TextEdit::multiline(&mut text)
+                                    .font(egui::TextStyle::Monospace)
+                                    .desired_width(f32::INFINITY)
+                                    .desired_rows(10)
+                                    .lock_focus(false),
+                            )
+                            .labelled_by(title.id);
+                        if std::mem::take(&mut snapshot.focus) {
+                            response.request_focus();
+                        }
+                    });
+                ui.button("Close").clicked()
+            });
+        if modal.inner || modal.should_close() {
+            // The opener is excluded from the accessibility tree while the modal layer is active.
+            self.screen_text_return = Some((snapshot.opener, modal.response.layer_id));
+            self.screen_text = None;
+            ctx.request_repaint();
+        }
     }
 }
 
@@ -452,8 +508,13 @@ impl Desktop {
             if ui.small_button("Copy screen").clicked() {
                 ui.ctx().copy_text(screen.parser.screen().contents());
             }
-            if ui.small_button("Read screen").clicked() {
-                self.terminals.screen_text = Some((screen.parser.screen().contents(), true));
+            let read = ui.small_button("Read screen");
+            if read.clicked() {
+                self.terminals.screen_text = Some(ScreenText {
+                    contents: screen.parser.screen().contents(),
+                    opener: read.id,
+                    focus: true,
+                });
             }
             if screen.ended {
                 let status = screen
@@ -528,39 +589,6 @@ impl Desktop {
                 None,
                 None,
             );
-        }
-    }
-
-    pub(super) fn terminal_screen_text(&mut self, ctx: &egui::Context) {
-        let Some((contents, focus)) = self.terminals.screen_text.as_mut() else {
-            return;
-        };
-        let modal =
-            egui::Modal::new(egui::Id::unique("omp-terminal-screen-text")).show(ctx, |ui| {
-                let viewport = ctx.content_rect();
-                ui.set_width((viewport.width() - 64.0).clamp(300.0, 640.0));
-                let title = ui.heading("Terminal screen text");
-                egui::ScrollArea::vertical()
-                    .max_height(viewport.height() * 0.6)
-                    .show(ui, |ui| {
-                        let mut text = contents.as_str();
-                        let response = ui
-                            .add(
-                                egui::TextEdit::multiline(&mut text)
-                                    .font(egui::TextStyle::Monospace)
-                                    .desired_width(f32::INFINITY)
-                                    .desired_rows(10)
-                                    .lock_focus(false),
-                            )
-                            .labelled_by(title.id);
-                        if std::mem::take(focus) {
-                            response.request_focus();
-                        }
-                    });
-                ui.button("Close").clicked()
-            });
-        if modal.inner || modal.should_close() {
-            self.terminals.screen_text = None;
         }
     }
 
@@ -883,6 +911,48 @@ fn terminal_bytes(events: &[Event], application_cursor: bool, bracketed_paste: b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dismissing_terminal_snapshot_restores_the_read_screen_button() {
+        let ctx = egui::Context::default();
+        let mut terminals = Terminals::default();
+        let mut opener = None;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            opener = Some(ui.button("Read screen").id);
+        })
+        .textures_delta
+        .clear();
+        let opener = opener.unwrap();
+        terminals.screen_text = Some(ScreenText {
+            contents: "The silver lantern is ready.".into(),
+            opener,
+            focus: true,
+        });
+        let mut show = |input| {
+            ctx.run_ui(input, |ui| {
+                let _ = ui.button("Read screen");
+                terminals.show_screen_text(ui.ctx());
+            })
+            .textures_delta
+            .clear()
+        };
+        show(egui::RawInput::default());
+        assert_ne!(ctx.memory(|memory| memory.focused()), Some(opener));
+        show(egui::RawInput {
+            events: vec![Event::Key {
+                key: Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        });
+        show(egui::RawInput::default());
+        show(egui::RawInput::default());
+        assert!(terminals.screen_text.is_none());
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(opener));
+    }
 
     #[test]
     fn terminal_encodes_committed_ime_text_without_sending_preedit() {
