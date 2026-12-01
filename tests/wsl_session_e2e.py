@@ -198,6 +198,21 @@ def terminal_smoke(request, scope, repo, distro):
         return page
 
     poll()
+    probe = (Path(__file__).resolve().parent / "fixtures/terminal_mouse.py").read_text(encoding="utf-8")
+    request(route + "/input", {"text": "python3 -c " + shlex.quote(f"exec({probe!r})") + "\r"})
+
+    def saw(frame):
+        poll()
+        return frame in output
+
+    wait_for(lambda: saw(b"MOUSE ready"), "WSL mouse tracking announcement")
+    assert b"\x1b[?1002h" in output and b"\x1b[?1006h" in output
+    request(route + "/input", {"bytes": list(b"\x1b[<0;4;3M\x1b[<32;5;3M\x1b[<0;5;3m\x1b[<64;5;3M")})
+    wait_for(lambda: saw(b"MOUSE wheel 5 3"), "WSL mouse input")
+    for frame in (b"MOUSE press 4 3", b"MOUSE motion 5 3", b"MOUSE release 5 3"):
+        assert frame in output
+    wait_for(lambda: saw(b"\x1b[?1006l"), "WSL mouse tracking reset")
+
     request(route + "/input", {
         "text": 'printf "%s%s:%s\\n" OMP_WSL_ TERMINAL_OK "$(pwd -P)"; exit 0\r',
     })
@@ -209,7 +224,7 @@ def terminal_smoke(request, scope, repo, distro):
     assert wait_for(finished, "WSL terminal exit")["exit_code"] == 0
     assert ("OMP_WSL_TERMINAL_OK:" + repo).encode() in output, bytes(output[-1000:])
     assert request(route, method="DELETE")["closed"]
-    print("PASS WSL terminal input, canonical cwd, exit and removal", flush=True)
+    print("PASS WSL terminal SGR mouse, keyboard input, canonical cwd, exit and removal", flush=True)
 
 
 def exercise(executable, scratch, env, data, linux, distro, fixture, selected, repo, port, terminal, managed, upgrade):

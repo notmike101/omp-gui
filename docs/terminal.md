@@ -55,6 +55,10 @@ To verify the screen-reader path, run `Write-Output 'The silver lantern is ready
 
 The desktop terminal draws the IME’s in-progress text at the cursor and keeps it out of ConPTY input and the accessible screen snapshot. A commit sends the resulting UTF-8 text. Enter outside composition sends the terminal’s normal carriage return. With Japanese Basic typing installed, focus a disposable terminal, choose the Japanese Microsoft IME, and type `nihongo` in Hiragana mode. Check that the underlined composition appears, Space converts it, and the first Enter commits `日本語` to the line. A second Enter submits the line. [Microsoft Japanese IME](https://support.microsoft.com/en-us/windows/hardware/input-devices/microsoft-japanese-ime)
 
+For mouse input, open a WSL terminal in a disposable workspace and run `python3 /path/to/tests/fixtures/terminal_mouse.py` using the file’s Linux path. After `MOUSE ready`, click or drag on the terminal grid and scroll over it. The fixture prints the events it receives with one-based column and row numbers and exits after a press, a release, and a wheel event. The headless WSL session fixture also verifies mode changes and exact byte delivery through ConPTY. [XTerm mouse tracking modes](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html#h2-Mouse-Tracking)
+
+On Windows 11 Pro x64 build 26300 with a disposable Alpine WSL2 guest, the native portable window delivered a press and release at column 22, row 10, drag motion and release at column 28, row 13, and a wheel event at column 28, row 13. The guest process reported the cells through ConPTY and returned to the shell. The tested portable ZIP SHA-256 was `be523b38fc3a0126aafd41fc463cf7b95e28c45f67f110842d41d44e311df7a9`.
+
 ## Saved OMP history in the terminal
 
 On a phone, use **Terminal line** and **Send line** to enter a command with the device keyboard. **Send text** transmits the exact text without Enter, for example a single key requested by an OMP extension. The terminal surface also accepts direct keystrokes. The buttons below it send Escape, Tab, Ctrl+C, Up, and Down to the running process.

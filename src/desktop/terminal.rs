@@ -7,7 +7,7 @@ use eframe::egui::{self, Color32, Event, FontId, Key, RichText, Sense, Ui};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
-use vt100::{Color, Parser};
+use vt100::{Color, MouseProtocolEncoding, MouseProtocolMode, Parser};
 
 use super::{
     Desktop, SideTab,
@@ -38,6 +38,7 @@ struct Output {
 
 struct Screen {
     parser: Parser<TerminalQueries>,
+    mouse: MouseReports,
     preedit: String,
     cursor: u64,
     gap: bool,
@@ -52,6 +53,7 @@ impl Default for Screen {
     fn default() -> Self {
         Self {
             parser: terminal_parser(24, 80),
+            mouse: MouseReports::default(),
             preedit: String::new(),
             cursor: 0,
             gap: false,
@@ -662,8 +664,18 @@ fn draw_screen(ui: &mut Ui, id: &str, state: &mut Screen) -> (Vec<u8>, (u16, u16
         ((view.y - 10.0) / size.y) as u16,
     );
     let desired = (cols.clamp(12, 300), rows.clamp(4, 120));
-    if response.hovered() {
-        let scroll = ui.input(|input| input.smooth_scroll_delta.y);
+    let mouse_mode = state.parser.screen().mouse_protocol_mode();
+    if response.hovered()
+        && (mouse_mode == MouseProtocolMode::None || state.ended || ui.input(|i| i.modifiers.shift))
+    {
+        let scroll = ui.input(|input| {
+            let delta = input.smooth_scroll_delta;
+            if input.modifiers.shift {
+                delta.x + delta.y
+            } else {
+                delta.y
+            }
+        });
         if scroll != 0.0 {
             let screen = state.parser.screen_mut();
             let lines = ((scroll / size.y).abs().ceil() as usize).max(1);
@@ -700,7 +712,7 @@ fn draw_screen(ui: &mut Ui, id: &str, state: &mut Screen) -> (Vec<u8>, (u16, u16
             })
         });
     }
-    let bytes = if focused && !state.ended {
+    let mut bytes = if focused && !state.ended {
         ui.input(|input| {
             terminal_bytes(
                 &input.events,
@@ -712,6 +724,34 @@ fn draw_screen(ui: &mut Ui, id: &str, state: &mut Screen) -> (Vec<u8>, (u16, u16
     } else {
         Vec::new()
     };
+    let (rows, cols) = screen.size();
+    let grid =
+        egui::Rect::from_min_size(origin, size * egui::vec2(f32::from(cols), f32::from(rows)))
+            .intersect(rect);
+    let local = ui
+        .ctx()
+        .layer_transform_from_global(ui.layer_id())
+        .unwrap_or_default();
+    ui.input(|input| {
+        state.mouse.collect(
+            screen,
+            !state.ended && !state.stop_requested,
+            input,
+            response.hovered(),
+            |pos, captured| {
+                let pos = local * pos;
+                if !(captured || grid.contains(pos)) {
+                    return None;
+                }
+                let relative = (pos - origin) / size;
+                Some((
+                    (relative.x as u16).min(cols - 1) + 1,
+                    (relative.y as u16).min(rows - 1) + 1,
+                ))
+            },
+            &mut bytes,
+        );
+    });
     let painter = ui.painter().with_clip_rect(rect);
     let contrast = super::render::high_contrast(ui.ctx());
     let system = super::render::system_contrast(ui.ctx());
@@ -806,6 +846,167 @@ fn draw_screen(ui: &mut Ui, id: &str, state: &mut Screen) -> (Vec<u8>, (u16, u16
     }
     response.on_hover_text(format!("Terminal {}", &id[..id.len().min(8)]));
     (bytes, desired)
+}
+
+#[derive(Default)]
+struct MouseReports {
+    mode: MouseProtocolMode,
+    buttons: [bool; 3],
+    last_motion: Option<(u16, u16, u8)>,
+    cell: Option<(u16, u16)>,
+}
+
+impl MouseReports {
+    fn collect(
+        &mut self,
+        screen: &vt100::Screen,
+        enabled: bool,
+        input: &egui::InputState,
+        hovered: bool,
+        locate: impl Fn(egui::Pos2, bool) -> Option<(u16, u16)>,
+        bytes: &mut Vec<u8>,
+    ) {
+        let mode = if enabled {
+            screen.mouse_protocol_mode()
+        } else {
+            MouseProtocolMode::None
+        };
+        if self.mode != mode {
+            *self = Self {
+                mode,
+                ..Self::default()
+            };
+        }
+        if mode == MouseProtocolMode::None {
+            return;
+        }
+        let encoding = screen.mouse_protocol_encoding();
+        for event in &input.events {
+            let mut report = |button, mods, cell, released| {
+                self.cell = Some(cell);
+                write_mouse_report(bytes, encoding, button, mods, cell, released);
+            };
+            match *event {
+                Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers,
+                } => {
+                    let button = match button {
+                        egui::PointerButton::Primary => 0,
+                        egui::PointerButton::Middle => 1,
+                        egui::PointerButton::Secondary => 2,
+                        _ => continue,
+                    };
+                    let captured = self.buttons[button];
+                    if (pressed && hovered || !pressed && captured)
+                        && let Some(cell) = locate(pos, captured)
+                    {
+                        if mode != MouseProtocolMode::Press || pressed {
+                            report(
+                                button as u8,
+                                mouse_modifiers(mode, modifiers),
+                                cell,
+                                !pressed,
+                            );
+                        }
+                        self.buttons[button] = pressed && mode != MouseProtocolMode::Press;
+                        let held = self.buttons.iter().position(|pressed| *pressed);
+                        let motion =
+                            32 | held.unwrap_or(3) as u8 | mouse_modifiers(mode, modifiers);
+                        self.last_motion = Some((cell.0, cell.1, motion));
+                    }
+                }
+                Event::PointerMoved(pos) => {
+                    let button = self.buttons.iter().position(|pressed| *pressed);
+                    if (hovered || button.is_some())
+                        && (mode == MouseProtocolMode::AnyMotion
+                            || mode == MouseProtocolMode::ButtonMotion && button.is_some())
+                        && let Some(cell) = locate(pos, button.is_some())
+                    {
+                        let code =
+                            32 | button.unwrap_or(3) as u8 | mouse_modifiers(mode, input.modifiers);
+                        if self.last_motion != Some((cell.0, cell.1, code)) {
+                            report(code, 0, cell, false);
+                            self.last_motion = Some((cell.0, cell.1, code));
+                        }
+                    }
+                }
+                Event::MouseWheel {
+                    delta, modifiers, ..
+                } if hovered
+                    && !modifiers.shift
+                    && mode != MouseProtocolMode::Press
+                    && let Some(cell) =
+                        input.pointer.hover_pos().and_then(|pos| locate(pos, false)) =>
+                {
+                    let button = if delta.y > 0.0 {
+                        64
+                    } else if delta.y < 0.0 {
+                        65
+                    } else if delta.x > 0.0 {
+                        66
+                    } else if delta.x < 0.0 {
+                        67
+                    } else {
+                        continue;
+                    };
+                    report(button, mouse_modifiers(mode, modifiers), cell, false);
+                }
+                Event::PointerGone | Event::WindowFocused(false) => {
+                    let cell = self.cell;
+                    for (button, pressed) in self.buttons.iter_mut().enumerate() {
+                        if std::mem::take(pressed)
+                            && let Some(cell) = cell
+                        {
+                            write_mouse_report(bytes, encoding, button as u8, 0, cell, true);
+                        }
+                    }
+                    self.last_motion = None;
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn mouse_modifiers(mode: MouseProtocolMode, mods: egui::Modifiers) -> u8 {
+    if mode == MouseProtocolMode::Press {
+        return 0;
+    }
+    (u8::from(mods.shift) << 2) | (u8::from(mods.alt) << 3) | (u8::from(mods.ctrl) << 4)
+}
+
+fn write_mouse_report(
+    bytes: &mut Vec<u8>,
+    encoding: MouseProtocolEncoding,
+    button: u8,
+    modifiers: u8,
+    (column, row): (u16, u16),
+    released: bool,
+) {
+    if encoding == MouseProtocolEncoding::Sgr {
+        let code = button | modifiers;
+        let end = if released { 'm' } else { 'M' };
+        bytes.extend_from_slice(format!("\x1b[<{code};{column};{row}{end}").as_bytes());
+        return;
+    }
+    let code = (if released { 3 } else { button }) | modifiers;
+    let fields = [u16::from(code) + 32, column + 32, row + 32];
+    if encoding == MouseProtocolEncoding::Default {
+        if fields.iter().all(|value| *value <= 255) {
+            bytes.extend_from_slice(b"\x1b[M");
+            bytes.extend(fields.map(|value| value as u8));
+        }
+    } else {
+        bytes.extend_from_slice(b"\x1b[M");
+        for value in fields {
+            let mut encoded = [0; 4];
+            let value = char::from_u32(u32::from(value)).expect("bounded mouse coordinate");
+            bytes.extend_from_slice(value.encode_utf8(&mut encoded).as_bytes());
+        }
+    }
 }
 
 fn palette(color: Color, default: Color32) -> Color32 {
@@ -948,6 +1149,110 @@ fn terminal_bytes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_reports_tracked_mouse_cells_and_retains_shift_wheel() {
+        let context = egui::Context::default();
+        let mut mouse = MouseReports::default();
+        let mut parser = terminal_parser(24, 80);
+        let pos = egui::pos2(12.0, 24.0);
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let wheel = |modifiers| Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, 1.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers,
+        };
+        let mut run = |screen: &vt100::Screen, events, hovered| {
+            let mut bytes = Vec::new();
+            let mut output = context.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.input(|input| {
+                        mouse.collect(
+                            screen,
+                            true,
+                            input,
+                            hovered,
+                            |pos, captured| {
+                                if pos.x < 80.0 || captured {
+                                    Some(((pos.x as u16 / 10 + 1).min(8), pos.y as u16 / 10 + 1))
+                                } else {
+                                    None
+                                }
+                            },
+                            &mut bytes,
+                        );
+                    });
+                },
+            );
+            output.textures_delta.clear();
+            bytes
+        };
+        assert!(run(parser.screen(), vec![button(pos, true)], true).is_empty());
+        parser.process(b"\x1b[?1002h\x1b[?1006h");
+        let frames = run(
+            parser.screen(),
+            vec![
+                button(pos, true),
+                Event::PointerMoved(egui::pos2(13.0, 26.0)),
+                Event::PointerMoved(egui::pos2(32.0, 24.0)),
+                Event::PointerMoved(egui::pos2(35.0, 25.0)),
+                wheel(egui::Modifiers::SHIFT),
+                wheel(egui::Modifiers::NONE),
+            ],
+            true,
+        );
+        assert_eq!(frames, b"\x1b[<0;2;3M\x1b[<32;4;3M\x1b[<64;4;3M");
+        assert_eq!(
+            run(
+                parser.screen(),
+                vec![button(egui::pos2(101.0, 24.0), false)],
+                false
+            ),
+            b"\x1b[<0;8;3m"
+        );
+        assert!(run(parser.screen(), vec![Event::PointerMoved(pos)], true).is_empty());
+    }
+
+    #[test]
+    fn terminal_mouse_encodes_classic_and_utf8_coordinates() {
+        let mut bytes = Vec::new();
+        write_mouse_report(
+            &mut bytes,
+            MouseProtocolEncoding::Default,
+            0,
+            4,
+            (223, 2),
+            true,
+        );
+        write_mouse_report(
+            &mut bytes,
+            MouseProtocolEncoding::Default,
+            0,
+            0,
+            (224, 2),
+            false,
+        );
+        write_mouse_report(
+            &mut bytes,
+            MouseProtocolEncoding::Utf8,
+            2,
+            0,
+            (300, 4),
+            false,
+        );
+        assert_eq!(bytes, b"\x1b[M'\xff\x22\x1b[M\x22\xc5\x8c$");
+    }
 
     #[test]
     fn dismissing_terminal_snapshot_restores_the_read_screen_button() {
