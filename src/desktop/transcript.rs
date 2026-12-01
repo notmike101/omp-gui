@@ -20,6 +20,7 @@ pub(super) struct Transcript {
     pub editor_text: Option<String>,
     pub notice: Option<String>,
     pub mcp_result: Option<String>,
+    pub mcp_reauth_command: Option<String>,
     pub command_output: VecDeque<(u64, String)>,
     pub running_tools: BTreeMap<String, String>,
     pub gap: bool,
@@ -47,6 +48,7 @@ impl Transcript {
         self.snapshot_ready = false;
         self.context_usage = None;
         self.mcp_result = None;
+        self.mcp_reauth_command = None;
         self.command_output.clear();
         self.running_tools.clear();
         self.detached = false;
@@ -238,6 +240,7 @@ impl Transcript {
                     }
                 }
                 self.mcp_result = Some(summary);
+                self.mcp_reauth_command = data["reauth_command"].as_str().map(str::to_owned);
             }
             "get_messages" => {
                 if let Some(messages) = data["messages"].as_array().or_else(|| data.as_array()) {

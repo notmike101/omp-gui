@@ -126,6 +126,11 @@ impl Desktop {
                         .show(ui, |ui| {
                             ui.add(egui::Label::new(result).selectable(true));
                         });
+                    if let Some(command) = &transcript.mcp_reauth_command
+                        && ui.button("Copy OAuth reauthorization command").clicked()
+                    {
+                        ui.ctx().copy_text(command.clone());
+                    }
                 });
         }
         if !transcript.command_output.is_empty() {

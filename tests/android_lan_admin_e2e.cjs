@@ -14,7 +14,7 @@ async function waitFor(read, label) {
   throw new Error(`Timed out waiting for ${label}.`);
 }
 
-async function savedSession(local, openSession, reloadPending) {
+async function savedSession(local, openSession, reloadPending, checkMcp) {
   const [workspace] = await (await local("/v1/workspaces")).json();
   const name = "Synthetic Android OMP handoff " + randomUUID().slice(0, 5);
   const created = await local("/v1/sessions", "POST", {
@@ -27,6 +27,7 @@ async function savedSession(local, openSession, reloadPending) {
   const route = "/v1/sessions/" + session.id;
   const events = async () => (await local(route + "/events")).json();
   const action = (kind, data) => local(route + "/actions", "POST", {id: randomUUID(), action: kind, data});
+  await checkMcp({workspace, events, action});
   assert.equal((await action("prompt", {message: "Use the ask tool in the Android handoff fixture."})).status, 200);
   const dialog = await waitFor(async () => (await events()).pending[0], "saved session form");
   await reloadPending({name, route, events, dialog});
@@ -313,6 +314,29 @@ async function main() {
       assert.deepEqual(submitted.request().postDataJSON().data.data,
         {answer: "Android handoff fixture", scope: "Synthetic Android workspace", limit: "2.5"});
       console.log("PASS Android Chrome restored the draft and pending OMP form, kept its read-only value and rejected invalid input before replying");
+    }, async ({workspace, events, action}) => {
+      const name = "fixture:unauthorized";
+      const route = `/v1/workspaces/${workspace.id}/roots/${workspace.roots[0].id}/management/config`;
+      const definition = {scope: "project", kind: "mcp", key: name, confirmed: true};
+      assert.equal((await local(route, "POST", {...definition,
+        value: {type: "http", url: `http://127.0.0.1:${fixture.model_port}/fixture-mcp`}})).status, 200);
+      try {
+        assert.equal((await action("get_state", {})).status, 200);
+        await waitFor(async () => (await events()).status === "idle", "attached MCP check session");
+        const controls = page.getByText("Session controls", {exact: true});
+        await tap(controls);
+        await page.getByLabel("Configured MCP server name").fill(name);
+        const submit = page.locator("#mcp-check-submit:enabled");
+        await submit.waitFor();
+        await tap(submit);
+        await page.locator("#mcp-check-result").getByText(/Authentication failed.*HTTP 401/).waitFor();
+        await tap(page.getByRole("button", {name: "Copy OAuth reauthorization command", exact: true}));
+        await page.getByText("OAuth reauthorization command copied.", {exact: true}).waitFor();
+        await tap(controls);
+        console.log("PASS Android Chrome copied the reauthorization command after the real OMP HTTP 401 check");
+      } finally {
+        assert.equal((await local(route, "POST", {...definition, value: null})).status, 200);
+      }
     });
     await page.locator("#session-status").getByText("detached", {exact: true}).waitFor();
     await tap(page.locator("#session-history summary"));

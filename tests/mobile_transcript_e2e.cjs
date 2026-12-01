@@ -59,7 +59,7 @@ const server = http.createServer(async (request, response) => {
   }
   if (route === "/v1/remote/me") return reply({id: deviceId, name: "Fixture", scopes: viewing ? ["view"] :
     ["view", "session_actions", "files", ...(managing ? ["admin", "terminal"] : [])]});
-  if (route === "/v1/hello") return reply({version: 1, capabilities: ["workspaces", "sessions", "view-history", "saved-history", "files", "management", "engine-change-status"]});
+  if (route === "/v1/hello") return reply({version: 1, capabilities: ["workspaces", "sessions", "view-history", "saved-history", "files", "management", "engine-change-status", "mcp-check"]});
   if (route === "/v1/workspaces") return reply([{id: "w", project: "Synthetic", name: "Root", roots: removedRoot ? [linuxRoot] :
     [relocatedRoot ? {...root, path: "D:/replacement"} : root, linuxRoot]}]);
   if (route === "/v1/engine" || route === "/v1/engine/releases") {
@@ -139,6 +139,13 @@ const server = http.createServer(async (request, response) => {
     if (viewPage) assert.equal(input.action, undefined);
     if (action === "get_state") engineStateRequests++;
     assert.notEqual(action, "get_messages", "client must not request an unbounded snapshot");
+    if (action === "mcp_check") {
+      const result = data.server === "fixture:auth" ? {
+        status: "authentication_failed", message: "Authentication failed (HTTP 401).",
+        reauth_command: "/mcp reauth fixture:auth",
+      } : {status: "not_found", message: "OMP did not find the server."};
+      emit({type: "response", id, command: action, success: true, data: result});
+    }
     if (action === "get_messages_page") {
       assert(!detached, "detached transcript must use the non-attaching saved-history route");
       historyRequests.push(data);
@@ -279,6 +286,22 @@ async function main() {
     assert.deepEqual(historyRequests.slice(0, 2), [{limit: 128, cursor: "stale-fixture-cursor"}, {limit: 128}]);
     assert.equal(historyRequests.length, 25);
     assert.equal(await transcript.locator("article").count(), 150);
+    const controls = page.getByText("Session controls", {exact: true});
+    await controls.tap();
+    const mcpCheck = page.getByRole("button", {name: "Test MCP connection", exact: true});
+    const reauthCopy = page.getByRole("button", {name: "Copy OAuth reauthorization command"});
+    await page.getByLabel("Configured MCP server name").fill("fixture:auth");
+    await mcpCheck.tap();
+    await page.locator("#mcp-check-result").getByText(/HTTP 401/).waitFor();
+    await reauthCopy.tap();
+    await page.getByText("OAuth reauthorization command copied.", {exact: true}).waitFor();
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "/mcp reauth fixture:auth");
+    await page.getByLabel("Configured MCP server name").fill("fixture-missing");
+    await mcpCheck.tap();
+    await page.locator("#mcp-check-result").getByText(/did not find/).waitFor();
+    await reauthCopy.waitFor({state: "hidden"});
+    await controls.tap();
+    console.log("PASS mobile MCP check copied the OAuth command and cleared it after a subsequent result");
     await transcript.evaluate(list => {
       const text = list.children[143].querySelector("p").firstChild;
       document.getSelection().setBaseAndExtent(text, 0, text, 22);

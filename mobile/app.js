@@ -170,6 +170,7 @@ function showPair(message = "", keepNavigation = false) {
   renderMessages($("messages"), []);
   showCommandOutput();
   setStatus("mcp-check-result");
+  $("mcp-reauth-copy").hidden = true;
   for (const id of ["events", "extensions", "commands", "models", "sessions",
     "workspace", "root", "context-roots", "new-session-target", "file-entries", "file-text", "file-path",
     "branch", "git-status", "diff", "staged", "engine-details", "worktree-list"]) $(id).replaceChildren();
@@ -711,6 +712,7 @@ async function poll(active) {
       active.historyRequest = active.queueRequest = null;
       active.contextUsage = null;
       active.mcpResult = "";
+      active.mcpReauthCommand = "";
       active.commandOutput.length = 0;
       resetSubagentPanel(false);
       resetSessionHistory();
@@ -1014,6 +1016,7 @@ function handleResponse(active, event) {
   if (event.command === "mcp_check") {
     active.actionStatus = "";
     active.mcpResult = [data?.message, ...(data?.tools || []).map((tool) => `  • ${tool}`)].filter(Boolean).join("\n");
+    active.mcpReauthCommand = typeof data?.reauth_command === "string" ? data.reauth_command : "";
   } else if (event.command === "get_messages") {
     const messages = data?.messages || data;
     if (Array.isArray(messages)) replaceConversation(active, messages);
@@ -1193,6 +1196,7 @@ function renderSession(changed = true) {
   if ($("mcp-check-result").textContent !== (active?.mcpResult || "")) {
     setStatus("mcp-check-result", active?.mcpResult || "");
   }
+  $("mcp-reauth-copy").hidden = $("mcp-check-form").hidden || !active?.mcpReauthCommand;
   const detached = writable && hasExecutionRoot(active) && !active.archived && active.attached === false && hasSavedHistory(active);
   $("detached-actions").hidden = !detached;
   const canHandoff = detached && has("terminal") && supports("terminal-resume");
@@ -3321,6 +3325,20 @@ $("mcp-check-form").addEventListener("submit", (event) => {
   const check = run(() => sendAction("mcp_check", {server: $("mcp-check-server").value.trim()}));
   renderSession(false);
   void check.finally(() => renderSession(false));
+});
+$("mcp-reauth-copy").addEventListener("click", async () => {
+  const active = state.active;
+  if ($("mcp-reauth-copy").hidden || !active?.mcpReauthCommand) return;
+  let message = "OAuth reauthorization command copied.";
+  try {
+    await navigator.clipboard.writeText(active.mcpReauthCommand);
+  } catch {
+    message = "Clipboard unavailable. Select and copy the command from the result.";
+  }
+  if (active === state.active) {
+    active.actionStatus = message;
+    renderSession(false);
+  }
 });
 onForm("metadata-form", () => {
   const name = $("metadata-name").value.trim();

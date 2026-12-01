@@ -48,6 +48,22 @@ desktop_exe = None if args.no_desktop else (args.bin_dir / "omp-gui.exe").resolv
 from host_e2e import Host, SyntheticModel
 from remote_e2e import exercise
 
+
+class LanFixtureModel(SyntheticModel):
+    def do_GET(self):
+        if self.path == "/fixture-mcp":
+            self.send_error(401, "Synthetic credential required")
+        else:
+            self.send_error(404)
+
+    def do_POST(self):
+        if self.path == "/fixture-mcp":
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_error(401, "Synthetic credential required")
+        else:
+            super().do_POST()
+
+
 root = args.scratch.resolve()
 root.mkdir()
 
@@ -151,7 +167,7 @@ class Proxy(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-with ExitStack() as fixtures, http.server.ThreadingHTTPServer((ip, args.port),Proxy) as proxy, http.server.ThreadingHTTPServer(('127.0.0.1',0),SyntheticModel) as model:
+with ExitStack() as fixtures, http.server.ThreadingHTTPServer((ip, args.port),Proxy) as proxy, http.server.ThreadingHTTPServer(('127.0.0.1',0),LanFixtureModel) as model:
     authority = f'{ip}:{proxy.server_port}'
     origin = 'https://'+authority
     with socket.socket() as free:

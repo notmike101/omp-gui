@@ -32,6 +32,7 @@ ECHO_SOURCE = Path(__file__).resolve().parent / "fixtures/mcp_echo.py"
 OAUTH_SOURCE = Path(__file__).resolve().parent / "fixtures/mcp_oauth.py"
 PLUGIN_SOURCE = Path(__file__).resolve().parent / "fixtures/omp/fixture-tui.ts"
 MCP_SERVER = "wsl-fixture"
+MCP_OAUTH_SERVER = "wsl-oauth-fixture"
 
 MODEL_SERVER = """
 import http.server
@@ -229,7 +230,7 @@ def terminal_smoke(request, scope, repo, distro):
 
 
 def mcp_oauth(request, session, management, repo, linux, fixture, port):
-    name = "wsl-oauth-fixture"
+    name = MCP_OAUTH_SERVER
     origin = f"http://127.0.0.1:{port}"
 
     def observe():
@@ -298,7 +299,6 @@ def mcp_oauth(request, session, management, repo, linux, fixture, port):
             request(route + "/terminate", {"confirmed": True})
             wait_for(lambda: poll()["closed"], "stop OAuth fixture terminal")
         assert request(route, method="DELETE")["closed"]
-        assert request(management + "/config", {**config, "value": None}) == {"ok": True}
     print("PASS WSL OMP OAuth authorization, PKCE exchange, credential rotation and removal", flush=True)
 
 
@@ -607,6 +607,20 @@ def exercise(executable, scratch, env, data, linux, distro, fixture, selected, r
         print("PASS WSL project plugin lifecycle and live extension command discovery", flush=True)
         assert all(not tool["name"].endswith("_echo") for tool in state["data"]["dumpTools"])
         assert linux("cat", "--", trace) == disabled_trace
+        if oauth_port:
+            check = action(request, base, "mcp_check", {"server": MCP_OAUTH_SERVER})
+            checked = wait_for(lambda: event(request, base, lambda item:
+                item.get("command") == "mcp_check" and item.get("id") == check), "structured MCP authentication failure")
+            result = checked["data"]
+            assert checked["success"] and result["status"] == "authentication_failed", result
+            assert result["reauth_command"] == f"/mcp reauth {MCP_OAUTH_SERVER}"
+            assert set(result) == {"status", "message", "server", "reauth_command"}
+            assert not any(row["event"]["type"] == "command_output"
+                           for row in request(base + "/events")["events"])
+            assert request(management + "/config", {
+                "scope": "project", "kind": "mcp", "key": MCP_OAUTH_SERVER, "value": None, "confirmed": True,
+            }) == {"ok": True}
+            print("PASS WSL MCP check classified HTTP 401 without publishing raw OAuth diagnostics", flush=True)
         mcp_config(None)
         assert not echo_sources()
         print("PASS WSL project template revisions and scoped MCP lifecycle with a real guest connection", flush=True)

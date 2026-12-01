@@ -44,8 +44,13 @@ fn mcp_result(server: &str, output: &str) -> Option<Value> {
         return Some(json!({"status":"not_found"}));
     }
     // OMP's error can include the configured endpoint, environment, or server diagnostics.
-    if heading.starts_with(&format!("Connection to \"{server}\" failed: ")) {
-        return Some(json!({"status":"connection_failed"}));
+    if let Some(reason) = heading.strip_prefix(&format!("Connection to \"{server}\" failed: ")) {
+        let status = if reason.starts_with("HTTP 401:") {
+            "authentication_failed"
+        } else {
+            "connection_failed"
+        };
+        return Some(json!({"status":status}));
     }
     None
 }
@@ -58,6 +63,19 @@ fn mcp_result_only_exposes_recognized_status_and_tool_names() {
         Some(json!({"status":"connection_failed"}))
     );
     assert_eq!(mcp_result("other", failure), None);
+    let unauthorized =
+        "Connection to \"echo\" failed: HTTP 401: [WWW-Authenticate: Bearer fixture-secret]";
+    assert_eq!(
+        mcp_result("echo", unauthorized),
+        Some(json!({"status":"authentication_failed"}))
+    );
+    assert_eq!(
+        mcp_result(
+            "echo",
+            "Connection to \"echo\" failed: invalid endpoint mentioned HTTP 401"
+        ),
+        Some(json!({"status":"connection_failed"}))
+    );
     let success = "Server \"echo\" connected (2 tools).\n  - fixture_echo\n  - https://example.invalid/?token=fixture-secret";
     assert_eq!(
         mcp_result("echo", success),
@@ -315,6 +333,12 @@ fn receive(host: &mut Host, id: &str, generation: Uuid, event: EngineEvent) {
         let message = match result["status"].as_str() {
             Some("connected") => format!("Temporary connection to {server} succeeded. Tools: {}.", result["tool_count"]),
             Some("not_found") => format!("OMP did not find {server}. Check the server name and effective configuration."),
+            Some("authentication_failed") => {
+                let command = format!("/mcp reauth {server}");
+                let message = format!("Authentication failed for {server} (HTTP 401). For OAuth, run {command} in the OMP terminal for this root, then retry. For other credentials, check the server's configured authentication.");
+                result["reauth_command"] = json!(command);
+                message
+            }
             Some("connection_failed") => format!("Connection to {server} failed. Check its configuration or run /mcp test in the saved-session OMP terminal for details."),
             _ => format!("OMP did not confirm the connection check for {server}."),
         };

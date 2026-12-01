@@ -199,6 +199,31 @@ fn command_output_is_bounded_and_independent_of_the_omp_transcript() {
 }
 
 #[test]
+fn mcp_result_replaces_previous_reauthorization_action() {
+    use super::transcript::Transcript;
+    let mut transcript = Transcript::default();
+    transcript.apply(
+        1,
+        json!({"type":"response", "command":"mcp_check", "success":true,
+        "data":{"message":"Authentication failed", "reauth_command":"/mcp reauth fixture:auth"}}),
+    );
+    assert_eq!(
+        transcript.mcp_reauth_command.as_deref(),
+        Some("/mcp reauth fixture:auth")
+    );
+    transcript.apply(
+        2,
+        json!({"type":"response", "command":"mcp_check", "success":true,
+        "data":{"message":"Connected", "tools":["echo"]}}),
+    );
+    assert_eq!(
+        transcript.mcp_result.as_deref(),
+        Some("Connected\n  • echo")
+    );
+    assert!(transcript.mcp_reauth_command.is_none());
+}
+
+#[test]
 fn tool_outcomes_use_the_same_omp_fields_in_stream_and_saved_history() {
     use super::transcript::{Message, Transcript};
     let message = json!({"role":"toolResult","toolName":"read","toolCallId":"fixture",

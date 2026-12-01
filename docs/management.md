@@ -39,6 +39,8 @@ For each management write, the bundled clients show the workspace, execution env
 
 For runtime MCP details, select the same environment and workspace root, then open **Terminal → OMP CLI**. This starts a separate OMP session. Use `/mcp list` for source and runtime state, `/mcp test NAME` for connection diagnostics, `/mcp reconnect NAME`, `/mcp reload` or `/mcp reauth NAME` for the native workflows. Detach and reopen a settled workbench engine to apply external MCP configuration edits to that engine. [OMP 19.3.0 MCP management commands](https://github.com/can1357/oh-my-pi/blob/v19.3.0/docs/mcp-config.md)
 
+When **Test MCP connection** reports HTTP 401, both clients can copy the reauthorization command. If the server uses OAuth, paste it into the OMP terminal for that workspace root and follow OMP’s sign-in flow. For other credential types, review the server’s authentication settings.
+
 ## POST /config
 
     {"scope":"project","kind":"setting","key":"autoResume","value":false,"confirmed":true}
