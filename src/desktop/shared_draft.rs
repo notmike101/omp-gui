@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::{
     Desktop,
     api::{self, Reply},
-    render,
+    render::{self, AccessibleDisclosure},
 };
 
 const MAX_BYTES: usize = 128 * 1024;
@@ -184,7 +184,7 @@ impl Desktop {
             });
             egui::CollapsingHeader::new("View shared draft")
                 .id_salt(id)
-                .show(ui, |ui| {
+                .show_accessible(ui, |ui| {
                     egui::ScrollArea::vertical()
                         .max_height(90.0)
                         .show(ui, |ui| render::text(ui, &remote.text));

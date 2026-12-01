@@ -11,6 +11,51 @@ pub const ACCENT: Color32 = Color32::from_rgb(185, 175, 255);
 pub const GREEN: Color32 = Color32::from_rgb(149, 219, 178);
 pub const RED: Color32 = Color32::from_rgb(255, 155, 163);
 
+pub(super) trait AccessibleDisclosure {
+    fn show_accessible<R>(
+        self,
+        ui: &mut Ui,
+        body: impl FnOnce(&mut Ui) -> R,
+    ) -> egui::collapsing_header::CollapsingResponse<R>;
+}
+
+impl AccessibleDisclosure for egui::CollapsingHeader {
+    fn show_accessible<R>(
+        self,
+        ui: &mut Ui,
+        body: impl FnOnce(&mut Ui) -> R,
+    ) -> egui::collapsing_header::CollapsingResponse<R> {
+        use egui::accesskit::Action;
+        use egui::collapsing_header::CollapsingState;
+
+        let response = self.show(ui, body);
+        let id = response.header_response.id;
+        if response.header_response.enabled() {
+            // egui advertises ExpandCollapse but handles only Click on the header.
+            let mut requested = None;
+            ui.input_mut(|input| {
+                input.consume_accesskit_action_requests(id, |request| {
+                    match request.action {
+                        Action::Expand => requested = Some(true),
+                        Action::Collapse => requested = Some(false),
+                        _ => return false,
+                    }
+                    true
+                });
+            });
+            if let Some(open) = requested
+                && let Some(mut state) = CollapsingState::load(ui.ctx(), id)
+                && state.is_open() != open
+            {
+                state.set_open(open);
+                state.store(ui.ctx());
+                ui.request_repaint();
+            }
+        }
+        response
+    }
+}
+
 fn light(color: Color32) -> Color32 {
     match color {
         BASE => Color32::from_rgb(250, 249, 252),

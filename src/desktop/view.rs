@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use super::{
     Desktop, Form, Selection, SideTab,
     api::{self, Files, Reply},
-    render::{self, ACCENT, BASE, CARD, GREEN, MUTED, RED, SIDEBAR},
+    render::{self, ACCENT, AccessibleDisclosure, BASE, CARD, GREEN, MUTED, RED, SIDEBAR},
     transcript::{field, model_name},
 };
 
@@ -321,7 +321,7 @@ impl Desktop {
                 ui.push_id(&workspace.id, |ui| {
                     egui::CollapsingHeader::new(RichText::new(&workspace.name).strong().size(14.0))
                         .default_open(true)
-                        .show(ui, |ui| {
+                        .show_accessible(ui, |ui| {
                             if workspace.project != workspace.name {
                                 ui.label(
                                     RichText::new(&workspace.project)
@@ -700,7 +700,7 @@ impl Desktop {
             {
                 egui::CollapsingHeader::new("Queued messages")
                     .id_salt((session, "queue"))
-                    .show(ui, |ui| {
+                    .show_accessible(ui, |ui| {
                         ScrollArea::vertical().max_height(130.0).show(ui, |ui| {
                             for (queue_index, queue) in transcript.queued.iter().enumerate() {
                                 let (kind, label) =
@@ -1067,29 +1067,32 @@ impl Desktop {
                             ui.ctx().copy_text(diff.to_owned());
                         }
                     });
-                    egui::CollapsingHeader::new("Stage or unstage a file").show(ui, |ui| {
-                        let label = ui.label("Repository-relative path");
-                        ui.add(
-                            TextEdit::singleline(&mut self.review_path)
-                                .desired_width(ui.available_width()),
-                        )
-                        .labelled_by(label.id);
-                        let enabled = !self.loading_side
-                            && !self.review_path.trim().is_empty()
-                            && !review.token.is_empty();
-                        ui.horizontal(|ui| {
-                            for (kind, label) in
-                                [("stage", "Stage file"), ("unstage", "Unstage file")]
-                            {
-                                if ui.add_enabled(enabled, Button::new(label)).clicked() {
-                                    index_change = Some(json!({
-                                        "id": uuid::Uuid::new_v4(), "kind": kind,
-                                        "path": self.review_path, "token": review.token,
-                                    }));
+                    egui::CollapsingHeader::new("Stage or unstage a file").show_accessible(
+                        ui,
+                        |ui| {
+                            let label = ui.label("Repository-relative path");
+                            ui.add(
+                                TextEdit::singleline(&mut self.review_path)
+                                    .desired_width(ui.available_width()),
+                            )
+                            .labelled_by(label.id);
+                            let enabled = !self.loading_side
+                                && !self.review_path.trim().is_empty()
+                                && !review.token.is_empty();
+                            ui.horizontal(|ui| {
+                                for (kind, label) in
+                                    [("stage", "Stage file"), ("unstage", "Unstage file")]
+                                {
+                                    if ui.add_enabled(enabled, Button::new(label)).clicked() {
+                                        index_change = Some(json!({
+                                            "id": uuid::Uuid::new_v4(), "kind": kind,
+                                            "path": self.review_path, "token": review.token,
+                                        }));
+                                    }
                                 }
-                            }
-                        });
-                    });
+                            });
+                        },
+                    );
                     if let Some(file) = &self.file_review {
                         if file.file.binary {
                             ui.label("Binary file");

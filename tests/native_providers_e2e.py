@@ -80,7 +80,16 @@ def main():
         }}
         env.update({key: str(agent.parent) for key in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA")})
         env.update(PI_CODING_AGENT_DIR=str(agent), OMP_GUI_DATA_DIR=str(scratch / "gui"), OMP_GUI_OMP=str(omp))
+        env["GIT_CONFIG_NOSYSTEM"] = "1"
         powershell = Path(env["SYSTEMROOT"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        review_file = workspace / "review fixture.txt"
+        review_file.write_text("Original fixture line\n", encoding="utf-8")
+        for arguments in (["init", "--template="], ["add", "--", review_file.name],
+                          ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                           "commit", "--no-gpg-sign", "-m", "Synthetic baseline"]):
+            subprocess.run(["git", *arguments], cwd=workspace, env=env, check=True,
+                           capture_output=True, timeout=15)
+        review_file.write_text("Modified fixture line\n", encoding="utf-8")
         credentials = scratch / "synthetic-credentials.json"
         credentials.write_text(json.dumps({"version": 1, "credentials": [{
             "provider": "fixture-native-account", "credential": {"type": "api_key", "key": "fixture-disposable"},
@@ -107,7 +116,8 @@ def main():
                 script = Path(__file__).resolve().parent / "fixtures/native_providers.ps1"
                 worker, _ = launch(powershell, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                     "-File", str(script), "-Window", str(hwnd), "-BaseUrl", f"http://127.0.0.1:{model.server_port}/fixture-catalog",
-                    "-AccountLabel", account["label"], "-OutputFile", str(output)], name, workspace, env)
+                    "-AccountLabel", account["label"], "-ReviewFile", review_file.name,
+                    "-OutputFile", str(output)], name, workspace, env)
                 try:
                     assert win32event.WaitForSingleObject(worker, 120000) == win32con.WAIT_OBJECT_0, "UI Automation timed out"
                     result = output.read_text(encoding="utf-8-sig").strip()
@@ -116,6 +126,7 @@ def main():
                 finally:
                     close_process(worker)
                 assert host.request("/v1/providers/accounts", account_query) == {"accounts": []}
+                assert review_file.read_text(encoding="utf-8") == "Modified fixture line\n"
                 assert input_desktop_name() == original_input
                 win32gui.PostMessage(hwnd, win32con.WM_CLOSE, 0, 0)
                 assert win32event.WaitForSingleObject(process, 10000) == win32con.WAIT_OBJECT_0

@@ -8,7 +8,7 @@ use eframe::egui::{self, Key, RichText, ScrollArea, Ui, UiBuilder};
 
 use super::{
     Desktop,
-    render::{self, ACCENT, CARD, MUTED},
+    render::{self, ACCENT, AccessibleDisclosure, CARD, MUTED},
     state::Position,
     transcript::{self, Message},
 };
@@ -119,7 +119,7 @@ impl Desktop {
             egui::CollapsingHeader::new("MCP connection check")
                 .id_salt(session)
                 .default_open(true)
-                .show(ui, |ui| {
+                .show_accessible(ui, |ui| {
                     ScrollArea::vertical()
                         .id_salt("mcp-tools")
                         .max_height(120.0)
@@ -137,7 +137,7 @@ impl Desktop {
             egui::CollapsingHeader::new("OMP command output")
                 .id_salt(session)
                 .default_open(true)
-                .show(ui, |ui| {
+                .show_accessible(ui, |ui| {
                     ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
                         for (index, (_, output)) in
                             transcript.command_output.iter().rev().enumerate()
@@ -167,7 +167,7 @@ impl Desktop {
                     let title = format!("{seq}  {}", transcript::field(event, "type"));
                     egui::CollapsingHeader::new(title)
                         .id_salt(seq)
-                        .show(ui, |ui| {
+                        .show_accessible(ui, |ui| {
                             ScrollArea::horizontal().show(ui, |ui| {
                                 render::code(
                                     ui,
@@ -422,7 +422,7 @@ pub(super) fn show_message(ui: &mut Ui, message: &Message, found: bool) {
 }
 
 fn detail(ui: &mut Ui, title: &str, content: &str) {
-    egui::CollapsingHeader::new(title).show(ui, |ui| {
+    egui::CollapsingHeader::new(title).show_accessible(ui, |ui| {
         ScrollArea::horizontal().show(ui, |ui| render::code(ui, content, false));
     });
 }

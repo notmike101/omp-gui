@@ -149,16 +149,16 @@ $env:NODE_PATH = Join-Path $fixtureTools 'node_modules'
 node tests/mobile_transcript_e2e.cjs
 ```
 
-## Native provider UI Automation
+## Native UI Automation on an inactive desktop
 
-`tests/native_providers_e2e.py` starts the packaged workbench on a new inactive Win32 desktop and uses Windows UI Automation to operate the real **Providers** window. The harness leaves the current input desktop selected. It uses a disposable host profile, a synthetic loopback catalog, and a synthetic credential imported through the pinned OMP executable. It drives discovery without a fallback, checks the discovered model, opens **Stored OMP accounts**, and confirms removal of the imported credential. It then verifies the credential is gone through the host and closes the workbench and host. [Windows desktop objects](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-createdesktopw)
+`tests/native_providers_e2e.py` starts the packaged workbench on a new inactive Win32 desktop and operates it through Windows UI Automation. The harness leaves the current input desktop selected. It collapses and expands the workspace navigator entry, expands the review action, and stages and unstages one changed file. It refreshes the displayed review between operations, checks the Git index after each operation, and verifies that the worktree content stayed intact. It then opens **Providers**, discovers a model with no fallback, checks that model through OMP, and removes a synthetic stored credential. [Windows desktop objects](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-createdesktopw)
 
 ```powershell
 py -3 -m pip install pywin32==312
 py -3 -B tests/native_providers_e2e.py <portable-omp-gui.exe> <pinned-omp.exe>
 ```
 
-Run under a logged-in Windows user in a session that can create desktop objects and use UI Automation. The test uses the bundled Windows PowerShell and compares the input desktop name before and after. On Windows 11 Pro x64 build 26300, the original disclosure advertised an expand action that did not open the section. The accessible toggle passed the same test against the packaged application.
+Run under a logged-in Windows user in a session that can create desktop objects and use UI Automation. The test uses the bundled Windows PowerShell, Git for Windows and a disposable OMP profile. It compares the input desktop name before and after. On Windows 11 Pro x64 build 26300 the fixture verified the native workspace and review disclosure actions and the Stored OMP accounts toggle.
 
 ## Native large history
 
