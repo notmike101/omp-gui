@@ -223,6 +223,22 @@ def main():
             rejects(409, lambda: host.request(route, removal))
             assert len(host.request(route, {**query, "provider": "fixture-unrelated"})["accounts"]) == 1
             print("PASS Windows OMP removed a stored API key once after competing requests and kept the unrelated credential", flush=True)
+            provider_route = "/v1/providers/custom"
+            saved = host.request(provider_route, {
+                **scope, "confirmed": True, "base_url": f"http://127.0.0.1:{model.server_port}/fixture-catalog",
+                "model_id": "fallback-model", "context_window": 8192, "max_tokens": 1024,
+                "no_auth": True, "discover_models": True,
+            })
+            assert saved["custom"]["model_id"] == "fallback-model", saved
+            assert saved["custom"]["no_auth"] and saved["custom"]["discover_models"], saved
+            assert "api_key" not in saved["custom"] and "base_url" not in saved["custom"]
+            catalog = host.request("/v1/providers?" + urlencode(scope))
+            assert catalog["custom"] == saved["custom"]
+            discovered = "omp-gui-custom/fixture-model"
+            assert discovered in {row["selector"] for row in saved["models"]}, saved
+            assert host.request("/v1/providers/check", {**scope, "confirmed": True, "model": discovered})["ok"]
+            host.request(provider_route, {**scope, "confirmed": True}, method="DELETE")
+            print("PASS Windows OMP discovered and checked a model at an unauthenticated versioned endpoint", flush=True)
             round_trip_cli(host, omp, env, extra, workspace, right)
             session = host.request("/v1/sessions", {
                 "workspace_id": workspace["id"], "root_id": left["id"], "name": "Verified native OMP",

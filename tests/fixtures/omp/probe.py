@@ -14,8 +14,23 @@ class SyntheticModel(http.server.BaseHTTPRequestHandler):
     def log_message(self, *_args):
         pass
 
+    def do_GET(self):
+        if self.path != "/fixture-catalog/models":
+            self.send_error(404)
+            return
+        if self.headers.get("Authorization") or self.headers.get("api-key"):
+            self.send_error(401)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps({"object": "list", "data": [{"id": "fixture-model", "object": "model"}]}).encode())
+
     def do_POST(self):
-        assert self.path == "/v1/chat/completions"
+        assert self.path in ("/v1/chat/completions", "/fixture-catalog/chat/completions")
+        if self.path == "/fixture-catalog/chat/completions" and (self.headers.get("Authorization") or self.headers.get("api-key")):
+            self.send_error(401)
+            return
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         assert request["model"] == "fixture-model"
         messages = request["messages"]

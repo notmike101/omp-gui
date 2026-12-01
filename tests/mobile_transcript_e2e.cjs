@@ -37,6 +37,7 @@ let bunStarted = false;
 let bunRequest;
 let providerRemoval;
 let providerLogin;
+let customSave;
 
 function emit(event) {
   events.push({seq: events.length + 1, event});
@@ -61,7 +62,7 @@ const server = http.createServer(async (request, response) => {
   }
   if (route === "/v1/remote/me") return reply({id: deviceId, name: "Fixture", scopes: viewing ? ["view"] :
     ["view", "session_actions", "files", ...(managing ? ["admin", "terminal"] : [])]});
-  if (route === "/v1/hello") return reply({version: 1, capabilities: ["workspaces", "sessions", "view-history", "saved-history", "files", "management", "engine-change-status", "mcp-check", "providers", "provider-accounts", "provider-login", "provider-login-target"]});
+  if (route === "/v1/hello") return reply({version: 1, capabilities: ["workspaces", "sessions", "view-history", "saved-history", "files", "management", "engine-change-status", "mcp-check", "providers", "provider-accounts", "provider-login", "provider-login-target", "provider-discovery"]});
   if (route === "/v1/terminals/provider-login") {
     let body = "";
     for await (const chunk of request) body += chunk;
@@ -69,6 +70,14 @@ const server = http.createServer(async (request, response) => {
     return reply({error: "Synthetic provider unavailable"}, 400);
   }
   if (route === "/v1/providers") return reply({models: [], agent_dir: "/fixture/omp", custom_provider_id: "omp-gui-custom"});
+  if (route === "/v1/providers/custom") {
+    let body = "";
+    for await (const chunk of request) body += chunk;
+    customSave = JSON.parse(body);
+    return reply({agent_dir: "/fixture/omp", custom_provider_id: "omp-gui-custom",
+      models: [{provider: "omp-gui-custom", id: "discovered", selector: "omp-gui-custom/discovered"}],
+      custom: {model_id: "fallback", context_window: 8192, max_tokens: 1024, discover_models: true, no_auth: true}});
+  }
   if (route === "/v1/providers/accounts") {
     let body = "";
     for await (const chunk of request) body += chunk;
@@ -296,6 +305,20 @@ async function main() {
       expected_path: linuxRoot.path, expected_environment: linuxRoot.environment});
     assert(await removeCredential.isDisabled());
     console.log("PASS mobile provider account picker confirmed the selected account and WSL root");
+    for (const [field, value] of Object.entries({url: "http://127.0.0.1:9012/compat", model: "fallback", context: "8192", tokens: "1024"})) {
+      await page.locator(`#provider-${field}`).fill(value);
+    }
+    await page.getByLabel("Discover additional models from the API endpoint").check();
+    await page.getByLabel("Endpoint requires no API key").check();
+    assert(await page.locator("#provider-key").isDisabled());
+    page.once("dialog", dialog => dialog.accept());
+    await page.getByRole("button", {name: "Save custom provider"}).tap();
+    await page.getByText("Custom provider saved.", {exact: true}).waitFor();
+    assert.equal(customSave.api_key, "");
+    assert(customSave.discover_models && customSave.no_auth);
+    assert.equal(await page.locator("#provider-model").inputValue(), "fallback");
+    assert.equal(await page.locator("#provider-models").inputValue(), "omp-gui-custom/discovered");
+    console.log("PASS mobile keyless discovery requested and kept the fallback model separate from the catalog");
     await page.getByRole("button", {name: "Engine", exact: true}).tap();
     await page.getByRole("button", {name: "Check OMP version and releases"}).tap();
     const confirmation = new Promise(resolve => page.once("dialog", async dialog => {

@@ -21,7 +21,12 @@ pub(super) struct Save {
     model_id: String,
     context_window: u32,
     max_tokens: u32,
+    #[serde(default)]
     api_key: String,
+    #[serde(default)]
+    discover_models: bool,
+    #[serde(default)]
+    no_auth: bool,
 }
 
 #[derive(Deserialize)]
@@ -412,7 +417,7 @@ async fn run(
         .map(|m| json!({"provider":m.provider,"id":m.id,"selector":m.selector}))
         .collect();
     Ok(Json(
-        json!({"agent_dir":setup.agent_dir,"models":models,"custom_provider_id":CUSTOM_PROVIDER_ID}),
+        json!({"agent_dir":setup.agent_dir,"models":models,"custom_provider_id":CUSTOM_PROVIDER_ID,"custom":setup.custom}),
     ))
 }
 
@@ -439,6 +444,8 @@ pub(super) async fn save(State(app): State<App>, Json(input): Json<Save>) -> Res
         model_id: input.model_id,
         context_window: input.context_window,
         max_tokens: input.max_tokens,
+        discover_models: input.discover_models,
+        no_auth: input.no_auth,
     };
     run(move || omp.run(Operation::Save(definition, input.api_key))).await
 }

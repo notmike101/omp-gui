@@ -13,6 +13,7 @@ struct Catalog {
     agent_dir: String,
     models: Vec<Model>,
     custom_provider_id: String,
+    custom: Option<omp_gui::providers::CustomProviderSettings>,
 }
 
 #[derive(Deserialize)]
@@ -45,6 +46,8 @@ pub(super) struct ProviderWindow {
     url: String,
     model: String,
     key: String,
+    no_auth: bool,
+    discover_models: bool,
     context_window: u32,
     max_tokens: u32,
     confirmed: bool,
@@ -103,8 +106,17 @@ impl ProviderWindow {
 
     pub(super) fn apply(&mut self, result: Result<Value, String>) {
         self.loading = false;
-        match Desktop::decode(result) {
-            Ok(catalog) => self.catalog = Some(catalog),
+        match Desktop::decode::<Catalog>(result) {
+            Ok(catalog) => {
+                if let Some(custom) = &catalog.custom {
+                    self.model.clone_from(&custom.model_id);
+                    self.context_window = custom.context_window;
+                    self.max_tokens = custom.max_tokens;
+                    self.no_auth = custom.no_auth;
+                    self.discover_models = custom.discover_models;
+                }
+                self.catalog = Some(catalog);
+            }
             Err(error) => self.error = Some(error),
         }
     }
@@ -147,6 +159,8 @@ impl Desktop {
             url: String::new(),
             model: String::new(),
             key: String::new(),
+            no_auth: false,
+            discover_models: false,
             context_window: 128_000,
             max_tokens: 8_192,
             confirmed: false,
@@ -180,6 +194,12 @@ impl Desktop {
         let mut open = true;
         let mut request = None;
         let mut sign_in = None;
+        let can_discover = self.hello.as_ref().is_some_and(|hello| {
+            hello
+                .capabilities
+                .iter()
+                .any(|capability| capability == "provider-discovery")
+        });
         let can_sign_in = self.hello.as_ref().is_some_and(|hello| {
             hello
                 .capabilities
@@ -286,8 +306,14 @@ impl Desktop {
                 }
                 ui.add_enabled_ui(!view.loading && target.is_some() && view.catalog.is_some(), |ui| {
                     field(ui, "Base URL", &mut view.url, false);
-                    field(ui, "Model ID", &mut view.model, false);
-                    field(ui, "API key", &mut view.key, true);
+                    field(ui, "Fallback model ID", &mut view.model, false);
+                    if can_discover {
+                        ui.checkbox(&mut view.discover_models, "Discover additional models from the API endpoint");
+                        if ui.checkbox(&mut view.no_auth, "Endpoint requires no API key").changed() && view.no_auth {
+                            view.key.clear();
+                        }
+                    }
+                    if !view.no_auth { field(ui, "API key", &mut view.key, true); }
                     ui.horizontal(|ui| {
                         let label = ui.label("Context window");
                         ui.add(egui::DragValue::new(&mut view.context_window).range(1..=u32::MAX)).labelled_by(label.id);
@@ -297,13 +323,14 @@ impl Desktop {
                     ui.checkbox(&mut view.confirmed, "Confirm changes to this OMP user configuration");
                     ui.horizontal(|ui| {
                         let valid = !view.url.trim().is_empty() && !view.model.trim().is_empty()
-                            && !view.key.trim().is_empty() && view.max_tokens <= view.context_window;
+                            && (view.no_auth || !view.key.trim().is_empty()) && view.max_tokens <= view.context_window;
                         if ui.add_enabled(view.confirmed && valid, Button::new("Save provider")).clicked() {
                             request = Some((Reply::ProviderSaved, json!({
                                 "workspace_id": view.target.workspace, "root_id": view.target.root,
                                 "base_url": view.url.trim(), "model_id": view.model.trim(),
                                 "context_window": view.context_window, "max_tokens": view.max_tokens,
                                 "api_key": std::mem::take(&mut view.key), "confirmed": true,
+                                "discover_models": view.discover_models, "no_auth": view.no_auth,
                             })));
                         }
                         if ui.add_enabled(view.confirmed, Button::new("Remove custom provider")).clicked() {

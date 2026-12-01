@@ -577,6 +577,20 @@ def exercise(executable, scratch, env, data, linux, distro, fixture, selected, r
         assert all(key not in linux("cat", "--", configuration) for key in keys)
         print("PASS WSL provider create, rotate, check and removal returned the original guest catalog", flush=True)
 
+        saved = request(provider_route, {
+            **scope, "confirmed": True, "base_url": f"http://127.0.0.1:{port}/fixture-catalog",
+            "model_id": "fallback-model", "context_window": 32768, "max_tokens": 1024,
+            "no_auth": True, "discover_models": True,
+        })
+        assert saved["custom"]["model_id"] == "fallback-model", saved
+        assert request(catalog_route)["custom"] == saved["custom"]
+        assert {custom, "omp-gui-custom/fallback-model"} <= {model["selector"] for model in saved["models"]}, saved
+        assert request("/v1/providers/check", {**scope, "confirmed": True, "model": custom}) == {
+            "ok": True, "model": custom,
+        }
+        assert request(provider_route, {**scope, "confirmed": True}, method="DELETE") == baseline
+        print("PASS WSL opened the configured /models catalog and used a discovered model without an API key", flush=True)
+
         if managed:
             alternate = fixture + "/slow engine"
             started, release = fixture + "/probe started", fixture + "/release probe"

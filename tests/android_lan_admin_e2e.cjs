@@ -290,6 +290,25 @@ async function main() {
     assert.equal(await page.locator(`#provider-models option[value="${selector}"]`).count(), 0);
     console.log("PASS Android Chrome provider create, credential rotation, OMP connection check and removal");
 
+    if (await page.locator("#provider-discovery-controls").isVisible()) {
+      for (const [field, value] of Object.entries({
+        url: `http://127.0.0.1:${fixture.model_port}/fixture-catalog`,
+        model: "fallback-model", context: "32768", tokens: "1024",
+      })) await page.locator("#provider-" + field).fill(value);
+      await page.locator("#provider-tokens").blur();
+      await tap(page.getByLabel("Discover additional models from the API endpoint"));
+      await tap(page.getByLabel("Endpoint requires no API key"));
+      assert(await page.locator("#provider-key").isDisabled());
+      await tap(save);
+      await status.getByText("Custom provider saved.", {exact: true}).waitFor();
+      await page.locator("#provider-models").selectOption(selector);
+      await tap(page.locator("#provider-check"));
+      await status.getByText(`OMP completed the check for ${selector}.`, {exact: true}).waitFor();
+      await tap(page.locator("#provider-remove"));
+      await status.getByText("Custom provider removed.", {exact: true}).waitFor();
+      console.log("PASS Android Chrome configured keyless discovery and checked a model discovered by OMP");
+    }
+
     await tap(page.getByRole("button", {name: "Terminal", exact: true}));
     const [resize] = await Promise.all([
       page.waitForResponse(res => res.url().endsWith("/resize") && res.request().method() === "POST"),

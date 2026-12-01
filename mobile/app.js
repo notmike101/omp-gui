@@ -2626,6 +2626,7 @@ function resetProviders() {
   $("provider-login-target").textContent = "";
   state.providerCatalog = null;
   $("provider-form").reset();
+  renderProviderAuthentication();
   $("provider-form").hidden = $("providers-catalog").hidden = true;
   $("provider-remove").hidden = true;
   $("provider-models").replaceChildren();
@@ -2643,7 +2644,22 @@ function renderProviders(result) {
   $("provider-form").hidden = $("providers-catalog").hidden = false;
   const custom = models.find(({provider}) => provider === result.custom_provider_id);
   $("provider-remove").hidden = !custom;
-  if (custom && !$("provider-model").value) $("provider-model").value = custom.id;
+  $("provider-discovery-controls").hidden = !supports("provider-discovery");
+  if (result.custom) {
+    $("provider-model").value = result.custom.model_id;
+    $("provider-context").value = result.custom.context_window;
+    $("provider-tokens").value = result.custom.max_tokens;
+    $("provider-discover").checked = result.custom.discover_models;
+    $("provider-no-auth").checked = result.custom.no_auth;
+    renderProviderAuthentication();
+  }
+}
+
+function renderProviderAuthentication() {
+  const key = $("provider-key");
+  key.disabled = $("provider-no-auth").checked;
+  key.required = !key.disabled;
+  if (key.disabled) key.value = "";
 }
 
 function providerTarget() {
@@ -2789,9 +2805,11 @@ async function changeProvider(operation) {
   const target = providerTarget();
   const model = $("provider-models").value;
   if (check && !model) return;
+  const noAuth = $("provider-no-auth").checked;
+  const discovery = $("provider-discover").checked;
   const choice = check ? `Send a small OMP request to “${model}”? Provider charges may apply.` :
-    remove ? "Remove the GUI-owned provider and its API key from the selected OMP profile?" :
-      "Save the custom provider and replace its API key in the selected OMP profile?";
+    remove ? "Remove the GUI-owned provider from the selected OMP profile?" :
+      `Save the custom provider ${noAuth ? "without an API key" : "with the new API key"}?${discovery ? " OMP will request the model list from this endpoint." : ""}`;
   const accepted = window.confirm(choice + `\n\n${$("providers-target").textContent}`);
   const key = operation === "save" && accepted ? $("provider-key").value : "";
   $("provider-key").value = "";
@@ -2805,7 +2823,8 @@ async function changeProvider(operation) {
     if (check) body.model = model;
     else if (!remove) {
       body = {...body, base_url: $("provider-url").value.trim(), model_id: $("provider-model").value.trim(),
-        context_window: $("provider-context").valueAsNumber, max_tokens: $("provider-tokens").valueAsNumber, api_key: key};
+        context_window: $("provider-context").valueAsNumber, max_tokens: $("provider-tokens").valueAsNumber,
+        api_key: key, no_auth: noAuth, discover_models: discovery};
     }
     setStatus("providers-status", check ? "Checking the selected model…" : "Updating the custom provider…");
     const result = await api(check ? "/v1/providers/check" : "/v1/providers/custom", remove ? "DELETE" : "POST", body, 60000);
@@ -2814,7 +2833,7 @@ async function changeProvider(operation) {
       if (!result.ok || result.model !== model) throw new Error("OMP did not confirm the selected model.");
       setStatus("providers-status", `OMP completed the check for ${result.model}.`);
     } else {
-      if (remove) form.reset();
+      if (remove) { form.reset(); renderProviderAuthentication(); }
       renderProviders(result);
       setStatus("providers-status", remove ? "Custom provider removed." : "Custom provider saved.");
     }
@@ -3453,6 +3472,7 @@ $("review-layout").addEventListener("change", () => {
 });
 onForm("file-search-form", searchFiles);
 onForm("provider-form", () => changeProvider("save"));
+$("provider-no-auth").addEventListener("change", renderProviderAuthentication);
 $("provider-remove").addEventListener("click", () => run(() => changeProvider("remove"), $("provider-remove")));
 $("provider-login").addEventListener("click", () => run(openProviderLogin, $("provider-login")));
 $("provider-account-id").addEventListener("input", () => {

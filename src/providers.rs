@@ -31,6 +31,7 @@ pub struct ModelChoice {
 pub struct ProviderSetup {
     pub agent_dir: PathBuf,
     pub models: Vec<ModelChoice>,
+    pub custom: Option<CustomProviderSettings>,
 }
 
 pub struct CustomProvider {
@@ -38,6 +39,17 @@ pub struct CustomProvider {
     pub model_id: String,
     pub context_window: u32,
     pub max_tokens: u32,
+    pub discover_models: bool,
+    pub no_auth: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct CustomProviderSettings {
+    pub model_id: String,
+    pub context_window: u32,
+    pub max_tokens: u32,
+    pub discover_models: bool,
+    pub no_auth: bool,
 }
 
 impl ProviderSetup {
@@ -45,7 +57,12 @@ impl ProviderSetup {
     pub fn inspect(omp: &impl Fn() -> Command) -> io::Result<Self> {
         let agent_dir = inspect_agent_dir(omp)?;
         let models = list_models(&|| Ok(omp()))?;
-        Ok(Self { agent_dir, models })
+        let custom = read_custom(&agent_dir);
+        Ok(Self {
+            agent_dir,
+            models,
+            custom,
+        })
     }
 
     /// Create or replace the GUI-owned entry, including its API key.
@@ -199,19 +216,19 @@ impl CustomProvider {
                 "Maximum output tokens must be positive and fit the context window",
             ));
         }
-        if api_key.is_empty()
-            || api_key.starts_with('!')
-            || !api_key.bytes().all(|byte| byte.is_ascii_graphic())
+        if !self.no_auth
+            && (api_key.is_empty()
+                || api_key.starts_with('!')
+                || !api_key.bytes().all(|byte| byte.is_ascii_graphic()))
         {
             return Err(invalid_input(
                 "Enter a literal API key using printable characters without spaces",
             ));
         }
 
-        let data = serde_json::json!({
+        let mut data = serde_json::json!({
             "baseUrl": url.as_str().trim_end_matches('/'),
             "api": "openai-completions",
-            "apiKey": api_key,
             "models": [{
                 "id": self.model_id,
                 "name": format!("{OWNED_MODEL_PREFIX}{}", self.model_id),
@@ -219,6 +236,14 @@ impl CustomProvider {
                 "maxTokens": self.max_tokens,
             }],
         });
+        if self.no_auth {
+            data["auth"] = serde_json::json!("none");
+        } else {
+            data["apiKey"] = serde_json::json!(api_key);
+        }
+        if self.discover_models {
+            data["discovery"] = serde_json::json!({"type":"openai-models-list","injectV1":false});
+        }
         serde_yaml_ng::to_value(data)
             .map_err(|_| invalid_data("Could not encode the provider configuration"))
     }
@@ -418,6 +443,7 @@ fn change_custom(
         return Ok(ProviderSetup {
             agent_dir,
             models: before,
+            custom: custom_preferences(&config),
         });
     }
 
@@ -449,7 +475,11 @@ fn change_custom(
         Ok(models)
     });
     match checked {
-        Ok(models) => Ok(ProviderSetup { agent_dir, models }),
+        Ok(models) => Ok(ProviderSetup {
+            agent_dir,
+            models,
+            custom: custom_preferences(&config),
+        }),
         Err(error) => {
             if matches!(read_models(&path), Ok(Some(bytes)) if bytes == next) {
                 let restored = replace(&path, Some(next), previous.as_deref());
@@ -522,6 +552,56 @@ fn parse_models(bytes: Option<&[u8]>) -> io::Result<Value> {
     }
 }
 
+fn owned_custom(existing: &Value) -> bool {
+    existing.as_mapping().is_some_and(|entry| {
+        let discovery = entry.get("discovery");
+        let auth_matches = (existing["apiKey"].is_string() && entry.get("auth").is_none())
+            || (existing["auth"] == "none" && entry.get("apiKey").is_none());
+        entry.len() == 4 + usize::from(discovery.is_some())
+            && existing["api"] == "openai-completions"
+            && existing["baseUrl"].is_string()
+            && auth_matches
+            && discovery.is_none_or(|value| {
+                value.as_mapping().is_some_and(|fields| {
+                    fields.len() == 2
+                        && value["type"] == "openai-models-list"
+                        && value["injectV1"] == false
+                })
+            })
+            && existing["models"].as_sequence().is_some_and(|models| {
+                let [model] = models.as_slice() else {
+                    return false;
+                };
+                model.as_mapping().is_some_and(|fields| fields.len() == 4)
+                    && model["contextWindow"].is_number()
+                    && model["maxTokens"].is_number()
+                    && model["id"].as_str().is_some_and(|id| {
+                        model["name"].as_str() == Some(&format!("{OWNED_MODEL_PREFIX}{id}"))
+                    })
+            })
+    })
+}
+
+fn custom_preferences(config: &Value) -> Option<CustomProviderSettings> {
+    let entry = &config["providers"][CUSTOM_PROVIDER_ID];
+    if !owned_custom(entry) {
+        return None;
+    }
+    let model = &entry["models"][0];
+    Some(CustomProviderSettings {
+        model_id: model["id"].as_str()?.to_owned(),
+        context_window: model["contextWindow"].as_u64()?.try_into().ok()?,
+        max_tokens: model["maxTokens"].as_u64()?.try_into().ok()?,
+        no_auth: entry["auth"] == "none",
+        discover_models: entry.get("discovery").is_some(),
+    })
+}
+
+fn read_custom(directory: &Path) -> Option<CustomProviderSettings> {
+    let bytes = read_models(&models_path(directory).ok()?).ok()??;
+    custom_preferences(&parse_models(Some(&bytes)).ok()?)
+}
+
 fn edit_custom(config: &mut Value, definition: Option<Value>) -> io::Result<bool> {
     let root = config.as_mapping_mut().expect("parsed mapping");
     let providers_key = Value::from("providers");
@@ -536,29 +616,13 @@ fn edit_custom(config: &mut Value, definition: Option<Value>) -> io::Result<bool
         .get_mut(&providers_key)
         .and_then(Value::as_mapping_mut)
         .ok_or_else(|| invalid_data("OMP models providers must be a YAML mapping"))?;
-    if let Some(existing) = providers.get(&provider_key) {
-        let owned = existing.as_mapping().is_some_and(|entry| {
-            entry.len() == 4
-                && existing["api"] == "openai-completions"
-                && existing["baseUrl"].is_string()
-                && existing["apiKey"].is_string()
-                && existing["models"].as_sequence().is_some_and(|models| {
-                    let [model] = models.as_slice() else {
-                        return false;
-                    };
-                    model.as_mapping().is_some_and(|fields| fields.len() == 4)
-                        && model["contextWindow"].is_number()
-                        && model["maxTokens"].is_number()
-                        && model["id"].as_str().is_some_and(|id| {
-                            model["name"].as_str() == Some(&format!("{OWNED_MODEL_PREFIX}{id}"))
-                        })
-                })
-        });
-        if !owned {
-            return Err(invalid_data(
-                "The GUI provider ID is already in use by a provider it does not own",
-            ));
-        }
+    if providers
+        .get(&provider_key)
+        .is_some_and(|existing| !owned_custom(existing))
+    {
+        return Err(invalid_data(
+            "The GUI provider ID is already in use by a provider it does not own",
+        ));
     }
     Ok(match definition {
         Some(value) => {
@@ -611,6 +675,8 @@ mod tests {
             model_id: "namespace/test-model".into(),
             context_window: 8192,
             max_tokens: 1024,
+            discover_models: false,
+            no_auth: false,
         };
         let first = model.definition("test-first").unwrap();
         edit_custom(&mut config, Some(first)).unwrap();
@@ -661,6 +727,8 @@ mod tests {
             model_id: "namespace/test-model".into(),
             context_window: 8192,
             max_tokens: 1024,
+            discover_models: false,
+            no_auth: false,
         };
         let setup = ProviderSetup::save_custom(&omp, &model, "test-first").unwrap();
         assert_eq!(
@@ -974,9 +1042,18 @@ shift
     }
 
     pub(crate) fn inspect_providers(&self) -> io::Result<ProviderSetup> {
-        let agent_dir = PathBuf::from(self.agent_dir()?);
+        let directory = self.agent_dir()?;
+        let agent_dir = PathBuf::from(&directory);
         let models = list_models(&|| self.omp_command())?;
-        Ok(ProviderSetup { agent_dir, models })
+        let custom = self
+            .config_dir(&directory, false)
+            .ok()
+            .and_then(|path| read_custom(&path));
+        Ok(ProviderSetup {
+            agent_dir,
+            models,
+            custom,
+        })
     }
 
     pub(crate) fn change_provider(
@@ -1158,6 +1235,8 @@ fn pinned_omp_connection_check_uses_only_the_fixture_prompt_and_redacts_failure(
         model_id: "fixture-model".into(),
         context_window: 8192,
         max_tokens: 32,
+        discover_models: false,
+        no_auth: false,
     };
     let setup = ProviderSetup::save_custom(&omp, &model, "fixture-only-key").unwrap();
     let model = &setup
