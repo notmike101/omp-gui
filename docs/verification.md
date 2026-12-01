@@ -104,6 +104,10 @@ On Windows 11 Pro x64 build 26300, Windows Narrator spoke the focused read-only 
 
 On Windows 11 Pro x64 build 26300, the packaged desktop rendered `日本語の作業` in a synthetic workspace, from real PowerShell ConPTY output, and in the read-only terminal snapshot. Entering the Unicode text `日本語` directly in the native command search returned the matching workspace. Deterministic egui input tests verified that the terminal draws preedit text without putting it into the screen buffer or sending it to the shell, sends the committed UTF-8 once, and accepts a separate Enter afterward. Windows Settings showed Japanese Basic typing as an uninstalled feature on this profile, so the OS candidate and conversion sequence remains unverified. The original English-only input settings were restored. [Terminal reproduction](terminal.md#windows-verification)
 
+### Live scaling on one Windows display
+
+The Windows 11 Pro x64 build 26300 test session exposed one 3840 × 2160 display. With the portable `f8d2303` desktop running, Windows Display settings changed scale from 150% to 200%. `GetDpiForWindow` returned 192 for that process's window. The three main panes remained visible, Ctrl+K opened the command palette, and UI Automation reported focus on its editable search field. After restoring 150%, the same process reported 144 DPI. This run covered a scale change on one display. Moving the window between displays with different scale factors remains unverified.
+
 ## Mobile transcript selection and responsiveness
 
 The browser fixture restores 3,000 synthetic messages through 128-message pages after one simulated stale cursor. At 390 × 844 with touch enabled, Chrome 158.0.8127.37 mounted the last 150 messages. It retained selected text in an existing row when a new row arrived and in the active row when a streamed delta appended text. Revocation cleared the visible transcript. On Windows 11 Pro x64 build 26300, an i9-12900KF and 32 GiB RAM, one run observed the paged snapshot after 3,863 ms and the next row after 1,330 ms. These are loopback fixture publish-to-visible timings that include polling. The fixture uses installed desktop Chrome.
