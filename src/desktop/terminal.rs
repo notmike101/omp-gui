@@ -38,6 +38,7 @@ struct Output {
 
 struct Screen {
     parser: Parser<TerminalQueries>,
+    preedit: String,
     cursor: u64,
     gap: bool,
     ended: bool,
@@ -51,6 +52,7 @@ impl Default for Screen {
     fn default() -> Self {
         Self {
             parser: terminal_parser(24, 80),
+            preedit: String::new(),
             cursor: 0,
             gap: false,
             ended: false,
@@ -674,7 +676,10 @@ fn draw_screen(ui: &mut Ui, id: &str, state: &mut Screen) -> (Vec<u8>, (u16, u16
         }
     }
     let screen = state.parser.screen();
-    let focused = response.has_focus();
+    let focused = response.has_focus() && ui.input(|input| input.focused);
+    if response.gained_focus() || !focused || state.ended {
+        state.preedit.clear();
+    }
     let (cursor_row, cursor_col) = screen.cursor_position();
     let cursor = origin
         + egui::vec2(
@@ -699,6 +704,7 @@ fn draw_screen(ui: &mut Ui, id: &str, state: &mut Screen) -> (Vec<u8>, (u16, u16
         ui.input(|input| {
             terminal_bytes(
                 &input.events,
+                &mut state.preedit,
                 screen.application_cursor(),
                 screen.bracketed_paste(),
             )
@@ -774,7 +780,21 @@ fn draw_screen(ui: &mut Ui, id: &str, state: &mut Screen) -> (Vec<u8>, (u16, u16
             }
         }
     }
-    if !state.ended && !screen.hide_cursor() && screen.scrollback() == 0 {
+    if focused && !state.preedit.is_empty() && screen.scrollback() == 0 {
+        let galley = painter.layout_no_wrap(state.preedit.clone(), font, text);
+        let x = cursor
+            .x
+            .min(rect.right() - galley.size().x)
+            .max(rect.left());
+        let preview = egui::Rect::from_min_size(egui::pos2(x, cursor.y), galley.size());
+        painter.rect_filled(preview, 0.0, base);
+        painter.galley(preview.min, galley, text);
+        painter.hline(
+            preview.x_range(),
+            preview.bottom(),
+            egui::Stroke::new(1.0, accent),
+        );
+    } else if !state.ended && !screen.hide_cursor() && screen.scrollback() == 0 {
         painter.vline(
             cursor.x,
             cursor.y..=cursor.y + size.y,
@@ -828,13 +848,30 @@ fn palette(color: Color, default: Color32) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
-fn terminal_bytes(events: &[Event], application_cursor: bool, bracketed_paste: bool) -> Vec<u8> {
+fn terminal_bytes(
+    events: &[Event],
+    preedit: &mut String,
+    application_cursor: bool,
+    bracketed_paste: bool,
+) -> Vec<u8> {
     let mut bytes = Vec::new();
     for event in events {
         match event {
-            Event::Text(text) | Event::Ime(egui::ImeEvent::Commit(text)) => {
-                bytes.extend_from_slice(text.as_bytes())
+            Event::Ime(egui::ImeEvent::Preedit { text, .. }) => preedit.clone_from(text),
+            Event::Ime(egui::ImeEvent::Commit(text)) => {
+                preedit.clear();
+                bytes.extend_from_slice(text.as_bytes());
             }
+            Event::Text(text) => {
+                preedit.clear();
+                bytes.extend_from_slice(text.as_bytes());
+            }
+            Event::Key {
+                key: Key::Escape,
+                pressed: true,
+                ..
+            } if !preedit.is_empty() => preedit.clear(),
+            _ if !preedit.is_empty() => {}
             Event::Paste(text) => {
                 if bracketed_paste {
                     bytes.extend_from_slice(b"\x1b[200~");
@@ -955,15 +992,58 @@ mod tests {
     }
 
     #[test]
-    fn terminal_encodes_committed_ime_text_without_sending_preedit() {
-        let events = [
+    fn terminal_keeps_ime_preedit_local_until_commit_or_cancel() {
+        let mut preedit = String::new();
+        let enter = Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let draft = |text: &str| {
             Event::Ime(egui::ImeEvent::Preedit {
-                text: "draft".into(),
+                text: text.into(),
                 active_range_chars: None,
-            }),
-            Event::Ime(egui::ImeEvent::Commit("日本語".into())),
-        ];
-        assert_eq!(terminal_bytes(&events, false, false), "日本語".as_bytes());
+            })
+        };
+        let mut send = |events: &[Event]| terminal_bytes(events, &mut preedit, false, false);
+        assert!(send(&[draft("にほんご"), enter.clone()]).is_empty());
+        assert_eq!(
+            send(&[Event::Ime(egui::ImeEvent::Commit("日本語".into()))]),
+            "日本語".as_bytes()
+        );
+        assert_eq!(send(std::slice::from_ref(&enter)), b"\r");
+        assert!(send(&[draft("にほんご"), draft("")]).is_empty());
+        assert_eq!(send(std::slice::from_ref(&enter)), b"\r");
+        assert_eq!(send(&[draft("にほんご"), Event::Text("a".into())]), b"a");
+        assert!(preedit.is_empty());
+    }
+
+    #[test]
+    fn terminal_draws_preedit_without_adding_it_to_the_screen_buffer() {
+        let ctx = egui::Context::default();
+        let mut screen = Screen::default();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                events: vec![Event::Ime(egui::ImeEvent::Preedit {
+                    text: "にほんご".into(),
+                    active_range_chars: None,
+                })],
+                ..Default::default()
+            },
+            |ui| {
+                let id = ui.next_auto_id();
+                ui.memory_mut(|memory| memory.request_focus(id));
+                let (sent, _) = draw_screen(ui, "fixture", &mut screen);
+                assert!(sent.is_empty());
+            },
+        );
+        output.textures_delta.clear();
+        assert!(output.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == "にほんご")
+        }));
+        assert!(!screen.parser.screen().contents().contains("にほんご"));
     }
 
     #[test]

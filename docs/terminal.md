@@ -53,6 +53,8 @@ In the desktop Terminal pane, **Read screen** opens a focused, read-only text sn
 
 To verify the screen-reader path, run `Write-Output 'The silver lantern is ready.'` in a disposable PowerShell terminal and activate **Read screen**. Windows UI Automation exposes a focused read-only edit control with the phrase in its Value and Text patterns. Start Narrator before opening the snapshot and use **Narrator + Alt + X** to see what Narrator spoke. On Windows 11, Speech recap included the read-only control and the exact line from a real ConPTY. [Narrator reading commands](https://support.microsoft.com/en-us/accessibility/windows/narrator/appendix-b-narrator-keyboard-commands-and-touch-gestures)
 
+The desktop terminal draws the IME’s in-progress text at the cursor and keeps it out of ConPTY input and the accessible screen snapshot. A commit sends the resulting UTF-8 text. Enter outside composition sends the terminal’s normal carriage return. With Japanese Basic typing installed, focus a disposable terminal, choose the Japanese Microsoft IME, and type `nihongo` in Hiragana mode. Check that the underlined composition appears, Space converts it, and the first Enter commits `日本語` to the line. A second Enter submits the line. [Microsoft Japanese IME](https://support.microsoft.com/en-us/windows/hardware/input-devices/microsoft-japanese-ime)
+
 ## Saved OMP history in the terminal
 
 On a phone, use **Terminal line** and **Send line** to enter a command with the device keyboard. **Send text** transmits the exact text without Enter, for example a single key requested by an OMP extension. The terminal surface also accepts direct keystrokes. The buttons below it send Escape, Tab, Ctrl+C, Up, and Down to the running process.
