@@ -57,6 +57,7 @@ pub(super) struct ProviderWindow {
     login_providers: Vec<LoginProvider>,
     account_provider: String,
     accounts: Vec<Account>,
+    accounts_open: bool,
     account_root: Option<(String, String)>,
     account_selection: Option<u64>,
     confirm_account: bool,
@@ -174,6 +175,7 @@ impl Desktop {
             login_providers: Vec::new(),
             account_provider: String::new(),
             accounts: Vec::new(),
+            accounts_open: false,
             account_root: None,
             account_selection: None,
             confirm_account: false,
@@ -259,7 +261,8 @@ impl Desktop {
                 }
                 ui.separator();
                 ui.add_enabled_ui(!view.loading && target.is_some(), |ui| {
-                    egui::CollapsingHeader::new("Stored OMP accounts").show(ui, |ui| {
+                    ui.toggle_value(&mut view.accounts_open, "Stored OMP accounts");
+                    if view.accounts_open {
                         let mut action = None;
                         if ui.button("Discover sign-in providers").clicked() {
                             action = Some(json!({"action":"providers"}));
@@ -307,7 +310,7 @@ impl Desktop {
                             request = Some((Reply::ProviderAccounts, body));
                         }
                         if let Some(status) = &view.account_status { ui.label(status); }
-                    });
+                    }
                 });
                 ui.separator();
                 ui.heading("Custom OpenAI-compatible provider");

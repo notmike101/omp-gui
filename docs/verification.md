@@ -149,6 +149,17 @@ $env:NODE_PATH = Join-Path $fixtureTools 'node_modules'
 node tests/mobile_transcript_e2e.cjs
 ```
 
+## Native provider UI Automation
+
+`tests/native_providers_e2e.py` starts the packaged workbench on a new inactive Win32 desktop and uses Windows UI Automation to operate the real **Providers** window. The harness leaves the current input desktop selected. It uses a disposable host profile, a synthetic loopback catalog, and a synthetic credential imported through the pinned OMP executable. It drives discovery without a fallback, checks the discovered model, opens **Stored OMP accounts**, and confirms removal of the imported credential. It then verifies the credential is gone through the host and closes the workbench and host. [Windows desktop objects](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-createdesktopw)
+
+```powershell
+py -3 -m pip install pywin32==312
+py -3 -B tests/native_providers_e2e.py <portable-omp-gui.exe> <pinned-omp.exe>
+```
+
+Run under a logged-in Windows user in a session that can create desktop objects and use UI Automation. The test uses the bundled Windows PowerShell and compares the input desktop name before and after. On Windows 11 Pro x64 build 26300, the original disclosure advertised an expand action that did not open the section. The accessible toggle passed the same test against the packaged application.
+
 ## Native large history
 
 The native fixture opens an OMP session with 8,192 messages and observes the app’s paginated requests. The synthetic JSONL was 5,709,673 bytes in one Windows run. All 64 pages arrived in 7.36 seconds, including process startup and host polling. In a separate native reattach run with variable-height paragraphs and code, OMP returned one stale cursor. The client discarded the partial snapshot, restarted once, and loaded all 8,192 messages. The successful page sequence spanned 6.66 seconds. Native Find then showed all five synthetic anchors with no transport error. These are observed interaction timings, and include fixture overhead.
