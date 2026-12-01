@@ -378,12 +378,38 @@ async function main() {
     const beforeReload = engineStateRequests;
     draftText = "Fixture draft stored only on the host";
     pending = [{id: "fixture-reload-form", method: "form", html:
-      '<label>Fixture answer<input name="answer"></label><label for="detail">Fixture detail</label><input id="detail" name="detail">'}];
+      '<form><label>Fixture answer<input name="answer" required pattern="[A-Z]{2}"></label>' +
+      '<label for="detail">Fixture detail</label><input id="detail" name="detail" readonly value="Pinned">' +
+      '<label>Threshold<input name="threshold" type="number" min="1" max="5" required></label>' +
+      '<label>Region<select name="region"><optgroup disabled><option value="blocked">Blocked</option></optgroup>' +
+      '<option value="open" selected>Open</option></select></label>' +
+      '<fieldset disabled><label>Unavailable<input name="unavailable" required></label></fieldset></form>'}];
     await page.reload();
     await transcript.getByText("Branch selected from desktop", {exact: true}).waitFor();
     await page.waitForFunction(text => document.getElementById("message").value === text, draftText);
-    await page.locator("#extensions").getByRole("textbox", {name: "Fixture answer", exact: true}).waitFor();
-    await page.locator("#extensions").getByRole("textbox", {name: "Fixture detail", exact: true}).waitFor();
+    const extension = page.locator("#extensions");
+    const answerField = extension.getByRole("textbox", {name: "Fixture answer", exact: true});
+    const detailField = extension.getByRole("textbox", {name: "Fixture detail", exact: true});
+    await answerField.waitFor();
+    assert.equal(await detailField.inputValue(), "Pinned");
+    assert.equal(await detailField.isEditable(), false);
+    assert.equal(await extension.getByRole("option", {name: "Blocked"}).isDisabled(), true);
+    assert.equal(await extension.getByRole("textbox", {name: "Unavailable"}).count(), 0);
+    const threshold = extension.getByRole("spinbutton", {name: "Threshold"});
+    await answerField.fill("wrong");
+    await threshold.fill("7");
+    assert.equal(await answerField.evaluate(input => input.validity.patternMismatch), true);
+    assert.equal(await threshold.evaluate(input => input.validity.rangeOverflow), true);
+    await answerField.fill("OK");
+    await threshold.fill("2.5");
+    const [extensionReply] = await Promise.all([
+      page.waitForRequest(request => request.url().endsWith("/v1/sessions/s/actions") &&
+        request.postDataJSON()?.action === "extension_ui_response"),
+      extension.getByRole("button", {name: "Reply"}).tap(),
+    ]);
+    assert.deepEqual(extensionReply.postDataJSON().data, {
+      id: "fixture-reload-form", data: {answer: "OK", detail: "Pinned", threshold: "2.5", region: "open"},
+    });
     assert.equal(await page.locator("#root").inputValue(), root.id);
     assert.equal(engineStateRequests, beforeReload, "reload must read the attached engine without requesting attachment");
     const stored = await page.evaluate(() => JSON.parse(sessionStorage.getItem("omp-gui.tab-navigation")));

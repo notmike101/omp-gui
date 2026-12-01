@@ -31,6 +31,13 @@ class SyntheticModel(http.server.BaseHTTPRequestHandler):
             delta = {"role": "assistant", "content": "Synthetic answer received."}
             reason = "stop"
         else:
+            controls = '<label>Fixture answer<input name="answer"></label>'
+            if latest_user >= 0 and "Android handoff fixture" in json.dumps(messages[latest_user]["content"]):
+                controls = (
+                    '<label>Fixture answer<input name="answer" required pattern="Android handoff fixture"></label>'
+                    '<label>Fixture scope<input name="scope" readonly value="Synthetic Android workspace"></label>'
+                    '<label>Fixture limit<input name="limit" type="number" required min="1" max="5"></label>'
+                )
             delta = {
                 "role": "assistant",
                 "tool_calls": [{
@@ -38,7 +45,7 @@ class SyntheticModel(http.server.BaseHTTPRequestHandler):
                     "function": {
                         "name": "ask",
                         "arguments": json.dumps({
-                            "html": '<form><label>Fixture answer<input name="answer"></label></form>',
+                            "html": f"<form>{controls}</form>",
                         }),
                     },
                 }],

@@ -291,15 +291,28 @@ async function main() {
       assert(current.attached && current.pending.some(item => item.id === dialog.id));
       const form = page.locator("#extensions");
       const answer = form.getByLabel("Fixture answer");
+      const scope = form.getByLabel("Fixture scope");
+      const limit = form.getByLabel("Fixture limit");
+      assert.equal(await scope.inputValue(), "Synthetic Android workspace");
+      assert.equal(await scope.isEditable(), false);
+      await answer.fill("Invalid");
+      await limit.fill("8");
+      assert.equal(await answer.evaluate(input => input.validity.patternMismatch), true);
+      assert.equal(await limit.evaluate(input => input.validity.rangeOverflow), true);
+      await tap(form.getByRole("button", {name: "Reply", exact: true}));
+      assert((await events()).pending.some(item => item.id === dialog.id));
       await answer.fill("Android handoff fixture");
-      await answer.blur();
+      await limit.fill("2.5");
+      await limit.blur();
       const [submitted] = await Promise.all([
         page.waitForResponse(response => response.url().endsWith(route + "/actions") &&
           response.request().postDataJSON()?.action === "extension_ui_response"),
         tap(form.getByRole("button", {name: "Reply", exact: true})),
       ]);
       assert.equal(submitted.status(), 200);
-      console.log("PASS Android Chrome restored the same session and draft after reload, then answered the pending OMP form");
+      assert.deepEqual(submitted.request().postDataJSON().data.data,
+        {answer: "Android handoff fixture", scope: "Synthetic Android workspace", limit: "2.5"});
+      console.log("PASS Android Chrome restored the draft and pending OMP form, kept its read-only value and rejected invalid input before replying");
     });
     await page.locator("#session-status").getByText("detached", {exact: true}).waitFor();
     await tap(page.locator("#session-history summary"));

@@ -134,6 +134,8 @@ The browser fixture restores 3,000 synthetic messages through 128-message pages 
 
 The compact Chrome fixture also changed branches from a simulated peer. Both writable and View-only tabs replaced the old transcript, and the writable observer's composer stayed empty when the navigation response included editor text. In the native long-history fixture, a second client used real OMP 19.3.0 to move from the end of an 8,192-message history to its second message. The running desktop automatically requested the resulting two-message transcript. The real host fixture separately verified that navigating to a user entry returns its prompt text and moves the leaf before that entry.
 
+The Chrome fixture reloads a pending OMP extension form, checks that read-only controls keep their values and disabled controls and options cannot be submitted, and verifies text-pattern and numeric-bound validation. It submits a fractional value with the original read-only value to the same request. For a field the native form cannot render, cancel the pending request before opening the OMP terminal to run the workflow there.
+
 ```powershell
 $fixtureTools = Join-Path $env:TEMP 'omp-gui-browser-tools'
 npm install --prefix $fixtureTools --ignore-scripts --no-audit --no-fund playwright@1.66.0-alpha-2026-11-18

@@ -1829,24 +1829,36 @@ function addFormFields(form, html) {
     .map((label) => [label.htmlFor, label.textContent.trim()]));
   const inputTypes = ["text", "password", "email", "number", "checkbox", "radio", "hidden", "search", "tel", "url", "date", "time"];
   for (const original of source.content.querySelectorAll("input[name], textarea[name], select[name]")) {
-    if (original.disabled || (original.tagName === "INPUT" && !inputTypes.includes(original.type))) continue;
+    if (original.matches(":disabled") || (original.tagName === "INPUT" && !inputTypes.includes(original.type))) continue;
     const input = elem(original.tagName.toLowerCase());
     input.name = original.name;
     input.required = original.required;
     if (input.tagName === "INPUT") {
       input.type = original.type;
       input.checked = original.checked;
+      if (input.type === "number") {
+        input.min = original.min;
+        input.max = original.max;
+        // OMP validates numeric bounds and accepts fractional values without a step constraint.
+        input.step = "any";
+      } else if (original.hasAttribute("pattern")) {
+        input.pattern = original.pattern;
+      }
     }
     if (input.tagName === "SELECT") {
       input.multiple = original.multiple;
       for (const option of original.options) {
         const native = new Option(option.text, option.value, option.defaultSelected, option.selected);
-        native.disabled = option.disabled;
+        native.disabled = option.matches(":disabled");
         input.add(native);
       }
     } else {
       input.value = original.value;
       input.placeholder = original.placeholder;
+      input.readOnly = original.readOnly;
+      for (const constraint of ["minlength", "maxlength"]) {
+        if (original.hasAttribute(constraint)) input.setAttribute(constraint, original.getAttribute(constraint));
+      }
     }
     const label = elem("label", original.getAttribute("aria-label") || labels.get(original.id) ||
       original.closest("label")?.textContent.trim() || original.name);
