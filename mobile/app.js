@@ -33,7 +33,8 @@ const button = (label, click) => {
 const has = (scope) => state.device?.scopes.includes(scope);
 const supports = (capability) => !state.capabilities || state.capabilities.includes(capability);
 const canViewHistory = (active) => active?.attached && has("view") && supports("view-history");
-const canViewSavedHistory = (active) => active?.attached === false && active.omp_file &&
+const hasSavedHistory = (active) => active?.hasSavedHistory ?? Boolean(active?.omp_file);
+const canViewSavedHistory = (active) => active?.attached === false && hasSavedHistory(active) &&
   has("view") && supports("saved-history");
 const encode = encodeURIComponent;
 const imageTypes = ["image/png", "image/jpeg", "image/gif", "image/webp"];
@@ -686,7 +687,14 @@ async function poll(active) {
     active.status = page.status;
     active.interruption_reason = page.interruption_reason;
     active.attached = page.attached;
-    if (wasAttached !== undefined && wasAttached !== active.attached) resetSessionHistory();
+    active.hasSavedHistory = page.has_saved_history;
+    if (wasAttached !== undefined && wasAttached !== active.attached) {
+      if (active.historyRequest) active.pendingActions.delete(active.historyRequest);
+      active.historyRequest = null;
+      active.pageCursors = [null];
+      active.historyIndex = 0;
+      resetSessionHistory();
+    }
     if (!page.attached && wasAttached) {
       active.contextUsage = null;
       active.historyBranchChanged = false;
@@ -742,7 +750,7 @@ async function poll(active) {
       if (page.gap && active.subagents) clearSubagentRequests(active.subagents);
       await refreshSubagents(active);
     }
-    const savedDetached = !page.attached && Boolean(active.omp_file);
+    const savedDetached = !page.attached && (hasSavedHistory(active) || Boolean(active.omp_file));
     if (!active.archived && !active.metadataBusy && has("session_actions") && active.initialState) {
       active.initialState = false;
       if (!savedDetached) await sendAction("get_state", {}, active);
@@ -1118,6 +1126,7 @@ function renderSession(changed = true) {
     `Context: ${tokens.toLocaleString()} / ${contextWindow.toLocaleString()} tokens` : "");
   const writable = Boolean(active && has("session_actions"));
   $("session-controls").hidden = !writable || active.archived;
+  $("restore-conversation").hidden = !active?.attached;
   $("restore-conversation").disabled = Boolean(active?.recovering);
   $("mcp-check-form").hidden = !writable || active.archived || !supports("mcp-check");
   $("mcp-check-submit").disabled = !active?.attached || ["starting", "working", "waiting"].includes(active.status) ||
@@ -1125,7 +1134,7 @@ function renderSession(changed = true) {
   if ($("mcp-check-result").textContent !== (active?.mcpResult || "")) {
     setStatus("mcp-check-result", active?.mcpResult || "");
   }
-  const detached = writable && !active.archived && active.attached === false && Boolean(active.omp_file);
+  const detached = writable && !active.archived && active.attached === false && hasSavedHistory(active);
   $("detached-actions").hidden = !detached;
   const canHandoff = detached && has("terminal") && supports("terminal-resume");
   $("open-saved-terminal").hidden = $("saved-terminal-help").hidden = !canHandoff;
@@ -1866,7 +1875,7 @@ function renderHistoryControls(active) {
   const busy = Boolean(active?.historyRequest || state.forks.has(active?.id));
   const writable = has("session_actions");
   const saved = canViewSavedHistory(active);
-  const readable = saved || ((writable || canViewHistory(active)) && !active?.archived);
+  const readable = saved || (active?.attached && (writable || canViewHistory(active)) && !active.archived);
   $("load-transcript").hidden = !readable;
   $("load-transcript").textContent = saved ? "Load saved transcript" : "Load transcript";
   $("load-transcript").disabled = busy;
@@ -2122,7 +2131,7 @@ async function detachSession(active) {
 
 async function openSavedTerminal() {
   const active = state.active;
-  if (!active || active.archived || !active.omp_file || active.attached !== false ||
+  if (!active || active.archived || !hasSavedHistory(active) || active.attached !== false ||
       !has("terminal") || !has("session_actions") || !supports("terminal-resume")) return;
   const id = active.terminalHandoffId ||= crypto.randomUUID();
   let terminal;

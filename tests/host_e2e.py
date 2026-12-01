@@ -356,7 +356,10 @@ def main():
             payload = exported["html"].split('<script id="session-data" type="application/json">', 1)[1].split("</script>", 1)[0]
             assert exported["filename"].endswith(".html") and b"Synthetic answer received." in base64.b64decode(payload)
             assert host.request(base + "/detach", {})["detached"]
-            assert host.request(base + "/events")["attached"] is False
+            rejects(409, lambda: send("get_messages_page", {"limit": 32}))
+            rejects(409, lambda: send("get_messages"))
+            events = host.request(base + "/events")
+            assert events["attached"] is False and events["has_saved_history"] is True
             saved_page = host.request(base + "/saved-history", {"limit": 32})
             saved_reference, = [message for message in saved_page["messages"] if message["role"] == "fileMention"]
             assert saved_reference["files"] == [{"path": referenced["path"], "skippedReason": None}]

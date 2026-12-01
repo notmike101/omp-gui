@@ -592,6 +592,7 @@ pub(super) async fn events(
     Ok(Json(json!({
         "events":events, "cursor":cursor, "gap":gap || reset, "status":session.status, "epoch":app.epoch,
         "pending":pending, "attached":host.live.contains_key(&id),
+        "has_saved_history":session.omp_file.is_some() && session.omp_environment == session.environment,
         "interruption_reason":session.interruption_reason
     })))
 }
@@ -807,6 +808,13 @@ pub(super) async fn action(
         ));
     }
     let readonly = input.action.starts_with("get_");
+    if matches!(input.action.as_str(), "get_messages" | "get_messages_page")
+        && !host.live.contains_key(&id)
+    {
+        return Err(ApiError::conflict(
+            "OMP is detached. Open the saved transcript or reattach the engine first",
+        ));
+    }
     let digest = Sha256::digest(if input.action == "extension_ui_response" {
         frame["id"].as_str().unwrap_or_default().to_string()
     } else if input.action == "mcp_check" {

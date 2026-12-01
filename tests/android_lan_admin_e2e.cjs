@@ -14,7 +14,7 @@ async function waitFor(read, label) {
   throw new Error(`Timed out waiting for ${label}.`);
 }
 
-async function savedSession(local) {
+async function savedSession(local, openSession) {
   const [workspace] = await (await local("/v1/workspaces")).json();
   const name = "Synthetic Android OMP handoff " + randomUUID().slice(0, 5);
   const created = await local("/v1/sessions", "POST", {
@@ -22,6 +22,8 @@ async function savedSession(local) {
   });
   assert.equal(created.status, 200);
   const session = await created.json();
+  assert(!session.omp_file);
+  await openSession(name);
   const route = "/v1/sessions/" + session.id;
   const events = async () => (await local(route + "/events")).json();
   const action = (kind, data) => local(route + "/actions", "POST", {id: randomUUID(), action: kind, data});
@@ -270,12 +272,20 @@ async function main() {
     await terminalStatus.getByText(/Terminal removed/).waitFor();
     console.log("PASS Android Chrome resized, wrote to, read from, interrupted and removed a real PowerShell ConPTY");
 
-    const saved = await savedSession(local);
-    await page.locator("#navigation-toggle").evaluate(button => {
-      if (button.getAttribute("aria-expanded") === "false") button.click();
+    const saved = await savedSession(local, async name => {
+      await page.locator("#navigation-toggle").evaluate(button => {
+        if (button.getAttribute("aria-expanded") === "false") button.click();
+      });
+      await page.locator("#refresh").click();
+      await page.getByRole("button", {name: new RegExp(name)}).click();
+      await page.locator("#session-status").getByText("idle", {exact: true}).waitFor();
     });
-    await page.locator("#refresh").click();
-    await page.getByRole("button", {name: new RegExp(saved.name)}).click();
+    await page.locator("#session-status").getByText("detached", {exact: true}).waitFor();
+    await tap(page.locator("#session-history summary"));
+    await tap(page.getByRole("button", {name: "Load saved transcript", exact: true}));
+    await page.locator("#history-transcript").getByText("Synthetic answer received.", {exact: true}).waitFor();
+    assert.equal((await saved.events()).attached, false);
+    console.log("PASS Android writable tab browsed history after a peer detached OMP without reattaching");
     await tap(page.getByRole("button", {name: "Open same saved history in OMP terminal"}));
     await waitFor(async () => (await (await local("/v1/terminals")).json())
       .find(row => row.session_id === saved.id), "saved session terminal registration");

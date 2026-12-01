@@ -128,6 +128,7 @@ const server = http.createServer(async (request, response) => {
     if (viewPage) assert.equal(input.action, undefined);
     assert.notEqual(action, "get_messages", "client must not request an unbounded snapshot");
     if (action === "get_messages_page") {
+      assert(!detached, "detached transcript must use the non-attaching saved-history route");
       historyRequests.push(data);
       if (data.cursor === "stale-fixture-cursor") {
         emit({type: "response", id, command: action, success: false, code: "stale_cursor"});
@@ -145,10 +146,10 @@ const server = http.createServer(async (request, response) => {
   if (route === "/v1/sessions/s/events") {
     if (revoked) return reply({error: "Device revoked"}, 401);
     return reply({epoch: "fixture", cursor: events.length, status: detached ? "detached" : "idle", attached: !detached,
-      events: events.slice(Number(url.searchParams.get("after") || 0)), pending: []});
+      has_saved_history: detached, events: events.slice(Number(url.searchParams.get("after") || 0)), pending: []});
   }
   if (route === "/v1/sessions/s/saved-history") {
-    assert(detached && viewing);
+    assert(detached);
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     const {limit, cursor} = JSON.parse(Buffer.concat(chunks));
@@ -359,6 +360,12 @@ async function main() {
     await transcript.getByText("Branch selected from desktop", {exact: true}).waitFor();
     assert.equal(await transcript.locator("article").count(), 1);
     assert.equal(await page.locator("#message").inputValue(), "");
+    detached = true;
+    await page.locator("#session-status").getByText("detached", {exact: true}).waitFor();
+    await page.locator("#session-history summary").tap();
+    await page.getByRole("button", {name: "Load saved transcript"}).tap();
+    await page.locator("#history-transcript").getByText(/Synthetic row #49 /).waitFor();
+    console.log("PASS an already open writable tab followed peer detachment and browsed saved history");
     revoked = true;
     await page.locator("#workbench").waitFor({state: "hidden"});
     assert.equal(await transcript.locator("article").count(), 0);
@@ -371,6 +378,7 @@ async function main() {
     console.log("PASS completed assistant Markdown renders code and safe links after text selection clears");
     await page.close();
     viewing = true;
+    detached = false;
     revoked = false;
     branchMessages = messages;
     events.length = historyRequests.length = 0;
