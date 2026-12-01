@@ -35,7 +35,8 @@ const has = (scope) => state.device?.scopes.includes(scope);
 const supports = (capability) => !state.capabilities || state.capabilities.includes(capability);
 const canViewHistory = (active) => active?.attached && has("view") && supports("view-history");
 const hasSavedHistory = (active) => active?.hasSavedHistory ?? Boolean(active?.omp_file);
-const hasExecutionRoot = (active) => active && active.root_registered !== false;
+const executionBlock = (active) => active?.execution_block || (active?.root_registered === false ? "root_removed" : null);
+const hasExecutionRoot = (active) => active && !executionBlock(active);
 const canViewSavedHistory = (active) => active?.attached === false && hasSavedHistory(active) &&
   has("view") && supports("saved-history");
 const encode = encodeURIComponent;
@@ -44,7 +45,8 @@ const maxImageBytes = 680 * 1024;
 const maxImages = 4;
 const maxActionBytes = 1024 * 1024 - 512;
 const workspace = () => state.workspaces.find(({id}) => id === state.workspace);
-const root = () => workspace()?.roots.find(({id}) => id === state.root);
+const historicalRoot = () => ["root_relocated", "root_removed"].includes(executionBlock(state.active));
+const root = () => historicalRoot() ? undefined : workspace()?.roots.find(({id}) => id === state.root);
 function terminalIdentity(record) {
   const registered = state.workspaces.find(({id}) => id === record.workspace_id)
     ?.roots.find(({id}) => id === record.root_id);
@@ -330,13 +332,13 @@ async function refresh() {
   state.workspaces = workspaces;
   state.sessions = sessions;
   const current = sessions.find(({id}) => id === state.active?.id);
-  const historicalRoot = current && current.workspace_id === state.workspace && current.root_id === state.root;
-  if (state.root && !root() && !historicalRoot) {
+  const preserveSessionRoot = current && current.workspace_id === state.workspace && current.root_id === state.root;
+  if (state.root && !root() && !preserveSessionRoot) {
     const next = workspace() || workspaces[0];
     return selectRoot(next?.id || "", next?.roots[0]?.id || "");
   }
   if (!workspace()) state.workspace = workspaces[0]?.id || "";
-  if (!root() && !historicalRoot) state.root = workspace()?.roots[0]?.id || "";
+  if (!root() && !preserveSessionRoot) state.root = workspace()?.roots[0]?.id || "";
   if (current) applyMetadata(current);
   renderNavigation();
   if (state.view === "management") await loadManagement();
@@ -348,9 +350,12 @@ async function refresh() {
 function renderNavigation() {
   options($("workspace"), state.workspaces.map((row) => [row.id, `${row.project} · ${row.name}`]), state.workspace, "No workspaces");
   const roots = workspace()?.roots || [];
-  const rootOptions = roots.map((row) =>
+  const rootOptions = roots.filter(({id}) => !historicalRoot() || id !== state.root).map((row) =>
     [row.id, row.environment && row.environment !== "windows" ? `${row.path} · ${row.environment}` : row.path]);
-  if (state.root && !root()) rootOptions.unshift([state.root, `Removed root${state.active?.cwd ? ` · ${state.active.cwd}` : ""}`]);
+  if (state.root && !root()) {
+    const label = executionBlock(state.active) === "root_relocated" ? "Original root" : "Removed root";
+    rootOptions.unshift([state.root, `${label}${state.active?.cwd ? ` · ${state.active.cwd}` : ""}`]);
+  }
   options($("root"), rootOptions, state.root, "No roots");
   const source = root();
   const context = $("context-roots");
@@ -493,7 +498,7 @@ async function saveWorkspace() {
     if (state.workspace === updated.id) {
       const oldRoot = before.roots.find(({id}) => id === state.root);
       const nextRoot = root();
-      const retainedHistory = !nextRoot && state.active?.root_id === oldRoot?.id;
+      const retainedHistory = oldRoot && state.active?.root_id === oldRoot.id;
       if (!retainedHistory && oldRoot && (!nextRoot || oldRoot.path !== nextRoot.path || oldRoot.environment !== nextRoot.environment)) {
         selectRoot(updated.id, nextRoot?.id || updated.roots[0]?.id || "", false);
       }
@@ -726,8 +731,11 @@ async function poll(active) {
     active.status = page.status;
     active.interruption_reason = page.interruption_reason;
     active.attached = page.attached;
+    const previousBlock = executionBlock(active);
     if (typeof page.root_registered === "boolean") active.root_registered = page.root_registered;
+    if (Object.hasOwn(page, "execution_block")) active.execution_block = page.execution_block;
     active.hasSavedHistory = page.has_saved_history;
+    if (previousBlock !== executionBlock(active)) renderNavigation();
     if (wasAttached !== undefined && wasAttached !== active.attached) {
       if (active.historyRequest) active.pendingActions.delete(active.historyRequest);
       active.historyRequest = null;
@@ -1168,8 +1176,15 @@ function renderSession(changed = true) {
     `Context: ${tokens.toLocaleString()} / ${contextWindow.toLocaleString()} tokens` : "");
   const writable = Boolean(active && has("session_actions"));
   $("session-controls").hidden = !writable || active.archived || !hasExecutionRoot(active);
-  setStatus("session-root-status", active?.root_registered === false ?
-    `This session’s execution root was removed.${hasSavedHistory(active) ? " Open its saved transcript from Session history." : ""}` : "");
+  const block = executionBlock(active);
+  const targetStatus = {
+    root_removed: "This session’s execution root was removed.",
+    root_relocated: "This session belongs to the root’s original checkout.",
+    context_changed: "This session’s context roots changed. Restore them or start a new session.",
+  }[block];
+  setStatus("session-root-status", targetStatus ?
+    targetStatus + (hasSavedHistory(active) ? " Open its saved transcript from Session history." : "") : "");
+  $("open-registered-root").hidden = block !== "root_relocated";
   $("restore-conversation").hidden = !active?.attached;
   $("restore-conversation").disabled = Boolean(active?.recovering);
   $("mcp-check-form").hidden = !writable || active.archived || !supports("mcp-check");
@@ -2080,7 +2095,7 @@ async function exportSession() {
 
 async function sendAction(action, data = {}, active = state.active, context = {}) {
   if (!active || active.archived || state.active !== active) return;
-  if (!hasExecutionRoot(active)) throw new Error("The session’s execution root was removed.");
+  if (!hasExecutionRoot(active)) throw new Error("This session’s original execution target is unavailable.");
   const uuid = crypto.randomUUID();
   const viewHistory = action === "get_messages_page" && !has("session_actions") && canViewHistory(active);
   const id = viewHistory ? `view-history:${uuid}` : uuid;
@@ -2136,7 +2151,7 @@ function applyMetadata(row) {
   }
   Object.assign(active, {name: row.name, pinned: row.pinned, archived: row.archived,
     cwd: row.cwd, environment: row.environment, omp_file: row.omp_file,
-    root_registered: row.root_registered ?? active.root_registered});
+    root_registered: row.root_registered ?? active.root_registered, execution_block: row.execution_block ?? null});
   renderSession(false);
   if (restored) run(() => syncDraft(active, "read"));
 }
@@ -3174,6 +3189,7 @@ $("refresh").addEventListener("click", () => run(refresh, $("refresh")));
 $("workspace").addEventListener("change", () => run(() =>
   selectRoot($("workspace").value, state.workspaces.find(({id}) => id === $("workspace").value)?.roots[0]?.id || "")));
 $("root").addEventListener("change", () => run(() => selectRoot(state.workspace, $("root").value)));
+$("open-registered-root").addEventListener("click", () => run(() => selectRoot(state.workspace, state.root)));
 $("session-search").addEventListener("input", renderSessionList);
 $("edit-workspace").querySelector("summary").addEventListener("click", () => {
   const current = workspace();

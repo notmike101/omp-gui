@@ -341,24 +341,39 @@ async function main() {
     await waitFor(async () => (await saved.events()).status === "idle", "reattached engine settlement");
     const detached = await local(`/v1/sessions/${row.id}/detach`, "POST", {});
     assert.equal(detached.status, 200, await detached.clone().text());
+    const expectHistory = async (status, option) => {
+      await page.locator("#session-root-status").getByText(status).waitFor();
+      if (await page.locator("#navigation-toggle").getAttribute("aria-expanded") === "false") {
+        await tap(page.locator("#navigation-toggle"));
+      }
+      await tap(page.locator("#refresh"));
+      await page.locator("#root option:checked").getByText(option).waitFor({state: "attached"});
+      assert.equal(await page.locator("#root").inputValue(), row.root_id);
+      assert(await page.locator("#composer").isHidden());
+      if (await page.locator("#session-history").getAttribute("open") === null) {
+        await tap(page.locator("#session-history summary"));
+      }
+      const [loaded] = await Promise.all([
+        page.waitForResponse(response => response.url().endsWith(`/sessions/${row.id}/saved-history`)),
+        tap(page.getByRole("button", {name: "Load saved transcript", exact: true})),
+      ]);
+      assert.equal(loaded.status(), 200);
+      await page.locator("#history-transcript").getByText("Synthetic answer received.", {exact: true}).waitFor();
+      assert.equal((await saved.events()).attached, false);
+    };
+    const newRoot = {path: replacement, environment: "windows"};
+    const relocated = await local(`/v1/workspaces/${workspace.id}`, "PATCH", {
+      expected: workspace.revision, roots: [{id: row.root_id, ...newRoot}],
+    });
+    assert.equal(relocated.status, 200, await relocated.clone().text());
+    await expectHistory(/original checkout/, /Original root/);
+    assert(await page.getByRole("button", {name: "Open registered checkout"}).isVisible());
+    console.log("PASS Android Chrome kept the original session target after relocating its registered root");
     const edited = await local(`/v1/workspaces/${workspace.id}`, "PATCH", {
-      expected: workspace.revision, roots: [{path: replacement, environment: "windows"}],
+      expected: (await relocated.json()).revision, roots: [newRoot],
     });
     assert.equal(edited.status, 200, await edited.clone().text());
-    await page.locator("#session-root-status").getByText(/execution root was removed/).waitFor();
-    if (await page.locator("#navigation-toggle").getAttribute("aria-expanded") === "false") {
-      await tap(page.locator("#navigation-toggle"));
-    }
-    await tap(page.locator("#refresh"));
-    await page.locator("#root option:checked").getByText(/Removed root/).waitFor({state: "attached"});
-    assert.equal(await page.locator("#root").inputValue(), row.root_id);
-    assert(await page.locator("#composer").isHidden());
-    if (await page.locator("#session-history").getAttribute("open") === null) {
-      await tap(page.locator("#session-history summary"));
-    }
-    await tap(page.getByRole("button", {name: "Load saved transcript", exact: true}));
-    await page.locator("#history-transcript").getByText("Synthetic answer received.", {exact: true}).waitFor();
-    assert.equal((await saved.events()).attached, false);
+    await expectHistory(/execution root was removed/, /Removed root/);
     console.log("PASS Android Chrome kept the removed root selected and read the original OMP transcript");
   } finally {
     if (device) await local("/v1/remote/devices/" + device.id, "DELETE");

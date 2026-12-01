@@ -546,6 +546,21 @@ def exercise(executable, scratch, env, data, linux, distro, fixture, selected, r
               flush=True)
         if terminal:
             terminal_smoke(request, scope, repo, distro)
+        prior = next(row for row in request("/v1/workspaces") if row["id"] == workspace["id"])
+        relocated = request("/v1/workspaces/" + workspace["id"], {
+            "expected": prior["revision"],
+            "roots": [{"id": root["id"], "path": str(scratch), "environment": "windows"}],
+        }, method="PATCH")
+        assert relocated["roots"][0]["id"] == root["id"]
+        retained = session_row(request, session["id"])
+        assert retained["cwd"] == repo and retained["environment"] == "wsl:" + distro
+        assert retained["root_registered"] and retained["execution_block"] == "root_relocated"
+        rejected = request(base + "/actions", {"id": str(uuid.uuid4()), "action": "get_state", "data": {}}, status=409)
+        assert "original root" in rejected["error"]
+        saved = request(base + "/saved-history", {"limit": 32})
+        assert ANSWER in json.dumps(saved["messages"])
+        assert retained["omp_file"] == history
+        print("PASS WSL history kept its Linux cwd and transcript after the root was relocated to Windows", flush=True)
 
 
 def local_check():

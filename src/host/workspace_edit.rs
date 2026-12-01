@@ -146,6 +146,11 @@ pub(super) async fn edit(
         )?;
     }
     if let Some(roots) = roots {
+        tx.execute(
+            "UPDATE session SET execution_cwd=(SELECT path FROM root WHERE id=session.root_id)
+             WHERE workspace_id=?1 AND execution_cwd IS NULL",
+            [&id],
+        )?;
         tx.execute("UPDATE root SET removed=1 WHERE workspace_id=?1", [&id])?;
         for (position, (root_id, path, environment)) in roots.into_iter().enumerate() {
             tx.execute("INSERT INTO root(id,workspace_id,path,position,environment,removed) VALUES (?1,?2,?3,?4,?5,0)

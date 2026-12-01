@@ -552,8 +552,24 @@ def main():
                 assert host.request(route, method="DELETE")["closed"]
                 print("PASS: provider sign-in PTY reaches the upstream OAuth chooser without signing in")
             second = next(row for row in host.request("/v1/workspaces") if row["id"] == second_workspace["id"])
+            relocated = host.request("/v1/workspaces/" + second["id"], {
+                "expected": second["revision"], "roots": [independent_root | {"path": str(primary)}],
+            }, method="PATCH")
+            assert relocated["roots"][0]["id"] == independent_root["id"]
+            prior = next(row for row in host.request("/v1/sessions") if row["id"] == independent["id"])
+            assert prior["root_registered"] and prior["execution_block"] == "root_relocated"
+            assert os.path.samefile(prior["cwd"], extra)
+            rejects(409, lambda: host.request(independent_route + "/actions", {
+                "id": str(uuid.uuid4()), "action": "get_state", "data": {},
+            }))
+            rejects(409, lambda: host.request("/v1/terminals/resume", {
+                "id": str(uuid.uuid4()), "session_id": independent["id"], "rows": 30, "cols": 80,
+            }))
+            saved = host.request(independent_route + "/saved-history", {"limit": 32})
+            assert "Synthetic answer received." in json.dumps(saved["messages"])
+            print("PASS: relocating a registered root preserved and protected the original OMP session target")
             assert host.request("/v1/workspaces/" + second["id"], {
-                "expected": second["revision"], "roots": [{"path": str(primary), "environment": "windows"}],
+                "expected": relocated["revision"], "roots": [{"path": str(primary), "environment": "windows"}],
             }, method="PATCH")["roots"][0]["id"] != independent_root["id"]
             retired = host.request(independent_route + "/events")
             assert retired["root_registered"] is False and retired["attached"] is False
@@ -564,6 +580,20 @@ def main():
             assert "Synthetic answer received." in json.dumps(saved["messages"])
             assert Path(original).is_file() and extra.is_dir()
             print("PASS: removed root kept its real saved transcript read-only beside a different checkout")
+            current = next(row for row in host.request("/v1/workspaces") if row["id"] == workspace["id"])
+            replacement = root / "replacement context"
+            replacement.mkdir()
+            moved_context = host.request("/v1/workspaces/" + current["id"], {
+                "expected": current["revision"], "roots": [left, right | {"path": str(replacement)}, folder],
+            }, method="PATCH")
+            assert host.request(base + "/events")["execution_block"] == "context_changed"
+            rejects(409, lambda: send("get_state"))
+            assert "Synthetic answer received." in json.dumps(host.request(base + "/saved-history", {"limit": 32}))
+            host.request("/v1/workspaces/" + current["id"], {
+                "expected": moved_context["revision"], "roots": [left, right, folder],
+            }, method="PATCH")
+            assert host.request(base + "/events")["execution_block"] is None
+            print("PASS: a relocated context root never replaced the session's original context implicitly")
             print("PASS: concurrent actual OMP tool calls, isolated dialogs, one dialog answer, settlement, CLI history, and crash recovery")
         finally:
             if host is not None:

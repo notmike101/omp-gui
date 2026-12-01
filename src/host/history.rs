@@ -300,11 +300,7 @@ pub(super) async fn export(State(app): State<App>, Path(id): Path<String>) -> Re
         let host = app.lock()?;
         let session = store::session(&host.db, &id)?;
         terminals::require_unbound(&app, &id)?;
-        if session.omp_environment != session.environment {
-            return Err(ApiError::conflict(
-                "This saved OMP history belongs to the root's previous environment",
-            ));
-        }
+        session::require_execution(&session)?;
         let source = session
             .omp_file
             .ok_or_else(|| ApiError::conflict("This session has no saved OMP history"))?;

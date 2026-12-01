@@ -121,6 +121,7 @@ pub(super) async fn resume(
     Json(input): Json<Resume>,
 ) -> Result<Json<Terminal>> {
     let session = store::session(&app.lock()?.db, &input.session_id)?;
+    session::require_execution(&session)?;
     launch(
         app,
         Create {
@@ -174,8 +175,8 @@ fn launch_locked(
             .as_ref()
             .map(|id| -> Result<OmpResume> {
                 let row = store::session(&host.db, id)?;
-                if row.archived || row.root_id != root.id || row.omp_environment != root.environment
-                {
+                session::require_execution(&row)?;
+                if row.archived || row.root_id != root.id {
                     return Err(ApiError::conflict(
                         "Restore the session and select its original environment",
                     ));

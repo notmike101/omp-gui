@@ -429,7 +429,8 @@ impl Desktop {
         let transcript = self.transcripts.get(&session.id);
         let attached = transcript.is_some_and(|item| item.attached);
         let held = self.terminals.holds(&session.id);
-        let registered = session.root_registered != Some(false);
+        let blocked = session.execution_block_message();
+        let registered = blocked.is_none();
         let detached = transcript.is_some_and(|item| item.detached);
         let has_messages = transcript.is_some_and(|item| !item.messages.is_empty());
         let sharing_checkout = self.sessions.iter().any(|other| {
@@ -607,11 +608,23 @@ impl Desktop {
                     });
                 });
             });
-        if !registered {
+        if let Some(message) = blocked {
             render::frame(ui, BASE, 18).show(ui, |ui| {
-                ui.label("This session’s execution root was removed.");
+                ui.label(message);
                 if session.omp_file.is_some() && ui.button("Browse saved transcript…").clicked() {
                     self.open_saved_history(session.clone());
+                }
+                if session.execution_block == Some(api::ExecutionBlock::RootRelocated)
+                    && ui.button("Open registered checkout").clicked()
+                {
+                    self.set_session(None);
+                    self.files = None;
+                    self.file_path.clear();
+                    self.review = None;
+                    self.review_path.clear();
+                    self.file_review = None;
+                    self.review_file_path = None;
+                    self.refresh_side();
                 }
                 if has_messages {
                     self.show_transcript(ui, &session.id);

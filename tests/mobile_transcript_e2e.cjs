@@ -26,6 +26,7 @@ let viewing = false;
 let managing = false;
 let detached = false;
 let removedRoot = false;
+let relocatedRoot = false;
 let savedAvailable = true;
 let draftText = "";
 let engineStateRequests = 0;
@@ -59,7 +60,8 @@ const server = http.createServer(async (request, response) => {
   if (route === "/v1/remote/me") return reply({id: deviceId, name: "Fixture", scopes: viewing ? ["view"] :
     ["view", "session_actions", "files", ...(managing ? ["admin", "terminal"] : [])]});
   if (route === "/v1/hello") return reply({version: 1, capabilities: ["workspaces", "sessions", "view-history", "saved-history", "files", "management", "engine-change-status"]});
-  if (route === "/v1/workspaces") return reply([{id: "w", project: "Synthetic", name: "Root", roots: removedRoot ? [linuxRoot] : [root, linuxRoot]}]);
+  if (route === "/v1/workspaces") return reply([{id: "w", project: "Synthetic", name: "Root", roots: removedRoot ? [linuxRoot] :
+    [relocatedRoot ? {...root, path: "D:/replacement"} : root, linuxRoot]}]);
   if (route === "/v1/engine" || route === "/v1/engine/releases") {
     assert(managing && !viewing && url.searchParams.get("root_id") === linuxRoot.id);
     const installed = bunUpdated ? "19.3.0" : "19.2.0";
@@ -122,10 +124,11 @@ const server = http.createServer(async (request, response) => {
       omp_mention: `@"${route.includes("/linux/") ? linuxRoot.path : root.path}/${previewPath}"`});
   }
   if (route === "/v1/sessions") return reply([detached ? {...session, root_registered: !removedRoot,
+    execution_block: relocatedRoot ? "root_relocated" : null,
     omp_file: savedAvailable ? "D:/synthetic/saved.jsonl" : null, status: "detached"} : session]);
   if (route === "/v1/sessions/s/draft") return reply({revision: 0, text: draftText});
   if (route === "/v1/sessions/s/actions" || route === "/v1/sessions/s/history-page") {
-    assert(!removedRoot, "removed root must not submit actions to OMP");
+    assert(!removedRoot && !relocatedRoot, "unavailable roots must not submit actions to OMP");
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     const input = JSON.parse(Buffer.concat(chunks));
@@ -155,7 +158,8 @@ const server = http.createServer(async (request, response) => {
   if (route === "/v1/sessions/s/events") {
     if (revoked) return reply({error: "Device revoked"}, 401);
     return reply({epoch: "fixture", cursor: events.length, status: detached ? "detached" : "idle", attached: !detached,
-      root_registered: !removedRoot, has_saved_history: detached && savedAvailable,
+      root_registered: !removedRoot, execution_block: relocatedRoot ? "root_relocated" : null,
+      has_saved_history: detached && savedAvailable,
       events: events.slice(Number(url.searchParams.get("after") || 0)), pending});
   }
   if (route === "/v1/sessions/s/saved-history") {
@@ -463,6 +467,25 @@ async function main() {
     console.log("PASS View device browsed saved transcript pages with engine detached");
     await saved.close();
     viewing = false;
+    relocatedRoot = true;
+    const moved = await browser.newPage({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true});
+    moved.setDefaultTimeout(8000);
+    await moved.goto(`http://127.0.0.1:${server.address().port}`);
+    await moved.getByRole("button", {name: /Synthetic transcript/}).tap();
+    await moved.locator("#session-root-status").getByText(/original checkout/).waitFor();
+    assert.match(await moved.locator("#root option:checked").textContent(), /Original root.*D:\/synthetic/);
+    assert(await moved.locator("#composer").isHidden());
+    assert(await moved.getByRole("button", {name: "Files", exact: true}).isHidden());
+    await moved.locator("#session-history summary").tap();
+    await moved.getByRole("button", {name: "Load saved transcript", exact: true}).tap();
+    await moved.locator("#history-transcript").getByText(/Synthetic row #49 /).waitFor();
+    await moved.getByRole("button", {name: "Open registered checkout"}).tap();
+    assert.equal(await moved.locator("#root option:checked").textContent(), "D:/replacement");
+    assert.equal(await moved.locator("#session-title").textContent(), "Choose a session");
+    assert(await moved.getByRole("button", {name: "Files", exact: true}).isVisible());
+    await moved.close();
+    relocatedRoot = false;
+    console.log("PASS relocated root kept the original history visible until the user explicitly opened the registered checkout");
     removedRoot = true;
     const retired = await browser.newPage({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true});
     retired.setDefaultTimeout(8000);

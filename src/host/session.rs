@@ -102,15 +102,26 @@ pub(super) fn verify_free(command: std::process::Command, omp_id: &str) -> Resul
     Ok(())
 }
 
+pub(super) fn require_execution(session: &store::Session) -> Result<()> {
+    let message = match session.execution_block.as_deref() {
+        None => return Ok(()),
+        Some("root_removed") => "The session's execution root was removed from its workspace",
+        Some("root_relocated") => {
+            "The session's execution root moved. Start a new session in the registered checkout or restore the original root"
+        }
+        Some("context_changed") => {
+            "A context root moved or was removed. Restore its original registration or start a new session"
+        }
+        Some(_) => "The session's execution target is unavailable",
+    };
+    Err(ApiError::conflict(message))
+}
+
 pub(super) fn ensure_live(app: &App, host: &mut Host, session: &store::Session) -> Result<()> {
     if host.live.contains_key(&session.id) {
         return Ok(());
     }
-    if !session.root_registered {
-        return Err(ApiError::conflict(
-            "The session's execution root was removed from its workspace",
-        ));
-    }
+    require_execution(session)?;
     if host.live.len() >= MAX_LIVE {
         return Err(ApiError::conflict(
             "Detach an idle session before opening another engine",
@@ -118,11 +129,6 @@ pub(super) fn ensure_live(app: &App, host: &mut Host, session: &store::Session) 
     }
     let root = store::root(&host.db, &session.workspace_id, &session.root_id)?;
     host.require_omp_available(&root.environment)?;
-    if session.omp_file.is_some() && session.omp_environment != session.environment {
-        return Err(ApiError::conflict(
-            "This saved OMP history belongs to the root's previous environment",
-        ));
-    }
     let wsl = root.wsl()?;
     let wsl_executable = wsl
         .as_ref()
@@ -464,7 +470,8 @@ fn receive(host: &mut Host, id: &str, generation: Uuid, event: EngineEvent) {
                 .zip(state["model"]["id"].as_str())
                 .map(|(provider, model)| format!("{provider}/{model}"));
             let _ = host.db.execute(
-                "UPDATE session SET omp_file = COALESCE(?2,omp_file), model = ?3, omp_environment=?4 WHERE id = ?1",
+                "UPDATE session SET omp_file = COALESCE(?2,omp_file), model = ?3, omp_environment=?4,
+                    execution_cwd = COALESCE(execution_cwd,(SELECT path FROM root WHERE id=session.root_id)) WHERE id = ?1",
                 params![id, path, model, live.environment],
             );
             if current == "starting" && live.prompts.is_empty() {
@@ -541,10 +548,15 @@ fn finish_fork(host: &mut Host, id: &str, frame: Value) {
         }
         let tx = host.db.transaction()?;
         tx.execute(
-            "INSERT INTO session (id,workspace_id,root_id,name,status,omp_file,model,context_ids,omp_environment)
-             SELECT ?2,workspace_id,root_id,substr(name,1,113)||' (fork)','idle',?3,model,context_ids,omp_environment
+            "INSERT INTO session (id,workspace_id,root_id,name,status,omp_file,model,context_ids,omp_environment,execution_cwd)
+             SELECT ?2,workspace_id,root_id,substr(name,1,113)||' (fork)','idle',?3,model,context_ids,omp_environment,execution_cwd
              FROM session WHERE id=?1",
             params![id, fork.request, path],
+        )?;
+        tx.execute(
+            "INSERT INTO session_context SELECT ?2, root_id, path, environment
+             FROM session_context WHERE session_id=?1",
+            params![id, fork.request],
         )?;
         store::status(&tx, id, "detached")?;
         let result = store::session(&tx, &fork.request)?;
@@ -597,8 +609,9 @@ pub(super) async fn events(
     Ok(Json(json!({
         "events":events, "cursor":cursor, "gap":gap || reset, "status":session.status, "epoch":app.epoch,
         "pending":pending, "attached":host.live.contains_key(&id),
-        "has_saved_history":session.omp_file.is_some() && session.omp_environment == session.environment,
+        "has_saved_history":session.omp_file.is_some(),
         "root_registered":session.root_registered,
+        "execution_block":session.execution_block,
         "interruption_reason":session.interruption_reason
     })))
 }

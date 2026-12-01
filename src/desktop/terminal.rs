@@ -173,7 +173,7 @@ impl Terminals {
 
 pub(super) fn can_resume(session: &api::Session, attached: Option<bool>, held: bool) -> bool {
     !session.archived
-        && session.root_registered != Some(false)
+        && session.execution_block_message().is_none()
         && !held
         && attached == Some(false)
         && session
@@ -229,6 +229,12 @@ impl Desktop {
     }
 
     pub(super) fn selected_root(&self) -> Option<&api::Root> {
+        if self.sessions.iter().any(|session| {
+            self.local.view.session.as_ref() == Some(&session.id)
+                && session.execution_block == Some(api::ExecutionBlock::RootRelocated)
+        }) {
+            return None;
+        }
         let selected = &self.local.view.selected;
         self.workspaces
             .iter()

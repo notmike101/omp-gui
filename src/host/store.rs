@@ -16,7 +16,7 @@ pub fn open_with_boot(path: &Path, boot: Option<u64>) -> rusqlite::Result<Connec
         "PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 3000;",
     )?;
     let version: u32 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    if version > 4 {
+    if version > 5 {
         return Err(rusqlite::Error::InvalidQuery);
     }
     if version == 0 {
@@ -105,6 +105,29 @@ pub fn open_with_boot(path: &Path, boot: Option<u64>) -> rusqlite::Result<Connec
             "BEGIN IMMEDIATE;
              ALTER TABLE session ADD COLUMN interruption_reason TEXT;
              PRAGMA user_version = 4;
+             COMMIT;",
+        )?;
+    }
+    if version < 5 {
+        if version == 4 {
+            let backup = path.with_extension("pre-v5.db");
+            if !backup.is_file() {
+                conn.backup(rusqlite::MAIN_DB, backup, None)?;
+            }
+        }
+        conn.execute_batch(
+            "BEGIN IMMEDIATE;
+             ALTER TABLE session ADD COLUMN execution_cwd TEXT;
+             CREATE TABLE session_context (
+                 session_id TEXT NOT NULL REFERENCES session(id) ON DELETE CASCADE,
+                 root_id TEXT NOT NULL REFERENCES root(id),
+                 path TEXT NOT NULL, environment TEXT NOT NULL,
+                 PRIMARY KEY(session_id, root_id));
+             INSERT INTO session_context
+                 SELECT s.id, r.id, r.path, r.environment
+                 FROM session s CROSS JOIN json_each(s.context_ids) c
+                 JOIN root r ON r.id=c.value;
+             PRAGMA user_version = 5;
              COMMIT;",
         )?;
     }
@@ -257,14 +280,21 @@ pub struct Session {
     pub omp_environment: String,
     pub interruption_reason: Option<String>,
     pub root_registered: bool,
+    pub execution_block: Option<String>,
     #[serde(skip)]
     pub context_ids: Vec<String>,
 }
 
 const SESSION_QUERY: &str =
-    "SELECT s.id, s.workspace_id, s.root_id, s.name, s.status, s.model, r.path, s.created,
-            s.updated, s.omp_file, s.context_ids, r.environment, s.archived, s.pinned,
-            s.omp_environment, s.interruption_reason, r.removed = 0 FROM session s JOIN root r ON r.id = s.root_id";
+    "SELECT s.id, s.workspace_id, s.root_id, s.name, s.status, s.model, COALESCE(s.execution_cwd,r.path), s.created,
+            s.updated, s.omp_file, s.context_ids, s.omp_environment, s.archived, s.pinned,
+            s.omp_environment, s.interruption_reason, r.removed = 0,
+            CASE WHEN r.removed != 0 THEN 'root_removed'
+                 WHEN s.execution_cwd != r.path OR s.omp_environment != r.environment THEN 'root_relocated'
+                 WHEN EXISTS(SELECT 1 FROM session_context c JOIN root cr ON cr.id=c.root_id
+                    WHERE c.session_id=s.id AND (cr.removed != 0 OR c.path != cr.path OR c.environment != cr.environment))
+                    THEN 'context_changed' END
+     FROM session s JOIN root r ON r.id = s.root_id";
 
 fn read_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
     let contexts: String = row.get(10)?;
@@ -288,6 +318,7 @@ fn read_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
         omp_environment: row.get(14)?,
         interruption_reason: row.get(15)?,
         root_registered: row.get(16)?,
+        execution_block: row.get(17)?,
         context_ids,
     })
 }
@@ -360,7 +391,7 @@ mod tests {
              INSERT INTO workspace VALUES('w');
              INSERT INTO root(id, environment, path) VALUES
                 ('a','wsl:Alpine','/home/dev/project'),('b','wsl:Ubuntu','/home/dev/project');
-             INSERT INTO session VALUES('s','w','a','Test','working','/sessions/session.jsonl',NULL,'[]',
+             INSERT INTO session VALUES('s','w','a','Test','working','/sessions/session.jsonl',NULL,'[\"b\"]',
                 CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,0,1);
              INSERT INTO mutation VALUES('m','s',X'11');
              CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -380,6 +411,13 @@ mod tests {
         assert_eq!(session.status, "interrupted");
         assert!(session.pinned);
         assert!(session.root_registered);
+        assert!(session.execution_block.is_none());
+        db.execute("UPDATE root SET path='/home/dev/moved' WHERE id='b'", [])
+            .unwrap();
+        assert_eq!(
+            super::session(&db, "s").unwrap().execution_block.as_deref(),
+            Some("context_changed")
+        );
         assert_eq!(
             db.query_row("SELECT digest FROM mutation WHERE id='m'", [], |r| r
                 .get::<_, Vec<u8>>(0))

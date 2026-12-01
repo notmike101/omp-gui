@@ -4,7 +4,7 @@ Reference implementation is the Rust host. Desktop reads `%LOCALAPPDATA%\OMP GUI
 
 ## Requests
 
-Removing a root reference sets `root_registered` to false for its sessions. Session metadata and detached saved history remain readable using the original root and canonical history path. Attaching an engine for one of those sessions returns HTTP 409.
+Sessions retain the directory and environment they were created in. Changing a root registration preserves its ID for the workspace and keeps existing session targets unchanged. `execution_block` is `root_removed`, `root_relocated`, or `context_changed` while execution is unavailable. Detached saved history remains readable from its original environment. Engine attachment and same-history terminal handoff return HTTP 409 until the original registrations are restored. Create a new session to work in the newly registered checkout.
 
 | Method and path | Request / result |
 | --- | --- |
@@ -12,10 +12,10 @@ Removing a root reference sets `root_registered` to false for its sessions. Sess
 | GET `/v1/environments` | Windows availability and discovered WSL distributions with running state |
 | GET / POST `/v1/workspaces` | List, or create using `project`, `name` and ordered absolute Windows `paths` or `roots:[{path,environment}]`. Environment is `windows` or `wsl:<distribution>` |
 | PATCH `/v1/workspaces/{id}` | Edit with optional `expected` revision, `name`, `project` and a full ordered `roots` replacement. Keep a root's `id` for reorder or relocation. Omitting an ID in the replacement removes its collection reference and preserves files |
-| GET / POST `/v1/sessions` | List, or create using `workspace_id`, `root_id`, `name`, optional absolute OMP `resume` path, `model` selector and `context_root_ids`. Returned sessions include `root_registered` |
+| GET / POST `/v1/sessions` | List, or create using `workspace_id`, `root_id`, `name`, optional absolute OMP `resume` path, `model` selector and `context_root_ids`. Returned sessions include `root_registered` and `execution_block` |
 | GET `/v1/workspaces/{id}/roots/{id}/sessions?q=` | Discover matching CLI histories under the active profile's standard sessions directory. Returns `sessions:[{id,path,name,updated,imported_id}]` and `truncated`. Import using `resume:path` on session creation |
 | PATCH `/v1/sessions/{id}` | Optional GUI-owned `name`, `pinned` and `archived`. Detach the engine before archiving |
-| GET `/v1/sessions/{id}/events?after=0` | Ordered envelopes `{seq,event}`, `cursor`, `epoch`, `gap`, `status`, `interruption_reason`, current `pending` dialogs, `attached`, `root_registered`, and `has_saved_history` for a canonical history in the current environment |
+| GET `/v1/sessions/{id}/events?after=0` | Ordered envelopes `{seq,event}`, `cursor`, `epoch`, `gap`, `status`, `interruption_reason`, current `pending` dialogs, `attached`, `root_registered`, `execution_block`, and `has_saved_history` for a canonical history in the original environment |
 | POST `/v1/sessions/{id}/history-page` | With the `view-history` capability, send `{id,limit,cursor?}` with a UUID, limit 1–128, and optional OMP cursor. Requires View. Accepts a read from an attached engine and publishes an OMP `get_messages_page` response to the event feed under `view-history:<uuid>`. The request never attaches an engine. |
 | POST `/v1/sessions/{id}/saved-history` | With the `saved-history` capability, send `{limit,cursor?}` with limit 1–128 and an optional cursor from this endpoint. Requires View. Returns `{source:"saved",messages,totalMessages,nextCursor}` from the detached or archived session’s saved OMP v3 branch. Saved `fileMention` messages expose the `files` array with `path` and nullable `skippedReason`. The host reads up to 16 MiB of JSONL and returns up to 512 KiB of display messages per page. A file revision change invalidates the cursor. The request leaves the engine stopped. |
 | POST `/v1/sessions/{id}/actions` | `{id,action,data}`. Use a fresh UUID per logical action. `accepted` means the host queued the command |

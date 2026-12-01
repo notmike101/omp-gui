@@ -26,7 +26,7 @@ pub(super) async fn page(
             "Use a saved-history cursor and a limit between 1 and 128",
         ));
     }
-    let (source, root, registered) = {
+    let (source, root, original_registration) = {
         let host = app.lock()?;
         if host.stopping || host.live.contains_key(&id) {
             return Err(ApiError::conflict(
@@ -35,11 +35,6 @@ pub(super) async fn page(
         }
         terminals::require_unbound(&app, &id)?;
         let session = store::session(&host.db, &id)?;
-        if session.omp_environment != session.environment {
-            return Err(ApiError::conflict(
-                "This saved OMP history belongs to the root's previous environment",
-            ));
-        }
         let source = session
             .omp_file
             .ok_or_else(|| ApiError::conflict("This session has no saved OMP history"))?;
@@ -50,7 +45,10 @@ pub(super) async fn page(
                 path: session.cwd.into(),
                 environment: session.environment,
             },
-            session.root_registered,
+            !matches!(
+                session.execution_block.as_deref(),
+                Some("root_removed" | "root_relocated")
+            ),
         )
     };
     let permit = READS.try_acquire().map_err(|_| {
@@ -85,7 +83,7 @@ pub(super) async fn page(
             return Err(history_changed());
         }
         let header = history::read_header_from(bytes.as_slice())?;
-        let root_matches = (!registered && FsPath::new(&header.cwd) == root.path)
+        let root_matches = (!original_registration && FsPath::new(&header.cwd) == root.path)
             || history::same_root(&header, &root)?;
         if !root_matches {
             return Err(ApiError::bad(

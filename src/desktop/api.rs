@@ -147,6 +147,17 @@ pub(super) struct Session {
     pub pinned: bool,
     pub omp_file: Option<String>,
     pub root_registered: Option<bool>,
+    pub execution_block: Option<ExecutionBlock>,
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum ExecutionBlock {
+    RootRelocated,
+    RootRemoved,
+    ContextChanged,
+    #[serde(other)]
+    Unknown,
 }
 
 fn windows_environment() -> String {
@@ -166,6 +177,25 @@ pub(super) enum InterruptionReason {
 }
 
 impl Session {
+    pub fn execution_block_message(&self) -> Option<&'static str> {
+        match self.execution_block {
+            Some(ExecutionBlock::RootRelocated) => {
+                Some("This session belongs to the root’s original checkout.")
+            }
+            Some(ExecutionBlock::ContextChanged) => {
+                Some("This session’s context roots changed. Restore them or start a new session.")
+            }
+            Some(ExecutionBlock::RootRemoved) => Some("This session’s execution root was removed."),
+            Some(ExecutionBlock::Unknown) => {
+                Some("This session’s execution target is unavailable.")
+            }
+            None if self.root_registered == Some(false) => {
+                Some("This session’s execution root was removed.")
+            }
+            None => None,
+        }
+    }
+
     pub fn status_label(&self) -> &str {
         if self.status != "interrupted" {
             return &self.status;
@@ -221,6 +251,7 @@ pub(super) struct EventPage {
     pub pending: Vec<Value>,
     pub attached: bool,
     pub root_registered: Option<bool>,
+    pub execution_block: Option<ExecutionBlock>,
 }
 
 #[derive(Deserialize)]

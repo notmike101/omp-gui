@@ -660,7 +660,7 @@ async fn add_session(
             "Choose a model using its provider/model selector",
         ));
     }
-    let host = app.lock()?;
+    let mut host = app.lock()?;
     if host.stopping {
         return Err(ApiError::conflict("Host is shutting down"));
     }
@@ -690,9 +690,18 @@ async fn add_session(
         .transpose()?;
     let contexts = serde_json::to_string(&input.context_root_ids)
         .map_err(|_| ApiError::bad("Invalid roots"))?;
-    host.db.execute(
-        "INSERT INTO session (id,workspace_id,root_id,name,status,omp_file,context_ids,model,omp_environment) VALUES (?1,?2,?3,?4,'detached',?5,?6,?7,?8)",
-        params![id,input.workspace_id,input.root_id,name,resume,contexts,input.model,root.environment],
+    let tx = host.db.transaction()?;
+    tx.execute(
+        "INSERT INTO session (id,workspace_id,root_id,name,status,omp_file,context_ids,model,omp_environment,execution_cwd)
+         VALUES (?1,?2,?3,?4,'detached',?5,?6,?7,?8,?9)",
+        params![id,input.workspace_id,input.root_id,name,resume,contexts,input.model,root.environment,root.path.to_string_lossy()],
     )?;
-    Ok(Json(store::session(&host.db, &id)?))
+    tx.execute(
+        "INSERT INTO session_context SELECT ?1,r.id,r.path,r.environment
+         FROM json_each(?2) c JOIN root r ON r.id=c.value",
+        params![id, contexts],
+    )?;
+    let session = store::session(&tx, &id)?;
+    tx.commit()?;
+    Ok(Json(session))
 }

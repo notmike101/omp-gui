@@ -354,7 +354,8 @@ impl Desktop {
             || !self.local.view.side_open
             || self.sessions.iter().any(|session| {
                 self.local.view.session.as_ref() == Some(&session.id)
-                    && session.root_registered == Some(false)
+                    && (session.root_registered == Some(false)
+                        || session.execution_block == Some(api::ExecutionBlock::RootRelocated))
             })
         {
             return;
@@ -480,12 +481,13 @@ impl Desktop {
     }
 
     fn action(&mut self, session: &str, action: &str, data: Value) -> Option<String> {
-        if self
+        if let Some(message) = self
             .sessions
             .iter()
-            .any(|item| item.id == session && item.root_registered == Some(false))
+            .find(|item| item.id == session)
+            .and_then(Session::execution_block_message)
         {
-            self.error = Some("This session’s execution root was removed.".into());
+            self.error = Some(message.into());
             return None;
         }
         if self.terminals.holds(session) {
@@ -711,6 +713,7 @@ impl Desktop {
                 }
                 let detached = transcript.detached
                     || page.root_registered == Some(false)
+                    || page.execution_block.is_some()
                     || self.terminals.holds(&session);
                 transcript.cursor = transcript.cursor.max(page.cursor);
                 transcript.dialogs = page.pending.into();
@@ -725,6 +728,7 @@ impl Desktop {
                     record.status = page.status;
                     record.interruption_reason = page.interruption_reason;
                     record.root_registered = page.root_registered.or(record.root_registered);
+                    record.execution_block = page.execution_block;
                 }
                 for event in &history_events {
                     self.history_event(&session, event);
