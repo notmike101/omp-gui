@@ -334,6 +334,8 @@ def exercise(executable, scratch, env, data, linux, distro, fixture, selected, r
                 connection.close()
                 tracked = request("/v1/engine/change")["change"]
                 assert tracked["id"] == tracked_request["request_id"] and tracked["state"] == "running"
+                preview = request("/v1/shutdown", {"confirmed": True, "sessions": [], "terminals": []})
+                assert not preview["stopping"] and preview["engine_change"] == tracked
                 request("/v1/engine/path", tracked_request, status=409)
             finally:
                 connection.close()
@@ -350,7 +352,8 @@ def exercise(executable, scratch, env, data, linux, distro, fixture, selected, r
             assert request("/v1/engine/path", {**scope, "confirmed": True, "path": selected})["engine"] == chosen
             assert request("/v1/engine/path", tracked_request)["engine"]["path"] == alternate
             assert request(engine_route)["engine"] == chosen
-            print("PASS disconnected WSL change completed and its retried ID replayed without selecting again", flush=True)
+            assert request("/v1/shutdown", {})["engine_change"] is None
+            print("PASS shutdown waited for the disconnected WSL change, and retries replayed its result", flush=True)
 
         root_route = f"/v1/workspaces/{workspace['id']}/roots/{root['id']}"
         review = request(root_route + "/review")

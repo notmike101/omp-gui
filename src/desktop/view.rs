@@ -1515,6 +1515,7 @@ impl Desktop {
     fn host_windows(&mut self, ctx: &egui::Context) {
         if let Some(preview) = &self.shutdown {
             let mut confirm = false;
+            let mut refresh = false;
             let mut open = true;
             egui::Window::new("Shut down OMP host?")
                 .open(&mut open)
@@ -1538,9 +1539,19 @@ impl Desktop {
                             terminal.cwd
                         ));
                     }
-                    confirm = ui
-                        .button(RichText::new("Shut down").color(super::render::tint(ui, RED)))
-                        .clicked();
+                    if let Some(change) = &preview.engine_change {
+                        ui.label(format!(
+                            "{} · {} · Running",
+                            engine_operation_label(&change.operation),
+                            change.environment
+                        ));
+                        ui.label("Wait for the OMP change to finish, then refresh the preview.");
+                        refresh = ui.button("Refresh preview").clicked();
+                    } else {
+                        confirm = ui
+                            .button(RichText::new("Shut down").color(super::render::tint(ui, RED)))
+                            .clicked();
+                    }
                 });
             if confirm {
                 let sessions: Vec<&str> = preview
@@ -1560,6 +1571,13 @@ impl Desktop {
                     Some(json!({"confirmed": true, "sessions": sessions, "terminals": terminals})),
                 );
                 self.shutdown = None;
+            } else if refresh {
+                self.http(
+                    Reply::ShutdownPreview,
+                    "/v1/shutdown",
+                    None,
+                    Some(json!({})),
+                );
             } else if !open {
                 self.shutdown = None;
             }
@@ -1583,12 +1601,7 @@ impl Desktop {
                         || self.engine_request.is_some()
                         || self.engine_confirm.is_some();
                     if host_changing || progress["environment"] == self.engine_environment {
-                        let operation = match progress["operation"].as_str() {
-                            Some("install") => "Install or repair",
-                            Some("rollback") => "Rollback",
-                            Some("path") => "Select executable",
-                            _ => "Bun update",
-                        };
+                        let operation = engine_operation_label(field(progress, "operation"));
                         ui.label(format!(
                             "{operation} · {} · {}",
                             field(progress, "environment"),
@@ -1819,6 +1832,16 @@ impl Desktop {
                 self.engine_confirm = Some((operation, data));
             }
         }
+    }
+}
+
+fn engine_operation_label(operation: &str) -> &str {
+    match operation {
+        "install" => "Install or repair",
+        "rollback" => "Rollback",
+        "path" => "Select executable",
+        "bun-update" => "Bun update",
+        _ => "OMP change",
     }
 }
 

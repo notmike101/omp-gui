@@ -192,6 +192,13 @@ pub(super) struct ShutdownPreview {
     pub affected: Vec<Session>,
     #[serde(default)]
     pub terminals: Vec<ShutdownTerminal>,
+    pub engine_change: Option<ShutdownEngineChange>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct ShutdownEngineChange {
+    pub operation: String,
+    pub environment: String,
 }
 
 #[derive(Deserialize)]

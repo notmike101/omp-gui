@@ -51,7 +51,7 @@ const server = http.createServer(async (request, response) => {
     return response.end(content);
   }
   if (route === "/v1/remote/me") return reply({name: "Fixture", scopes: viewing ? ["view"] :
-    ["view", "session_actions", "files", ...(managing ? ["admin"] : [])]});
+    ["view", "session_actions", "files", ...(managing ? ["admin", "terminal"] : [])]});
   if (route === "/v1/hello") return reply({version: 1, capabilities: ["workspaces", "sessions", "view-history", "saved-history", "files", "management", "engine-change-status"]});
   if (route === "/v1/workspaces") return reply([{id: "w", project: "Synthetic", name: "Root", roots: [root, linuxRoot]}]);
   if (route === "/v1/engine" || route === "/v1/engine/releases") {
@@ -68,6 +68,14 @@ const server = http.createServer(async (request, response) => {
     assert(managing && !viewing);
     return reply({change: bunStarted ? {id: bunRequest, environment: linuxRoot.environment,
       operation: "bun-update", state: bunUpdated ? "completed" : "running", error: null} : null});
+  }
+  if (route === "/v1/shutdown") {
+    assert(managing && !viewing && request.method === "POST");
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    assert.deepEqual(JSON.parse(Buffer.concat(chunks)), {});
+    return reply({stopping: false, affected: [], terminals: [], engine_change: bunStarted && !bunUpdated ?
+      {id: bunRequest, environment: linuxRoot.environment, operation: "bun-update", state: "running"} : null});
   }
   if (route === "/v1/engine/bun-update") {
     assert(managing && !viewing);
@@ -220,10 +228,16 @@ async function main() {
     assert(description.includes("@oh-my-pi/pi-natives-linux-x64@19.3.0"));
     await page.locator("#engine-change").getByText(/Bun update.*Fixture.*running/).waitFor();
     assert(await page.locator("#engine-install").isDisabled());
+    await page.getByText("Host shutdown", {exact: true}).tap();
+    await page.getByRole("button", {name: "Preview shutdown"}).tap();
+    await page.locator("#shutdown-affected").getByText(/Bun update.*Fixture.*Running/).waitFor();
+    assert(await page.getByRole("button", {name: "Shut down host", exact: true}).isHidden());
     bunUpdated = true;
     await page.locator("#engine-change").getByText(/Bun update.*Fixture.*completed/).waitFor();
     await page.locator("#engine-details").getByText(/19\.3\.0.*omp/).waitFor();
     assert(await page.locator("#engine-install").isEnabled());
+    await page.getByRole("button", {name: "Preview shutdown"}).tap();
+    await page.getByRole("button", {name: "Shut down host", exact: true}).waitFor();
     console.log("PASS mobile recovered the reviewed WSL Bun update after its POST response was lost");
     await page.getByRole("button", {name: "Session", exact: true}).tap();
     await page.locator("#root").selectOption(root.id);

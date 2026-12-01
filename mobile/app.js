@@ -2931,6 +2931,8 @@ function resetEngine() {
 }
 
 const engineChanging = () => state.engineBusy || state.engineChange?.state === "running";
+const engineOperationLabel = (operation) =>
+  ({install: "Install or repair", rollback: "Rollback", path: "Select executable", "bun-update": "Bun update"})[operation] || "OMP change";
 
 async function refreshEngineChange() {
   if (!has("admin") || !supports("engine-change-status")) return false;
@@ -2949,9 +2951,8 @@ async function refreshEngineChange() {
   const previous = state.engineChange;
   state.engineChange = change;
   const activeEnvironment = root()?.environment || "windows";
-  const labels = {install: "Install or repair", rollback: "Rollback", path: "Select executable", "bun-update": "Bun update"};
   setStatus("engine-change", change && (change.state === "running" || change.environment === activeEnvironment) ?
-    [labels[change.operation], change.environment, change.state, change.error].filter(Boolean).join(" · ") : "");
+    [engineOperationLabel(change.operation), change.environment, change.state, change.error].filter(Boolean).join(" · ") : "");
   if (state.engineResult) renderEngine(state.engineResult);
   return change && change.environment === activeEnvironment && change.state !== "running" &&
     (change.id !== previous?.id || change.state !== previous?.state);
@@ -3038,20 +3039,24 @@ function renderShutdown(result, changed) {
   state.shutdownPreview = result;
   const sessions = result.affected || [];
   const terminals = result.terminals || [];
+  const change = result.engine_change;
   const rows = [
     ...sessions.map((session) => `Session · ${session.name} · ${session.status}`),
     ...terminals.map((terminal) => `Terminal · ${terminalIdentity(terminal)}`),
   ];
+  if (change) rows.push(`${engineOperationLabel(change.operation)} · ${change.environment} · Running`);
   $("shutdown-affected").replaceChildren(...rows.map((row) => elem("li", row)));
-  setStatus("shutdown-status", changed ? "Active work changed. Review this updated list and confirm again." :
+  setStatus("shutdown-status", change ? "Wait for the OMP change to finish, then preview shutdown again." :
+    changed ? "Active work changed. Review this updated list and confirm again." :
     rows.length ? "These sessions and terminals will be stopped." : "No active sessions or terminals.");
-  $("shutdown-confirm").hidden = false;
+  $("shutdown-confirm").hidden = Boolean(change);
 }
 
 async function shutdownHost(confirm) {
   if (!has("admin") || !has("terminal") || state.shutdownBusy) return;
   const preview = state.shutdownPreview;
-  if (confirm && (!preview || !window.confirm("Shut down the OMP GUI host? Start OMP GUI on the desktop to reconnect."))) return;
+  if (confirm && (!preview || preview.engine_change ||
+      !window.confirm("Shut down the OMP GUI host? Start OMP GUI on the desktop to reconnect."))) return;
   const request = ++state.shutdownRead;
   state.shutdownBusy = true;
   try {

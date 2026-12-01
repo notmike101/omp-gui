@@ -494,6 +494,12 @@ pub(super) struct EngineChange {
     result: Option<Result<Value>>,
 }
 
+impl EngineChange {
+    pub(super) fn is_running(&self) -> bool {
+        self.result.is_none()
+    }
+}
+
 pub(super) async fn change_status(State(app): State<App>) -> Result<Json<Value>> {
     Ok(Json(json!({"change": app.lock()?.engine_changes.back()})))
 }
@@ -553,7 +559,11 @@ where
     // The host owns the mutation even when the initiating HTTP connection drops.
     tokio::spawn(async move {
         let _guard = guard;
-        let result = work(app.clone(), target, root).await;
+        let worker = app.clone();
+        let result = match tokio::spawn(async move { work(worker, target, root).await }).await {
+            Ok(result) => result,
+            Err(_) => Err(ApiError::internal("OMP installation change worker stopped")),
+        };
         if let Some(change) = app.lock()?.engine_changes.back_mut() {
             change.state = if result.is_ok() {
                 "completed"

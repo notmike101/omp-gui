@@ -107,6 +107,14 @@ async fn local_router_checks_token_host_and_browser_origin() {
 async fn engine_change_keeps_its_lock_and_result_after_the_caller_detaches() {
     let path = tempfile::tempdir().unwrap();
     let app = test_app(path.path());
+    let preview = operations::shutdown_host(
+        State(app.clone()),
+        Json(serde_json::from_value(json!({})).unwrap()),
+    )
+    .await
+    .unwrap()
+    .0;
+    assert!(preview["engine_change"].is_null());
     let (started, running) = tokio::sync::oneshot::channel();
     let (resume, gate) = tokio::sync::oneshot::channel();
     let id = Uuid::new_v4();
@@ -130,6 +138,18 @@ async fn engine_change_keeps_its_lock_and_result_after_the_caller_detaches() {
     assert_eq!(running["change"]["state"], "running");
     assert_eq!(running["change"]["environment"], "windows");
     assert_eq!(running["change"]["id"], json!(id));
+    let confirmation = || {
+        Json(
+            serde_json::from_value(json!({"confirmed":true,"sessions":[],"terminals":[]})).unwrap(),
+        )
+    };
+    let blocked_shutdown = operations::shutdown_host(State(app.clone()), confirmation())
+        .await
+        .unwrap()
+        .0;
+    assert_eq!(blocked_shutdown["stopping"], false);
+    assert_eq!(blocked_shutdown["engine_change"]["id"], json!(id));
+    assert!(!app.lock().unwrap().stopping);
     let duplicate = engines::run_change(app.clone(), target.clone(), "install", |_, _, _| async {
         panic!("The same request ID started twice")
     })
@@ -172,7 +192,28 @@ async fn engine_change_keeps_its_lock_and_result_after_the_caller_detaches() {
     })
     .await
     .unwrap_err();
-    let failed = engines::change_status(State(app)).await.unwrap().0;
+    let failed = engines::change_status(State(app.clone())).await.unwrap().0;
     assert_eq!(failed["change"]["state"], "failed");
     assert_eq!(failed["change"]["error"], error.1);
+
+    let crashed = engines::run_change(
+        app.clone(),
+        Default::default(),
+        "install",
+        |_, _, _| async { panic!("synthetic engine worker panic") },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(crashed.0, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        engines::change_status(State(app.clone())).await.unwrap().0["change"]["state"],
+        "failed"
+    );
+    assert_eq!(
+        operations::shutdown_host(State(app), confirmation())
+            .await
+            .unwrap()
+            .0["stopping"],
+        true
+    );
 }

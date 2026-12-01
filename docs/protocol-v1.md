@@ -46,7 +46,7 @@ Reference implementation is the Rust host. Desktop reads `%LOCALAPPDATA%\OMP GUI
 | POST `/v1/engine/bun-update` | Use `{confirmed:true,confirmation}` from the preceding response's optional `bun_update` preview. Admin scope. The host revalidates the selected Windows x64 Bun launcher and upgrades its packages to the pin. Previews expire after three minutes and can be consumed once. |
 | POST `/v1/engine/install`, `/v1/engine/rollback` | Explicit `{confirmed:true}` with optional `workspace_id` and `root_id`. Affects new processes. |
 | POST `/v1/engine/path` | Trusted executable selection with `path`, `confirmed`, and optional root IDs. Paired devices need Admin and Terminal. |
-| POST `/v1/shutdown` | Call with `{}` for current affected engines and terminals, then `{confirmed:true,sessions:[ids],terminals:[ids]}`. Paired devices need Admin and Terminal. |
+| POST `/v1/shutdown` | Call with `{}` for affected sessions and terminals, then `{confirmed:true,sessions:[ids],terminals:[ids]}`. If an engine change is running, either request returns `stopping:false` and the active `engine_change`. Refresh the preview after the change finishes. Paired devices need Admin and Terminal. |
 
 See [the remote setup and local pairing endpoints](remote.md) for cookie handling, invitations and device scopes. Browser access covers the method/path pairs allowed by that device's scopes.
 

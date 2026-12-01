@@ -6,7 +6,6 @@ pub(super) async fn shutdown_host(
 ) -> Result<Json<Value>> {
     let terminals = app.terminal_records.lock().await;
     let mut host = app.lock()?;
-    host.bun_update.require_available("windows")?;
     let ids: Vec<_> = host.live.keys().cloned().collect();
     let affected: Vec<_> = ids
         .iter()
@@ -15,12 +14,18 @@ pub(super) async fn shutdown_host(
     let confirmed: HashSet<_> = input.sessions.iter().collect();
     let affected_terminals: Vec<_> = terminals.values().cloned().collect();
     let confirmed_terminals: HashSet<_> = input.terminals.iter().copied().collect();
-    if !input.confirmed
+    let engine_change = host
+        .engine_changes
+        .back()
+        .filter(|change| change.is_running());
+    if engine_change.is_some()
+        || !input.confirmed
         || !ids.iter().all(|id| confirmed.contains(id))
         || !terminals.keys().all(|id| confirmed_terminals.contains(id))
     {
         return Ok(Json(
-            json!({"stopping":false,"affected":affected,"terminals":affected_terminals}),
+            json!({"stopping":false,"affected":affected,"terminals":affected_terminals,
+                   "engine_change":engine_change}),
         ));
     }
     store::record_shutdown(&host.db)?;
