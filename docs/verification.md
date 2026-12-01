@@ -134,3 +134,17 @@ $engine = (Get-Command omp.exe).Source
 $bins = 'target/x86_64-pc-windows-msvc/release'
 py -3 -B tests/long_history_e2e.py $bins $engine
 ```
+
+## Windows x64 packages from `ca6ea88`
+
+The installer and portable build from `ca6ea885d4b907f40d05b8c156e7881929afd2e3` use OMP 19.3.0. Both are unsigned. On Windows 11 Pro x64 build 26300, `scripts/package.ps1` used NSIS 3.12 and the pinned Rust toolchain. The artifacts are under `dist` with `SHA256SUMS.txt`.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| `omp-gui-0.1.0-windows-x64-setup.exe` | `f583de80ce44134a30493417c7caa8345b31b12553ae54a02ba0acec71dd0f9d` |
+| `omp-gui-0.1.0-windows-x64-portable.zip` | `7128fa367e3afea46fee7568a79f98cb9e90f761d3245a2e8e0ed12e344fd7fa` |
+
+- `cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked --all-targets` passed. The Rust suite ran 85 tests and reported four ignored. The compact Chrome transcript regression also passed.
+- `packaging/test-package.ps1` used the exact installer and unpacked ZIP with `-InstallerLifecycle -ManagedOnboarding -DesktopAutoStart` and a synthetic 0.0.9 installer. It verified first-run install with fresh app data, OMP download and repair, real prompt and persisted history, upgrade, portable launch, and uninstall with user data preserved. The Windows account was shared with the test harness.
+- The unpacked host passed `host_e2e.py --terminal`, `remote_e2e.py`, `checkouts_e2e.py`, `review_e2e.py`, `mcp_e2e.py`, and `subagents_e2e.py`. `wsl_session_e2e.py --managed --terminal` passed on a disposable Alpine 3.22.2 WSL2 guest, including scoped provider operations, Git review, editor, terminal, OMP continuation, managed activation and rollback, and project plugin, template and MCP lifecycle.
+- `android_lan_admin_e2e.cjs` passed with the unpacked binaries in both Android emulator orientations over trusted private LAN HTTPS. [Android saved-history acceptance](remote-acceptance.md#saved-history-after-peer-detachment)
