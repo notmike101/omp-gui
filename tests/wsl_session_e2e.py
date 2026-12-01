@@ -315,6 +315,12 @@ def provider_oauth(request, scope, linux, fixture, repo, selected):
             assert choice, visible[-2400:].decode("utf-8", errors="replace")
             return choice
 
+    def close_terminal():
+        if not poll()["closed"]:
+            request(route + "/terminate", {"confirmed": True})
+            wait_for(lambda: poll()["closed"], "stop provider OAuth terminal")
+        assert request(route, method="DELETE")["closed"]
+
     try:
         try:
             choice = wait_for(choice_prompt, "provider chooser")
@@ -325,10 +331,7 @@ def provider_oauth(request, scope, linux, fixture, repo, selected):
         assert result["exit_code"] == 0 and b"Credentials saved to" in screen, bytes(screen[-1200:])
         assert b"fixture-access-1" not in screen
     finally:
-        if not poll()["closed"]:
-            request(route + "/terminate", {"confirmed": True})
-            wait_for(lambda: poll()["closed"], "stop provider OAuth terminal")
-        assert request(route, method="DELETE")["closed"]
+        close_terminal()
 
     try:
         inference = linux("/bin/sh", "-c", 'cd -- "$1"; shift; exec "$@"', "fixture", repo, selected,
@@ -339,6 +342,27 @@ def provider_oauth(request, scope, linux, fixture, repo, selected):
     assert ANSWER in inference
     assert "authenticated-provider" in linux("cat", "--", fixture + "/model requests").splitlines()
     print("PASS WSL provider sign-in stored a loopback OAuth grant consumed by a new OMP process", flush=True)
+
+    terminal = request("/v1/terminals", {**spec, "id": str(uuid.uuid4()), "shell": "omp", "model": MODEL})
+    route = "/v1/terminals/" + terminal["id"]
+    cursor, screen, answered = 0, bytearray(), False
+    try:
+        wait_for(lambda: poll() and answered and (b"Fixture Model" in screen or b"fixture-model" in screen),
+                 "OMP terminal for provider logout")
+        request(route + "/input", {"text": "/logout fixture-oauth\r"})
+        wait_for(lambda: poll() and b"account to log out" in screen, "OMP account picker")
+        request(route + "/input", {"text": "\r"})
+        wait_for(lambda: poll() and b"Credential removed from" in screen, "OMP credential removal")
+    except AssertionError as error:
+        visible = re.sub(rb"\x1b\[[0-?]*[ -/]*[@-~]", b"", screen)
+        raise AssertionError(f"{error}: {visible[-2400:].decode('utf-8', errors='replace')}") from error
+    finally:
+        close_terminal()
+
+    # This launcher confines credential export to the disposable test profile.
+    stored = json.loads(linux(selected, "auth", "export"))
+    assert not any(row["provider"] == "fixture-oauth" for row in stored["credentials"])
+    print("PASS WSL OMP account picker removed the credential from the guest profile", flush=True)
 
 
 def mcp_oauth(request, session, management, repo, linux, fixture, port):

@@ -43,4 +43,4 @@ Set `OMP_GUI_PROVIDER_TEST_OMP` to the absolute path to the pinned executable an
 
 The connection test uses a disposable loopback synthetic provider and checks both a successful stream and a rejected request. With `OMP_GUI_PROVIDER_TEST_OMP` set, run `cargo test --lib pinned_omp_connection_check`.
 
-The WSL provider sign-in fixture also verifies OMP's extension-contributed OAuth chooser and credential persistence across processes using a loopback issuer. [Run the WSL OAuth fixture](wsl.md#reproduce-a-real-prompt-and-resume-in-wsl).
+The WSL provider sign-in fixture also verifies OMP's extension-contributed OAuth chooser, credential persistence across processes, and local `/logout` using a loopback issuer. [Run the WSL OAuth fixture](wsl.md#reproduce-a-real-prompt-and-resume-in-wsl).
