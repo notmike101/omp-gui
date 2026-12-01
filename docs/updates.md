@@ -30,7 +30,7 @@ The preview includes the exact package directory. The host follows the Windows B
 
 `POST /v1/engine/rollback` with `{"confirmed":true}` revalidates the retained managed selection, or probes the configured or discovered local engine when no previous managed release is recorded. The host saves the rollback only after a successful probe. `POST /v1/engine/path` takes an absolute executable path and `confirmed:true`. Paired devices need both Admin and Terminal for path selection. This build accepts the exact pinned version.
 
-An interrupted download may leave an unreferenced `.stage-*` directory. Remove old staging directories while the host is stopped. If a published copy fails verification, take it out of use and move the damaged directory aside after its processes exit, then retry the install.
+Use **Install or repair pinned release** on either client if the active managed binary is missing or its integrity check fails. The host downloads, verifies and probes a replacement before atomically publishing it at the same release path. The existing rollback selection is retained. If Windows denies replacement because a process still holds the executable, close that process and retry. An interrupted download may leave an unreferenced `.stage-*` directory. Remove old staging directories while the host is stopped.
 
 ## WSL installation and selection
 
@@ -50,7 +50,7 @@ For an older Bun-managed OMP in a glibc x64 or ARM64 WSL distro, **Check OMP ver
 
 The host records an in-progress update before changing the package tree. The Linux updater uses a guest-side advisory lock and a bounded execution time so another host attempt cannot race a Bun process left behind after a host interruption. This flow needs `flock` and `timeout` in the distro. After a failure or interruption it requires verification of the original installation before new external OMP launches in that distro. Repair the original install through Bun and use **Check OMP version and releases** to verify the three packages, or select the verified app-managed pin. The native Linux npm add-on requires glibc, so the musl remediation points to the app-managed musl build. Installations under the Nix store identify the original flake input or profile as the place to update. [Pinned OMP updater](https://github.com/can1357/oh-my-pi/blob/v19.3.0/packages/coding-agent/src/cli/update-cli.ts) · [Bun global installation settings](https://bun.com/docs/runtime/bunfig#install-globaldir)
 
-If a managed path becomes missing, corrupt, or belongs to a replaced distro, select or roll back to a working engine. An interrupted transfer may leave an unreferenced `.stage-*` directory inside the managed directory. Clear such directories only after the corresponding installer has stopped.
+Use **Install or repair pinned release** with the affected WSL root selected to replace a missing or damaged pinned binary. A damaged directory layout, a symlink, or a path owned by a different guest user requires resolving that path in the distro or selecting a working engine. An interrupted transfer may leave an unreferenced `.stage-*` directory inside the managed directory. Clear such directories only after the corresponding installer has stopped.
 
 ## Verification
 
@@ -67,7 +67,7 @@ For a disposable WSL distro with the required runtime libraries installed, set `
 
     cargo test --lib install::wsl::tests::official_linux_release_installs_and_reuses -- --ignored --exact
 
-This test checks the official Linux asset through installation, an independent probe, and reuse of the verified copy. The published copy remains in the disposable distro.
+This test checks the official Linux asset through installation, an independent probe, and reuse of the verified copy. In a separate temporary guest home, it rejects a damaged download, repairs corrupt and missing copies at the same path, and refuses to replace a symlink. The first published copy remains in the disposable distro.
 
 The live WSL session harness also covers side-by-side activation from an external 19.2.0 to managed 19.3.0. It checks a new RPC process against the managed binary, leaves the old executable on PATH for standalone use, and verifies that rollback to the incompatible version is rejected. See the `--upgrade-from-19-2` instructions in [WSL acceptance](wsl.md).
 

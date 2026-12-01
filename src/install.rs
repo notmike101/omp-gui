@@ -260,6 +260,23 @@ fn verify_binary(path: &Path, size: u64, sha256: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn managed_entry(path: &Path, directory: bool) -> Result<bool, String> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata)
+            if (if directory {
+                metadata.is_dir()
+            } else {
+                metadata.is_file()
+            }) && path.canonicalize().as_deref().ok() == Some(path) =>
+        {
+            Ok(true)
+        }
+        Ok(_) => Err(format!("Unexpected managed OMP path: {}", path.display())),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(format!("{}: {err}", path.display())),
+    }
+}
+
 fn stage<R: Read>(
     data_dir: &Path,
     release: ReleaseMetadata,
@@ -281,9 +298,13 @@ fn stage<R: Read>(
         probe(&candidate.path, &candidate.version)?;
         Ok(candidate.clone())
     };
-    if published.exists() {
-        // shortcut: corrupt published copies need manual recovery, add repair when the host can retire their paths.
-        return reuse();
+    let repair = managed_entry(&published, true)?;
+    if repair
+        && managed_entry(&candidate.path, false)?
+        && verify_binary(&candidate.path, candidate.size, &candidate.sha256).is_ok()
+    {
+        probe(&candidate.path, &candidate.version)?;
+        return Ok(candidate);
     }
 
     let staging = root.join(format!(".stage-{}", uuid::Uuid::new_v4()));
@@ -299,6 +320,23 @@ fn stage<R: Read>(
         verify_binary(&executable, release.size, release.sha256)?;
         probe(&executable, release.version)?;
 
+        if repair {
+            // Replace only the byte-identical release after the replacement has been verified.
+            if !managed_entry(&published, true)? {
+                return Err(
+                    "The managed OMP directory disappeared during repair. Retry the installation."
+                        .into(),
+                );
+            }
+            managed_entry(&candidate.path, false)?;
+            fs::rename(&executable, &candidate.path).map_err(|err| {
+                format!(
+                    "Could not repair OMP at {}: {err}. Close processes using that executable, then retry.",
+                    candidate.path.display()
+                )
+            })?;
+            return Ok(candidate.clone());
+        }
         match fs::rename(&staging, &published) {
             Ok(()) => Ok(candidate.clone()),
             Err(_) if published.exists() => reuse(),
@@ -387,6 +425,30 @@ mod tests {
                 .unwrap_err()
                 .contains("SHA-256")
         );
+        let offline = stage(
+            data.path(),
+            release,
+            || -> Result<&[u8], String> { Err("offline".into()) },
+            |_, _| panic!("corrupt release reached the probe"),
+        );
+        assert_eq!(offline.unwrap_err(), "offline");
+        assert_eq!(fs::read(&candidate.path).unwrap(), b"corrupted");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
+        let repair = || stage(data.path(), release, || Ok(&bytes[..]), |_, _| Ok(()));
+        assert_eq!(repair().unwrap(), candidate);
+        validate_managed(data.path(), &candidate).unwrap();
+        fs::remove_file(&candidate.path).unwrap();
+        assert_eq!(repair().unwrap(), candidate);
+        validate_managed(data.path(), &candidate).unwrap();
+        fs::remove_file(&candidate.path).unwrap();
+        fs::create_dir(&candidate.path).unwrap();
+        assert!(
+            repair()
+                .unwrap_err()
+                .contains("Unexpected managed OMP path")
+        );
+        assert!(candidate.path.is_dir());
+        validate_managed(data.path(), &previous).unwrap();
     }
 
     #[test]

@@ -164,6 +164,22 @@ def run(host_exe, root, model, rollback):
         assert host.request(base + "/detach", {})["detached"]
         print("Canonical OMP transcript and model selection survived a clean host restart", flush=True)
 
+        before_repair = path.read_bytes()
+        host.close()
+        executable.write_bytes(b"synthetic damaged managed binary")
+        host = start()
+        broken = host.request("/v1/engine")["engine"]
+        assert broken["source"] == "app-managed" and "SHA-256" in broken["error"]
+        rejects(409, lambda: host.request(providers))
+        repaired = install(host)
+        assert repaired == managed
+        with executable.open("rb") as binary:
+            assert hashlib.file_digest(binary, "sha256").hexdigest() == pinned["sha256"]
+        assert path.read_bytes() == before_repair
+        assert KEY not in json.dumps(host.request(providers))
+        print("Repaired the damaged managed binary while preserving the canonical transcript and provider",
+              flush=True)
+
         if rollback:
             # A scoped external copy avoids probing or selecting a real user's OMP.
             external = root / "selected installation" / "bin" / "omp.exe"

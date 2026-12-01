@@ -64,6 +64,16 @@ validate_layout() {
     [ -d "$nearest" ] && [ -O "$nearest" ] &&
         [ "$(realpath -- "$nearest")" = "$nearest" ]
 }
+validate_release() {
+    if [ -e "$release" ] || [ -L "$release" ]; then
+        [ -d "$release" ] && [ -O "$release" ] &&
+            [ "$(realpath -- "$release")" = "$release" ] || return 1
+    fi
+    if [ -e "$path" ] || [ -L "$path" ]; then
+        [ -f "$path" ] && [ -O "$path" ] &&
+            [ "$(realpath -- "$path")" = "$path" ] || return 1
+    fi
+}
 verify() {
     binary=$1
     [ -f "$binary" ] && [ -O "$binary" ] && [ -x "$binary" ] &&
@@ -75,22 +85,30 @@ verify() {
     [ "${reported#omp/}" = "$version" ] || exit 6
 }
 validate_layout || exit 4
-if [ "$mode" = probe ]; then
-    if [ ! -e "$release" ] && [ ! -L "$release" ]; then exit 3; fi
+validate_release || exit 4
+if [ "$mode" != install ]; then
+    [ -f "$path" ] || exit 3
     verify "$path"
 else
     mkdir -p -- "$root"
-    validate_layout || exit 4
-    stage=$(mktemp -d "$root/.stage-XXXXXXXXXX")
+    validate_layout && validate_release || exit 4
+    stage_parent=$root
+    if [ -d "$release" ]; then stage_parent=$release; fi
+    stage=$(mktemp -d "$stage_parent/.stage-XXXXXXXXXX")
     trap 'rm -f -- "$stage/omp"; rmdir -- "$stage"' EXIT
     cat > "$stage/omp"
     chmod 700 -- "$stage/omp"
     verify "$stage/omp"
     sync -f -- "$stage/omp"
-    if [ ! -e "$release" ] && [ ! -L "$release" ]; then
+    if [ "$stage_parent" = "$release" ]; then
+        validate_layout && validate_release || exit 4
+        [ -d "$release" ] || exit 7
+        mv -fT -- "$stage/omp" "$path" || exit 7
+    else
         mv -nT -- "$stage" "$release" || [ -d "$release" ] || exit 7
+        validate_release || exit 4
+        if [ ! -d "$stage" ]; then trap - EXIT; fi
     fi
-    if [ ! -d "$stage" ]; then trap - EXIT; fi
     verify "$path"
 fi
 printf '%s\n' "$path"
@@ -151,7 +169,7 @@ fn release_for(platform: &str) -> Result<ReleaseMetadata, String> {
 pub(crate) fn install(target: &WslTarget) -> Result<ManagedLinux, String> {
     let release = release(target)?;
     let size = release.size.to_string();
-    let args = ["probe", release.version, release.sha256, &size];
+    let args = ["check", release.version, release.sha256, &size];
     let path = match invoke(target, INSTALL, &args, None, PROBE)? {
         Some(path) => path,
         None => {
@@ -244,11 +262,13 @@ fn invoke(
     };
     if !status.success() {
         return match status.code() {
-            Some(3) if script == INSTALL && args.first() == Some(&"probe") => Ok(None),
+            Some(3) if script == INSTALL => Ok(None),
+            Some(5) if script == INSTALL && args.first() == Some(&"check") => Ok(None),
             Some(4) if script == PLATFORM => Err("Managed WSL OMP requires Linux x64 or ARM64 with glibc or musl".into()),
-            Some(4) => Err("The WSL managed directory is not a real directory owned by the distro user".into()),
+            Some(4) => Err("The WSL managed directory or executable is not a regular path owned by the distro user".into()),
             Some(5) => Err("Managed WSL OMP failed its size or SHA-256 integrity check".into()),
             Some(6) => Err("Managed WSL OMP could not report the required version in the distro. Check its runtime dependencies.".into()),
+            Some(7) => Err("Could not publish the managed WSL OMP executable. Check permissions and free space in the selected distro.".into()),
             _ => Err(format!("The WSL installer exited with {status}")),
         };
     }
@@ -286,6 +306,50 @@ mod tests {
         assert_eq!(candidate.version, PINNED_VERSION);
         assert_eq!(probe(&target, &candidate).unwrap(), candidate.path);
         assert_eq!(install(&target).unwrap(), candidate);
+
+        let result = target
+            .command("/bin/sh")
+            .unwrap()
+            .args([
+                "-c",
+                r#"
+set -eu
+script=$1
+source=$2
+shift 2
+HOME=$(mktemp -d /tmp/omp-gui-managed-repair-XXXXXXXXXX)
+export HOME
+trap 'rm -rf -- "$HOME"' EXIT
+run() { /bin/sh -c "$script" fixture "$@"; }
+path=$(run install "$@" < "$source")
+printf 'invalid installed bytes' > "$path"
+code=0
+run check "$@" || code=$?
+[ "$code" -eq 5 ]
+code=0
+printf 'invalid staged bytes' | run install "$@" || code=$?
+[ "$code" -eq 5 ]
+[ "$(cat "$path")" = 'invalid installed bytes' ]
+[ "$(run install "$@" < "$source")" = "$path" ]
+rm -- "$path"
+[ "$(run install "$@" < "$source")" = "$path" ]
+[ "$(run probe "$@")" = "$path" ]
+rm -- "$path"
+ln -s -- "$source" "$path"
+code=0
+run check "$@" || code=$?
+[ "$code" -eq 4 ] && [ -L "$path" ]
+"#,
+                "fixture",
+                INSTALL,
+                &candidate.path,
+                &candidate.version,
+                &candidate.sha256,
+                &candidate.size.to_string(),
+            ])
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
     }
 
     #[test]

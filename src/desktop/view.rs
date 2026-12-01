@@ -1702,7 +1702,7 @@ impl Desktop {
                     });
                     ui.horizontal(|ui| {
                         if ui
-                            .add_enabled(!changing, Button::new("Install pinned…"))
+                            .add_enabled(!changing, Button::new("Install or repair pinned…"))
                             .clicked()
                         {
                             self.engine_confirm = Some(("install", json!({"confirmed": true})));
@@ -1754,7 +1754,7 @@ impl Desktop {
                 .show(ctx, |ui| {
                     ui.strong(&self.engine_environment);
                     ui.label(match operation {
-                        "install" => "Install the pinned OMP release?",
+                        "install" => "Install or repair the pinned OMP release?",
                         "rollback" => "Restore the previous OMP release?",
                         "bun-update" => "Update the selected Bun-managed OMP installation?",
                         _ => "Use this OMP executable?",
