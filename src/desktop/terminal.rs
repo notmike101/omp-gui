@@ -260,7 +260,7 @@ impl Desktop {
             .find(|workspace| workspace.id == selected.workspace)?
             .roots
             .iter()
-            .find(|root| root.id == selected.root)
+            .find(|root| root.id == selected.root && root.environment == "windows")
     }
 
     pub(super) fn terminal_poll(&mut self, now: Instant) {
@@ -439,9 +439,6 @@ impl Desktop {
         let target = self
             .selected_root()
             .map(|root| (root.environment.clone(), root.path.clone()));
-        let is_wsl = target
-            .as_ref()
-            .is_some_and(|(env, _)| env.starts_with("wsl:"));
         if let Some((environment, path)) = &target {
             ui.label(format!("Start in {environment} · {path}"));
         }
@@ -467,20 +464,12 @@ impl Desktop {
         let mut start = None;
         let mut refresh = false;
         ui.horizontal_wrapped(|ui| {
-            let can_start =
-                self.hello.is_some() && !self.terminals.starting && !selected_root.root.is_empty();
+            let can_start = self.hello.is_some() && !self.terminals.starting && target.is_some();
             if ui
-                .add_enabled(
-                    can_start,
-                    egui::Button::new(if is_wsl {
-                        "+ WSL shell"
-                    } else {
-                        "+ PowerShell"
-                    }),
-                )
+                .add_enabled(can_start, egui::Button::new("+ PowerShell"))
                 .clicked()
             {
-                start = Some(if is_wsl { "wsl" } else { "powershell" });
+                start = Some("powershell");
             }
             if ui
                 .add_enabled(can_start, egui::Button::new("+ OMP CLI"))
@@ -511,8 +500,6 @@ impl Desktop {
                     "Provider sign-in"
                 } else if entry.shell == "omp" {
                     "OMP CLI"
-                } else if entry.shell == "wsl" || is_wsl {
-                    "WSL shell"
                 } else {
                     "PowerShell"
                 };

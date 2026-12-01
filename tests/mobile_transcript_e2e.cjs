@@ -91,18 +91,19 @@ const server = http.createServer(async (request, response) => {
   if (route === "/v1/workspaces") return reply([{id: "w", project: "Synthetic", name: "Root", roots: removedRoot ? [linuxRoot] :
     [relocatedRoot ? {...root, path: "D:/replacement"} : root, linuxRoot]}]);
   if (route === "/v1/engine" || route === "/v1/engine/releases") {
-    assert(managing && !viewing && url.searchParams.get("root_id") === linuxRoot.id);
+    assert(managing && !viewing);
+    assert.equal(url.searchParams.get("root_id"), route === "/v1/engine" ? root.id : null);
     const installed = bunUpdated ? "19.3.0" : "19.2.0";
     if (route === "/v1/engine") return reply({engine: {version: installed, path: "omp"}, pinned: "19.3.0"});
-    return reply({installed, pinned: "19.3.0", environment: linuxRoot.environment, bun_update: {
+    return reply({installed, pinned: "19.3.0", environment: root.environment, bun_update: {
       confirmation: "fixture-confirmation", installed, target: "19.3.0", manager_version: "1.4.4",
-      launcher: "/usr/local/bin/omp", manager: "/home/fixture/bin/bun", packages_dir: "/home/fixture/global/node_modules",
-      registry: "https://registry.npmjs.org/", packages: ["@oh-my-pi/pi-natives-linux-x64@19.3.0"],
+      launcher: "D:/fixture/omp.exe", manager: "D:/fixture/bun.exe", packages_dir: "D:/fixture/global/node_modules",
+      registry: "https://registry.npmjs.org/", packages: ["@oh-my-pi/pi-natives-win32-x64@19.3.0"],
     }});
   }
   if (route === "/v1/engine/change") {
     assert(managing && !viewing);
-    return reply({change: bunStarted ? {id: bunRequest, environment: linuxRoot.environment,
+    return reply({change: bunStarted ? {id: bunRequest, environment: root.environment,
       operation: "bun-update", state: bunUpdated ? "completed" : "running", error: null} : null});
   }
   if (route === "/v1/shutdown") {
@@ -111,14 +112,14 @@ const server = http.createServer(async (request, response) => {
     for await (const chunk of request) chunks.push(chunk);
     assert.deepEqual(JSON.parse(Buffer.concat(chunks)), {});
     return reply({stopping: false, affected: [], terminals: [], engine_change: bunStarted && !bunUpdated ?
-      {id: bunRequest, environment: linuxRoot.environment, operation: "bun-update", state: "running"} : null});
+      {id: bunRequest, environment: root.environment, operation: "bun-update", state: "running"} : null});
   }
   if (route === "/v1/engine/bun-update") {
     assert(managing && !viewing);
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     const {request_id: id, ...body} = JSON.parse(Buffer.concat(chunks));
-    assert.deepEqual(body, {workspace_id: "w", root_id: linuxRoot.id,
+    assert.deepEqual(body, {workspace_id: "w", root_id: root.id,
       confirmed: true, confirmation: "fixture-confirmation"});
     assert.match(id, /^[0-9a-f-]{36}$/);
     if (bunStarted) {
@@ -129,7 +130,7 @@ const server = http.createServer(async (request, response) => {
     bunStarted = true;
     return response.destroy();
   }
-  if (route === "/v1/workspaces/w/roots/linux/management") {
+  if (route === "/v1/workspaces/w/roots/r/management") {
     assert(!viewing);
     return reply({
       settings: {effective: {"safe.option": {description: "Searchable description", type: "string", value: "value-marker"},
@@ -224,20 +225,19 @@ async function main() {
     await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
     await page.getByRole("button", {name: "Files", exact: true}).tap();
     const copyPath = page.getByRole("button", {name: "Copy qualified path"});
-    for (const [target, expected] of [[root, "D:\\synthetic\\" + previewPath],
-      [linuxRoot, linuxRoot.environment + ":" + linuxRoot.path + "/" + previewPath]]) {
-      await page.locator("#root").selectOption(target.id);
-      assert(await copyPath.isHidden());
-      await page.getByRole("button", {name: previewPath}).tap();
-      await copyPath.tap();
-      await page.getByText("Qualified path copied.", {exact: true}).waitFor();
-      assert.equal(await page.evaluate(() => navigator.clipboard.readText()), expected);
-      assert(await page.locator("#file-editor").isHidden());
-    }
+    assert(await copyPath.isHidden());
+    await page.getByRole("button", {name: previewPath}).tap();
+    await copyPath.tap();
+    await page.getByText("Qualified path copied.", {exact: true}).waitFor();
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "D:\\synthetic\\" + previewPath);
+    assert(await page.locator("#file-editor").isHidden());
     await page.getByRole("button", {name: "Up", exact: true}).tap();
     await page.getByRole("button", {name: previewPath}).waitFor();
     assert(await copyPath.isHidden());
-    console.log("PASS Files-only preview copies exact Windows and named WSL paths");
+    await page.locator("#root").selectOption(linuxRoot.id);
+    assert.match(await page.locator("#root option:checked").textContent(), /wsl:Fixture \(unavailable\)/);
+    assert(await page.getByRole("button", {name: "Files", exact: true}).isHidden());
+    console.log("PASS Windows file-copy and unavailable legacy WSL root");
     await page.locator("#root").selectOption(root.id);
     await page.getByRole("button", {name: /Synthetic transcript/}).tap();
     await page.getByRole("button", {name: "Files", exact: true}).tap();
@@ -249,7 +249,7 @@ async function main() {
     console.log("PASS mobile file reference inserts an unsent OMP mention and focuses the draft");
     managing = true;
     await page.reload();
-    await page.locator("#root").selectOption(linuxRoot.id);
+    await page.locator("#root").selectOption(root.id);
     await page.getByRole("button", {name: "OMP management", exact: true}).tap();
     const inventory = page.locator("#management-inventory");
     const category = page.getByLabel("Inventory category");
@@ -287,7 +287,7 @@ async function main() {
     await page.getByText("Synthetic provider unavailable").waitFor();
     assert.deepEqual({provider: providerLogin.provider, workspace_id: providerLogin.workspace_id, root_id: providerLogin.root_id,
       path: providerLogin.expected_path, environment: providerLogin.expected_environment},
-    {provider: "fixture-oauth", workspace_id: "w", root_id: linuxRoot.id, path: linuxRoot.path, environment: linuxRoot.environment});
+    {provider: "fixture-oauth", workspace_id: "w", root_id: root.id, path: root.path, environment: root.environment});
     await page.getByRole("button", {name: "List stored accounts"}).tap();
     await page.getByLabel("Stored account", {exact: true}).selectOption({label: "Synthetic account"});
     const accountConfirmation = new Promise(resolve => page.once("dialog", async dialog => {
@@ -298,14 +298,14 @@ async function main() {
     const removeCredential = page.getByRole("button", {name: "Remove selected credential"});
     await removeCredential.tap();
     const accountDescription = await accountConfirmation;
-    assert(accountDescription.includes(linuxRoot.environment) && accountDescription.includes(linuxRoot.path));
+    assert(accountDescription.includes(root.environment) && accountDescription.includes(root.path));
     assert(accountDescription.includes("Synthetic account"));
     await page.getByText(/OMP removed the stored credential.*Another credential source/).waitFor();
-    assert.deepEqual(providerRemoval, {workspace_id: "w", root_id: linuxRoot.id, action: "remove",
+    assert.deepEqual(providerRemoval, {workspace_id: "w", root_id: root.id, action: "remove",
       provider: "fixture-oauth", credential_id: 23, revision: "a".repeat(64), confirmed: true,
-      expected_path: linuxRoot.path, expected_environment: linuxRoot.environment});
+      expected_path: root.path, expected_environment: root.environment});
     assert(await removeCredential.isDisabled());
-    console.log("PASS mobile provider account picker confirmed the selected account and WSL root");
+    console.log("PASS mobile provider account picker confirmed the selected account and Windows root");
     for (const [field, value] of Object.entries({url: "http://127.0.0.1:9012/compat", model: "fallback", context: "8192", tokens: "1024"})) {
       await page.locator(`#provider-${field}`).fill(value);
     }
@@ -340,21 +340,21 @@ async function main() {
     }));
     await page.getByRole("button", {name: "Update through Bun…"}).tap();
     const description = await confirmation;
-    assert(description.includes(linuxRoot.environment) && description.includes(linuxRoot.path));
-    assert(description.includes("@oh-my-pi/pi-natives-linux-x64@19.3.0"));
-    await page.locator("#engine-change").getByText(/Bun update.*Fixture.*running/).waitFor();
+    assert(description.includes(root.environment) && description.includes(root.path));
+    assert(description.includes("@oh-my-pi/pi-natives-win32-x64@19.3.0"));
+    await page.locator("#engine-change").getByText(/Bun update.*windows.*running/).waitFor();
     assert(await page.locator("#engine-install").isDisabled());
     await page.getByText("Host shutdown", {exact: true}).tap();
     await page.getByRole("button", {name: "Preview shutdown"}).tap();
-    await page.locator("#shutdown-affected").getByText(/Bun update.*Fixture.*Running/).waitFor();
+    await page.locator("#shutdown-affected").getByText(/Bun update.*windows.*Running/).waitFor();
     assert(await page.getByRole("button", {name: "Shut down host", exact: true}).isHidden());
     bunUpdated = true;
-    await page.locator("#engine-change").getByText(/Bun update.*Fixture.*completed/).waitFor();
+    await page.locator("#engine-change").getByText(/Bun update.*windows.*completed/).waitFor();
     await page.locator("#engine-details").getByText(/19\.3\.0.*omp/).waitFor();
     assert(await page.locator("#engine-install").isEnabled());
     await page.getByRole("button", {name: "Preview shutdown"}).tap();
     await page.getByRole("button", {name: "Shut down host", exact: true}).waitFor();
-    console.log("PASS mobile recovered the reviewed WSL Bun update after its POST response was lost");
+    console.log("PASS mobile recovered the reviewed Windows Bun update after its POST response was lost");
     await page.getByRole("button", {name: "Session", exact: true}).tap();
     await page.locator("#root").selectOption(root.id);
     historyRequests.length = 0;

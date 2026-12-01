@@ -205,12 +205,18 @@ fn read_root(row: &rusqlite::Row<'_>) -> rusqlite::Result<Root> {
     })
 }
 
-pub fn root(db: &Connection, workspace_id: &str, root_id: &str) -> rusqlite::Result<Root> {
-    db.query_row(
+pub(super) fn root(db: &Connection, workspace_id: &str, root_id: &str) -> super::Result<Root> {
+    let root = db.query_row(
         "SELECT id, path, environment FROM root WHERE workspace_id = ?1 AND id = ?2 AND removed = 0",
         params![workspace_id, root_id],
         read_root,
-    )
+    )?;
+    if root.environment != "windows" {
+        return Err(super::ApiError::conflict(
+            "WSL roots are unavailable in this build",
+        ));
+    }
+    Ok(root)
 }
 
 pub fn roots(db: &Connection, workspace_id: &str) -> rusqlite::Result<Vec<Root>> {
@@ -289,7 +295,8 @@ const SESSION_QUERY: &str =
     "SELECT s.id, s.workspace_id, s.root_id, s.name, s.status, s.model, COALESCE(s.execution_cwd,r.path), s.created,
             s.updated, s.omp_file, s.context_ids, s.omp_environment, s.archived, s.pinned,
             s.omp_environment, s.interruption_reason, r.removed = 0,
-            CASE WHEN r.removed != 0 THEN 'root_removed'
+            CASE WHEN s.omp_environment != 'windows' THEN 'environment_unavailable'
+                 WHEN r.removed != 0 THEN 'root_removed'
                  WHEN s.execution_cwd != r.path OR s.omp_environment != r.environment THEN 'root_relocated'
                  WHEN EXISTS(SELECT 1 FROM session_context c JOIN root cr ON cr.id=c.root_id
                     WHERE c.session_id=s.id AND (cr.removed != 0 OR c.path != cr.path OR c.environment != cr.environment))
@@ -411,12 +418,16 @@ mod tests {
         assert_eq!(session.status, "interrupted");
         assert!(session.pinned);
         assert!(session.root_registered);
-        assert!(session.execution_block.is_none());
+        assert_eq!(
+            session.execution_block.as_deref(),
+            Some("environment_unavailable")
+        );
+        assert_eq!(session.omp_file.as_deref(), Some("/sessions/session.jsonl"));
         db.execute("UPDATE root SET path='/home/dev/moved' WHERE id='b'", [])
             .unwrap();
         assert_eq!(
             super::session(&db, "s").unwrap().execution_block.as_deref(),
-            Some("context_changed")
+            Some("environment_unavailable")
         );
         assert_eq!(
             db.query_row("SELECT digest FROM mutation WHERE id='m'", [], |r| r

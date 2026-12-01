@@ -5,7 +5,7 @@ const tabs = [...document.querySelectorAll("[data-view]")];
 const state = {
   device: null, workspaces: [], sessions: [], active: null,
   workspace: "", root: "", view: "session", fileStack: [],
-  projectRead: 0, pairPoll: 0, capabilities: null, engineBusy: false, environments: [],
+  projectRead: 0, pairPoll: 0, capabilities: null, engineBusy: false,
   adminEpoch: 0, engineRead: 0, engineResult: null, engineChange: null, engineChangeRead: 0,
   shutdownRead: 0, shutdownPreview: null, shutdownBusy: false,
   providerRead: 0, providerBusy: false, providerCatalog: null, providerAccountsRead: 0, providerAccountRoot: null,
@@ -47,13 +47,15 @@ const maxImages = 4;
 const maxActionBytes = 1024 * 1024 - 512;
 const workspace = () => state.workspaces.find(({id}) => id === state.workspace);
 const historicalRoot = () => ["root_relocated", "root_removed"].includes(executionBlock(state.active));
-const root = () => historicalRoot() ? undefined : workspace()?.roots.find(({id}) => id === state.root);
+const registeredRoot = () => workspace()?.roots.find(({id}) => id === state.root);
+const root = () => historicalRoot() || (registeredRoot()?.environment || "windows") !== "windows"
+  ? undefined : registeredRoot();
 function terminalIdentity(record) {
   const registered = state.workspaces.find(({id}) => id === record.workspace_id)
     ?.roots.find(({id}) => id === record.root_id);
   const environment = record.environment || registered?.environment || "Environment unavailable";
   const shell = record.shell === "omp-login" ? "Provider sign-in" : record.session_id ? "OMP · Saved history" :
-    record.shell === "omp" ? "OMP CLI" : record.shell === "wsl" || environment.startsWith("wsl:") ? "WSL shell" : "PowerShell";
+    record.shell === "omp" ? "OMP CLI" : "PowerShell";
   return [shell, environment, record.cwd, record.provider, record.model && `Requested model ${record.model}`].filter(Boolean).join(" · ");
 }
 const usesDirectory = (session, environment, path) => {
@@ -249,13 +251,6 @@ async function loadDeviceWorkspace(device) {
   state.capabilities = hello.capabilities;
   $("engine").textContent = hello.engine?.error || (hello.engine?.version ?
     `OMP ${hello.engine.version}` : "OMP host connected");
-  if (has("create_workspaces")) {
-    api("/v1/environments").then((environments) => {
-      if (state.device !== device) return;
-      state.environments = environments.wsl || [];
-      renderEnvironment();
-    }).catch(() => {});
-  }
   await refresh();
 }
 
@@ -335,12 +330,12 @@ async function refresh() {
   state.sessions = sessions;
   const current = sessions.find(({id}) => id === state.active?.id);
   const preserveSessionRoot = current && current.workspace_id === state.workspace && current.root_id === state.root;
-  if (state.root && !root() && !preserveSessionRoot) {
+  if (state.root && !registeredRoot() && !preserveSessionRoot) {
     const next = workspace() || workspaces[0];
     return selectRoot(next?.id || "", next?.roots[0]?.id || "");
   }
   if (!workspace()) state.workspace = workspaces[0]?.id || "";
-  if (!root() && !preserveSessionRoot) state.root = workspace()?.roots[0]?.id || "";
+  if (!registeredRoot() && !preserveSessionRoot) state.root = workspace()?.roots[0]?.id || "";
   if (current) applyMetadata(current);
   renderNavigation();
   if (state.view === "management") await loadManagement();
@@ -353,8 +348,8 @@ function renderNavigation() {
   options($("workspace"), state.workspaces.map((row) => [row.id, `${row.project} · ${row.name}`]), state.workspace, "No workspaces");
   const roots = workspace()?.roots || [];
   const rootOptions = roots.filter(({id}) => !historicalRoot() || id !== state.root).map((row) =>
-    [row.id, row.environment && row.environment !== "windows" ? `${row.path} · ${row.environment}` : row.path]);
-  if (state.root && !root()) {
+    [row.id, row.environment && row.environment !== "windows" ? `${row.path} · ${row.environment} (unavailable)` : row.path]);
+  if (state.root && (!registeredRoot() || historicalRoot())) {
     const label = executionBlock(state.active) === "root_relocated" ? "Original root" : "Removed root";
     rootOptions.unshift([state.root, `${label}${state.active?.cwd ? ` · ${state.active.cwd}` : ""}`]);
   }
@@ -381,24 +376,7 @@ function renderNavigation() {
   renderTrustedControls();
   renderSessionList();
   renderView();
-  renderEnvironment();
   terminalView?.render();
-}
-
-function renderEnvironment() {
-  const field = $("workspace-environment");
-  $("workspace-environment-field").hidden = !state.environments.length;
-  options(field, environmentOptions(field.value), field.value, "");
-  for (const select of $("edit-roots").querySelectorAll("select")) {
-    options(select, environmentOptions(select.value), select.value, "");
-  }
-}
-
-function environmentOptions(current) {
-  const rows = [["windows", "Windows"], ...state.environments.map((distro) =>
-    [`wsl:${distro.name}`, `WSL · ${distro.name}`])];
-  if (current && !rows.some(([id]) => id === current)) rows.push([current, current]);
-  return rows;
 }
 
 function setStatus(id, message = "") {
@@ -418,16 +396,14 @@ function addEditRoot({id, path = "", environment = "windows"} = {}) {
   const row = elem("fieldset");
   row.append(elem("legend"));
   if (id) row.dataset.rootId = id;
+  row.dataset.environment = environment;
   const pathLabel = elem("label", "Host path");
   const pathInput = elem("input");
   pathInput.required = true;
   pathInput.value = path;
   pathInput.autocomplete = "off";
   pathLabel.append(pathInput);
-  const environmentLabel = elem("label", "Environment");
-  const select = elem("select");
-  options(select, environmentOptions(environment), environment, "");
-  environmentLabel.append(select);
+  pathInput.readOnly = environment !== "windows";
   const controls = elem("div");
   controls.className = "actions";
   const rootButton = (name, click) => {
@@ -453,7 +429,9 @@ function addEditRoot({id, path = "", environment = "windows"} = {}) {
     (next?.querySelector("input") || $("add-root")).focus();
   });
   controls.append(up, down, remove);
-  row.append(pathLabel, environmentLabel, controls);
+  row.append(pathLabel);
+  if (pathInput.readOnly) row.append(elem("p", `${environment} (unavailable)`));
+  row.append(controls);
   $("edit-roots").append(row);
   updateEditRoots();
   return pathInput;
@@ -481,7 +459,7 @@ async function saveWorkspace() {
   const roots = [...$("edit-roots").children].map((row) => ({
     ...(row.dataset.rootId ? {id: row.dataset.rootId} : {}),
     path: row.querySelector("input").value.trim(),
-    environment: row.querySelector("select").value,
+    environment: row.dataset.environment,
   }));
   const project = $("edit-project").value.trim();
   const name = $("edit-name").value.trim();
@@ -1184,6 +1162,7 @@ function renderSession(changed = true) {
   const targetStatus = {
     root_removed: "This session’s execution root was removed.",
     root_relocated: "This session belongs to the root’s original checkout.",
+    environment_unavailable: "This session uses WSL, which is unavailable in this build.",
     context_changed: "This session’s context roots changed. Restore them or start a new session.",
   }[block];
   setStatus("session-root-status", targetStatus ?
@@ -3065,14 +3044,11 @@ function resetRelease() {
 
 async function checkEngineRelease() {
   const request = ++state.releaseRead;
-  const target = root();
-  const query = target?.environment?.startsWith("wsl:") ?
-    "?" + new URLSearchParams({workspace_id: state.workspace, root_id: target.id}) : "";
   const status = $("engine-release-result");
   status.textContent = "Checking the upstream release…";
   status.hidden = false;
   try {
-    const result = await api(`/v1/engine/releases${query}`, "GET", undefined, 30000);
+    const result = await api("/v1/engine/releases", "GET", undefined, 30000);
     if (request !== state.releaseRead) return;
     if (result.engine && state.engineResult) {
       state.engineRead++;
@@ -3129,12 +3105,6 @@ function renderTrustedControls() {
   const allowed = has("admin") && has("terminal");
   $("engine-path-form").hidden = !allowed;
   $("shutdown-panel").hidden = !allowed;
-  const wsl = root()?.environment?.startsWith("wsl:");
-  const path = $("engine-path");
-  if (wsl) path.pattern = "/.+";
-  else path.removeAttribute("pattern");
-  $("engine-path-wsl-help").hidden = !wsl;
-  path.placeholder = wsl ? "/usr/local/bin/omp" : "C:\\path\\to\\omp.exe";
 }
 
 function resetTrustedControls() {
@@ -3225,9 +3195,6 @@ async function changeEngine(operation, bun) {
   if (!has("admin") || engineChanging() || choose && !has("terminal")) return;
   const path = choose ? $("engine-path").value.trim() : "";
   if (choose && !path) return;
-  if (choose && root()?.environment?.startsWith("wsl:") && (!path.startsWith("/") || path === "/")) {
-    throw new Error("Enter an absolute Linux path to the OMP executable.");
-  }
   const verb = bun ? `Update the shared Bun installation from OMP ${bun.installed} to ${bun.target}` :
     choose ? `Use “${path}” for new OMP processes` :
     operation === "install" ? "Install or repair the pinned OMP release" : "Roll back the OMP engine";
@@ -3341,10 +3308,8 @@ onForm("workspace-edit-form", saveWorkspace);
 onForm("root-history-form", loadRootHistory);
 onForm("workspace-form", async () => {
   const paths = $("workspace-paths").value.split(/\r?\n/).map((path) => path.trim()).filter(Boolean);
-  const environment = $("workspace-environment").value || "windows";
-  const roots = environment === "windows" ? {paths} : {roots: paths.map((path) => ({path, environment}))};
   const result = await api("/v1/workspaces", "POST", {
-    project: $("project").value.trim(), name: $("workspace-name").value.trim(), ...roots,
+    project: $("project").value.trim(), name: $("workspace-name").value.trim(), paths,
   });
   $("workspace-form").reset();
   $("new-workspace").open = false;

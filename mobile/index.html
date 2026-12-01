@@ -56,10 +56,6 @@
             <input id="project" required>
             <label for="workspace-name">Name</label>
             <input id="workspace-name" required>
-            <div id="workspace-environment-field" hidden>
-              <label for="workspace-environment">Environment</label>
-              <select id="workspace-environment"></select>
-            </div>
             <label for="workspace-paths">Host paths, one per line</label>
             <textarea id="workspace-paths" rows="2" placeholder="D:\projects\example" required></textarea>
             <button class="primary" type="submit">Add workspace</button>
@@ -525,9 +521,8 @@
           </div>
           <div id="engine-release-result" role="status" hidden></div>
           <form id="engine-path-form" hidden>
-            <label for="engine-path">OMP executable for the selected environment</label>
-            <input id="engine-path" required autocomplete="off" spellcheck="false" aria-describedby="engine-path-wsl-help">
-            <p id="engine-path-wsl-help" class="muted" hidden>Enter an absolute Linux executable path. Roll back can restore the distro’s PATH default.</p>
+            <label for="engine-path">Windows OMP executable</label>
+            <input id="engine-path" required autocomplete="off" spellcheck="false" placeholder="C:\path\to\omp.exe">
             <button type="submit">Select executable</button>
           </form>
           <details id="shutdown-panel" hidden>

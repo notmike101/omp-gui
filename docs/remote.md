@@ -67,7 +67,7 @@ Reloading a paired browser tab restores its selected workspace, root, session, a
 
 | Scope | Access |
 | --- | --- |
-| `view` | Read host status, Windows and WSL environment discovery, workspace and root metadata, session metadata, raw events, and paged transcript history. The browser offers saved conversation pages for detached or archived OMP v3 sessions. History reads never start an engine or grant session actions. |
+| `view` | Read host status, Windows environment availability, workspace and root metadata, session metadata, raw events, and paged transcript history. The browser offers saved conversation pages for detached or archived Windows OMP v3 sessions. History reads never start an engine or grant session actions. |
 | `create_workspaces` | Register roots by host path. This can include directories outside existing workspaces. |
 | `create_sessions` | Create, resume, and add context roots to a session. Grant `view` as well to select workspace, root, and session from the browser. |
 | `session_actions` | Send OMP RPC actions and detach settled engines. Treat this as permission to operate OMP under the host Windows account, including any filesystem and command access OMP has. |

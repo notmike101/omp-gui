@@ -156,6 +156,7 @@ pub(super) enum ExecutionBlock {
     RootRelocated,
     RootRemoved,
     ContextChanged,
+    EnvironmentUnavailable,
     #[serde(other)]
     Unknown,
 }
@@ -186,6 +187,9 @@ impl Session {
                 Some("This session’s context roots changed. Restore them or start a new session.")
             }
             Some(ExecutionBlock::RootRemoved) => Some("This session’s execution root was removed."),
+            Some(ExecutionBlock::EnvironmentUnavailable) => {
+                Some("This session uses WSL, which is unavailable in this build.")
+            }
             Some(ExecutionBlock::Unknown) => {
                 Some("This session’s execution target is unavailable.")
             }
@@ -322,7 +326,6 @@ pub(super) struct FileEntry {
 pub(super) enum Reply {
     Connect,
     Workspaces,
-    Environments,
     Sessions,
     HistoryList(String),
     SavedHistory { request: uuid::Uuid, page: usize },
@@ -433,7 +436,6 @@ impl Worker {
                                 | Reply::EngineProgress
                                 | Reply::Engine(_)
                                 | Reply::EngineRelease(_)
-                                | Reply::Environments
                                 | Reply::Management(_)
                                 | Reply::Providers
                                 | Reply::ProviderSaved

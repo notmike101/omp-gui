@@ -1,6 +1,6 @@
 # First-run OMP provider setup
 
-Use OMP 19.3.0. Windows roots use the host-selected native executable. WSL roots use `omp` from the selected distro under its default user, matching the session launch. Build a command factory that returns the same base command each time, with the workspace as the working directory and the same environment as the future RPC process. Set a named profile through `OMP_PROFILE` when appropriate. Keep operation-specific arguments and stdio out of the factory.
+Use OMP 19.3.0. Windows roots use the host-selected native executable. Provider commands use the workspace as their working directory and the same environment as the session process. Set a named profile through `OMP_PROFILE` when appropriate.
 
 ## Host integration
 
@@ -31,7 +31,7 @@ Account removal rechecks the execution root, selected launcher, OMP agent direct
 
 A successful response is `{"ok":true,"model":"provider/model"}`. Confirmation should explain that the check sends a small model request and may incur provider charges. The check runs OMP in JSON print mode with a fixed prompt, a fixed system prompt, and a short runtime limit. It disables session persistence, automatic resume, tools, MCP, extensions, project instructions, skills, rules, title generation, OMP retry recovery, and model fallback. Success requires a completed response from the exact provider and model in the catalog. HTTP responses contain no generated text, provider endpoint, credential, or raw upstream diagnostic.
 
-The selected root determines the profile and engine for the catalog, custom provider lifecycle, and connection check. A WSL response reports the Linux agent path. For WSL writes, the GUI locates config files through the selected distro's UNC share after checking the Linux directory. It stages and replaces files inside the distro under the config owner, with mode `0600` and the replacement bytes on standard input. Linux paths that lack a safe UNC representation or private file permissions return an error.
+The selected Windows root determines the profile and engine for the catalog, custom provider lifecycle, and connection check.
 
 ## Configuration and credentials
 
@@ -53,4 +53,4 @@ Set `OMP_GUI_PROVIDER_TEST_OMP` to the absolute path to the pinned executable an
 
 The connection test uses a disposable loopback synthetic provider and checks both a successful stream and a rejected request. With `OMP_GUI_PROVIDER_TEST_OMP` set, run `cargo test --lib pinned_omp_connection_check`.
 
-The WSL provider sign-in fixture also verifies OMP's extension-contributed OAuth chooser, credential persistence across processes, and local `/logout` using a loopback issuer. [Run the WSL OAuth fixture](wsl.md#reproduce-a-real-prompt-and-resume-in-wsl).
+The archived WSL preview verified OMP's extension-contributed OAuth chooser, credential persistence across processes, and local `/logout` using a loopback issuer. [Historical WSL OAuth fixture](wsl.md#reproduce-a-real-prompt-and-resume-in-wsl).

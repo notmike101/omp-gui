@@ -248,14 +248,12 @@ with ExitStack() as fixtures, http.server.ThreadingHTTPServer((ip, args.port),Pr
                 exercise(host, desktop, env, workspace, remote_port, model.server_port,
                          origin=origin, tls_connection=connect_tls)
                 print("PASS: pairing, detach, reconnect, one winning answer and revocation over verified LAN HTTPS", flush=True)
-        elif wsl_bun:
+        else:
             stopped = threading.Event()
             for _ in range(600):
                 if (root/'stop').exists():
                     break
                 stopped.wait(1)
-        else:
-            threading.Event().wait()
     except KeyboardInterrupt:
         pass
     finally:

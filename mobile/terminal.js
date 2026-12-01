@@ -80,10 +80,7 @@
     $("terminal-form").hidden = !selectedRoot;
     if (selectedRoot) {
       const environment = selectedRoot.environment || "windows";
-      const isWsl = environment.startsWith("wsl:");
       $("terminal-start-target").textContent = `Start in ${environment} · ${selectedRoot.path}`;
-      shellPicker.options[0].value = isWsl ? "wsl" : "powershell";
-      shellPicker.options[0].textContent = isWsl ? "WSL shell" : "PowerShell";
     }
     const model = selectedOmpModel();
     shellPicker.options[1].textContent = model ? `OMP CLI · ${model}` : "OMP CLI";

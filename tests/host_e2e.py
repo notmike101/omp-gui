@@ -186,6 +186,28 @@ def main():
             second_workspace = host.request("/v1/workspaces", {
                 "project": "Synthetic", "name": "Independent", "paths": [str(extra)],
             })
+            assert host.request("/v1/environments") == {"windows": True, "wsl": [], "wsl_error": None}
+            guest_root = {"path": "/home/fixture/project", "environment": "wsl:Fixture"}
+            rejects(400, lambda: host.request("/v1/workspaces", {
+                "project": "Synthetic", "name": "Unavailable", "roots": [guest_root],
+            }))
+            with sqlite3.connect(Path(env["OMP_GUI_DATA_DIR"]) / "workbench.db") as db:
+                db.execute("INSERT INTO root (id,workspace_id,path,position,environment) VALUES (?,?,?,?,?)",
+                           ("guest-root", workspace["id"], guest_root["path"], 3, guest_root["environment"]))
+            legacy = next(row for row in host.request("/v1/workspaces") if row["id"] == workspace["id"])
+            assert legacy["roots"][-1] == {"id": "guest-root", **guest_root}
+            rejects(409, lambda: host.request("/v1/sessions", {
+                "workspace_id": workspace["id"], "root_id": "guest-root", "name": "Unavailable",
+            }))
+            rejects(409, lambda: host.request(f"/v1/workspaces/{workspace['id']}/roots/guest-root/files"))
+            kept = host.request("/v1/workspaces/" + workspace["id"], {
+                "expected": legacy["revision"], "roots": legacy["roots"],
+            }, method="PATCH")
+            assert kept["roots"][-1] == {"id": "guest-root", **guest_root}
+            host.request("/v1/workspaces/" + workspace["id"], {
+                "expected": kept["revision"], "roots": kept["roots"][:-1],
+            }, method="PATCH")
+            print("PASS: legacy WSL registration remains visible and editable as a reference, with guest operations disabled")
             independent_root, = second_workspace["roots"]
             assert second_workspace["id"] != workspace["id"]
             assert second_workspace["project_id"] == workspace["project_id"]

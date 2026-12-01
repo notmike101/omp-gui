@@ -69,7 +69,6 @@ enum Form {
         project: String,
         name: String,
         paths: String,
-        environment: String,
     },
     Session {
         name: String,
@@ -97,7 +96,6 @@ struct Desktop {
     connecting: bool,
     error: Option<String>,
     workspaces: Vec<Workspace>,
-    environments: Option<Value>,
     sessions: Vec<Session>,
     auto_select: bool,
     navigator_restored: bool,
@@ -203,7 +201,6 @@ impl Desktop {
             connecting: false,
             error: None,
             workspaces: Vec::new(),
-            environments: None,
             sessions: Vec::new(),
             transcripts: HashMap::new(),
             initialized: HashSet::new(),
@@ -599,9 +596,6 @@ impl Desktop {
             Reply::HistoryExport => {
                 let export: history::Export = Self::decode(result)?;
                 self.save_export(export);
-            }
-            Reply::Environments => {
-                self.environments = result.ok();
             }
             Reply::Sessions => {
                 self.sessions = Self::decode(result)?;

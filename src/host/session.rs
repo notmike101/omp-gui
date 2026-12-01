@@ -123,6 +123,7 @@ pub(super) fn verify_free(command: std::process::Command, omp_id: &str) -> Resul
 pub(super) fn require_execution(session: &store::Session) -> Result<()> {
     let message = match session.execution_block.as_deref() {
         None => return Ok(()),
+        Some("environment_unavailable") => "WSL sessions are unavailable in this build",
         Some("root_removed") => "The session's execution root was removed from its workspace",
         Some("root_relocated") => {
             "The session's execution root moved. Start a new session in the registered checkout or restore the original root"

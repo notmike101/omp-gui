@@ -271,9 +271,7 @@ impl Desktop {
                         project: String::new(),
                         name: String::new(),
                         paths: String::new(),
-                        environment: "windows".to_owned(),
                     });
-                    self.http(Reply::Environments, "/v1/environments", None, None);
                 }
             });
         });
@@ -341,7 +339,12 @@ impl Desktop {
                                     let selected = self.local.view.selected.workspace
                                         == workspace.id
                                         && self.local.view.selected.root == root.id;
-                                    if row(ui, selected, &format!("▱  {label}"))
+                                    let status = if root.environment == "windows" {
+                                        ""
+                                    } else {
+                                        " (unavailable)"
+                                    };
+                                    if row(ui, selected, &format!("▱  {label}{status}"))
                                         .on_hover_text(format!(
                                             "{} · {}",
                                             root.environment, root.path
@@ -1340,34 +1343,14 @@ impl Desktop {
                     }
                 };
                 ui.add_enabled_ui(!self.form_pending, |ui| match &mut form {
-                    Form::Workspace { project, name, paths, environment } => {
+                    Form::Workspace { project, name, paths } => {
                         focus_first(input(ui, "Project", project));
                         input(ui, "Workspace name", name);
-                        egui::ComboBox::from_label("Environment")
-                            .selected_text(if environment == "windows" { "Windows" } else { environment.as_str() })
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(environment, "windows".to_owned(), "Windows");
-                                if let Some(list) = self.environments.as_ref().and_then(|value| value["wsl"].as_array()) {
-                                    for distro in list {
-                                        let distro_name = field(distro, "name");
-                                        let label = format!("WSL · {distro_name}");
-                                        ui.selectable_value(environment, format!("wsl:{distro_name}"), label);
-                                    }
-                                }
-                            });
-                        if let Some(error) = self.environments.as_ref().and_then(|value| value["wsl_error"].as_str()) {
-                            ui.label(RichText::new(error).color(super::render::tint(ui, MUTED)).small());
-                        }
-                        let label = ui.label("Absolute root paths, one per line");
+                        let label = ui.label("Absolute Windows root paths, one per line");
                         ui.add(TextEdit::multiline(paths).desired_rows(3).desired_width(380.0)).labelled_by(label.id);
                         let paths: Vec<&str> = paths.lines().map(str::trim).filter(|path| !path.is_empty()).collect();
                         if ui.add_enabled(!project.trim().is_empty() && !name.trim().is_empty() && !paths.is_empty(), Button::new("Add workspace")).clicked() {
-                            let mut data = json!({"project": project.trim(), "name": name.trim()});
-                            if environment == "windows" {
-                                data["paths"] = json!(paths);
-                            } else {
-                                data["roots"] = Value::Array(paths.iter().map(|path| json!({"path": path, "environment": environment})).collect());
-                            }
+                            let data = json!({"project": project.trim(), "name": name.trim(), "paths": paths});
                             submission = Some((Reply::WorkspaceCreated, "/v1/workspaces", data));
                         }
                     }
@@ -1429,8 +1412,11 @@ impl Desktop {
                             let count = workspace.roots.len();
                             for (index, root) in workspace.roots.iter_mut().enumerate() {
                                 ui.push_id(index, |ui| {
-                                    input(ui, "Absolute root path", &mut root.path);
-                                    input(ui, "Environment (windows or wsl:Distro)", &mut root.environment);
+                                    if root.environment == "windows" {
+                                        input(ui, "Absolute Windows root path", &mut root.path);
+                                    } else {
+                                        ui.label(format!("{} · {} (unavailable)", root.environment, root.path));
+                                    }
                                     ui.horizontal(|ui| {
                                         if ui.add_enabled(index > 0, Button::new("Move up")).clicked() {
                                             shift = Some((index, Some(index - 1)));

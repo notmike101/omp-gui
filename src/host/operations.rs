@@ -50,7 +50,7 @@ pub(super) struct Shutdown {
 }
 
 fn resolve(app: &App, workspace_id: &str, root_id: &str) -> Result<Root> {
-    Ok(store::root(&app.lock()?.db, workspace_id, root_id)?)
+    store::root(&app.lock()?.db, workspace_id, root_id)
 }
 
 #[derive(Deserialize)]

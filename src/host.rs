@@ -500,35 +500,16 @@ struct NewRoot {
 }
 
 async fn environments() -> Result<Json<Value>> {
-    let distros = tokio::task::spawn_blocking(crate::wsl::discover)
-        .await
-        .map_err(|_| ApiError::internal("WSL discovery worker stopped"))?;
-    let (wsl, error) = match distros {
-        Ok(distros) => (
-            distros
-                .into_iter()
-                .map(|d| json!({"name":d.name,"running":d.running}))
-                .collect(),
-            None,
-        ),
-        Err(error) => (Vec::new(), Some(error.to_string())),
-    };
-    Ok(Json(json!({"windows":true,"wsl":wsl,"wsl_error":error})))
+    Ok(Json(json!({"windows":true,"wsl":[],"wsl_error":null})))
 }
 
 fn normalize_root(NewRoot { path, environment }: NewRoot) -> Result<(PathBuf, String)> {
-    if environment == "windows" {
-        return Ok((workspace::canonical_dir(&path)?, environment));
+    if environment != "windows" {
+        return Err(ApiError::bad(
+            "Choose a Windows root. WSL is unavailable in this build.",
+        ));
     }
-    let distribution = environment
-        .strip_prefix("wsl:")
-        .ok_or_else(|| ApiError::bad("Choose Windows or a named WSL distribution"))?;
-    let target = crate::wsl::WslTarget::new(
-        distribution,
-        &path.to_string_lossy(),
-        crate::wsl::WslUser::Default,
-    )?;
-    Ok((PathBuf::from(target.real_directory()?), environment))
+    Ok((workspace::canonical_dir(&path)?, environment))
 }
 
 fn label(value: &str) -> Result<String> {
@@ -614,8 +595,11 @@ struct NewSession {
 }
 
 fn history_location(path: &str, environment: &str) -> io::Result<PathBuf> {
-    if let Some(distro) = environment.strip_prefix("wsl:") {
-        return crate::wsl::WslTarget::new(distro, path, crate::wsl::WslUser::Default)?.unc_path();
+    if environment != "windows" {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "WSL history is unavailable in this build",
+        ));
     }
     if !FsPath::new(path).is_absolute() {
         return Err(io::Error::new(
