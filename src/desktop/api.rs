@@ -268,8 +268,14 @@ pub(super) struct ReviewHunk {
 #[derive(Deserialize)]
 #[serde(untagged)]
 pub(super) enum Files {
-    Directory { entries: Vec<FileEntry> },
-    Text { text: String, path: String },
+    Directory {
+        entries: Vec<FileEntry>,
+    },
+    Text {
+        text: String,
+        path: String,
+        omp_mention: Option<String>,
+    },
 }
 
 #[derive(Deserialize)]

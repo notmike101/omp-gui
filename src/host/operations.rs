@@ -180,9 +180,41 @@ pub(super) async fn files(
     Query(query): Query<FilePath>,
 ) -> Result<Json<workspace::Files>> {
     let root = resolve(&app, &workspace_id, &root_id)?;
-    let entries =
-        tokio::task::spawn_blocking(move || workspace::files(&root.visible_path()?, &query.path))
-            .await
-            .map_err(|_| ApiError::internal("File worker stopped"))??;
+    let entries = tokio::task::spawn_blocking(move || {
+        let mut entries = workspace::files(&root.visible_path()?, &query.path)?;
+        if let workspace::Files::Text {
+            path, omp_mention, ..
+        } = &mut entries
+        {
+            let absolute = if root.environment == "windows" {
+                root.path.join(path.as_str()).to_string_lossy().into_owned()
+            } else {
+                format!(
+                    "{}/{}",
+                    root.path.to_string_lossy().trim_end_matches('/'),
+                    path.replace('\\', "/")
+                )
+            };
+            *omp_mention = file_mention(&absolute);
+        }
+        Ok::<_, io::Error>(entries)
+    })
+    .await
+    .map_err(|_| ApiError::internal("File worker stopped"))??;
     Ok(Json(entries))
+}
+
+fn file_mention(path: &str) -> Option<String> {
+    // OMP's quoted mention syntax does not support escapes inside the path.
+    if path.trim() != path || path.is_empty() || path.chars().any(char::is_control) {
+        return None;
+    }
+    let quote = if !path.contains('"') {
+        '"'
+    } else if !path.contains('\'') {
+        '\''
+    } else {
+        return None;
+    };
+    Some(format!("@{quote}{path}{quote}"))
 }

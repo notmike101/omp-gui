@@ -50,8 +50,15 @@ pub struct FileEntry {
 #[derive(Serialize)]
 #[serde(untagged)]
 pub enum Files {
-    Directory { entries: Vec<FileEntry> },
-    Text { path: String, text: String },
+    Directory {
+        entries: Vec<FileEntry>,
+    },
+    Text {
+        path: String,
+        text: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        omp_mention: Option<String>,
+    },
 }
 
 #[derive(Serialize)]
@@ -365,6 +372,7 @@ pub fn files(root: &Path, relative: &str) -> io::Result<Files> {
     Ok(Files::Text {
         path: relative.into(),
         text,
+        omp_mention: None,
     })
 }
 

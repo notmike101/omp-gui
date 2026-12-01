@@ -14,6 +14,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import urlencode
 import uuid
 
 sys.path.insert(0, str(Path(__file__).parent / "fixtures" / "omp"))
@@ -152,6 +153,9 @@ def main():
         for folder in [primary, extra, loose]:
             folder.mkdir(parents=True)
         (extra / "marker.txt").write_text("Synthetic context root", encoding="utf-8")
+        mention_name = "File reference Ω.txt"
+        (primary / mention_name).write_text("Wrong root reference marker", encoding="utf-8")
+        (extra / mention_name).write_text("Selected context root reference marker", encoding="utf-8")
         (agent / "models.yml").write_text(f"""providers:
   fixture:
     baseUrl: http://127.0.0.1:{model.server_port}/v1
@@ -207,6 +211,8 @@ def main():
                 assert error.code == 409
             files = f"/v1/workspaces/{workspace['id']}/roots/{right['id']}/files"
             assert host.request(files + "?path=marker.txt")["text"] == "Synthetic context root"
+            mention = host.request(files + "?" + urlencode({"path": mention_name}))["omp_mention"]
+            assert Path(mention[2:-1]).samefile(extra / mention_name)
 
             def send(kind, data=None, request_id=None):
                 request_id = request_id or str(uuid.uuid4())
@@ -220,9 +226,17 @@ def main():
 
             first_id = str(uuid.uuid4())
             prompt = {"message": "Use the ask tool to display the fixture form, then answer."}
-            assert send("prompt", prompt, first_id)["accepted"]
+            referenced_prompt = {"message": prompt["message"] + "\n" + mention}
+            assert send("prompt", referenced_prompt, first_id)["accepted"]
             dialog = wait_for(lambda: next(iter(host.request(base + "/events")["pending"]), None), "OMP interactive form")
             assert dialog["method"] == "form"
+            included = wait_for(lambda: find_event(lambda e: e.get("type") == "message_end"
+                                and e.get("message", {}).get("role") == "fileMention"),
+                                "OMP expanded the selected file reference")
+            referenced, = included["message"]["files"]
+            assert "Selected context root reference marker" in referenced["content"]
+            assert "Wrong root reference marker" not in referenced["content"]
+            print("PASS OMP expanded the quoted file reference from the intended same-basename root", flush=True)
             protocol = wait_for(lambda: find_event(lambda e: e.get("id") == "host:protocol-v2"), "OMP v2 negotiation")
             assert protocol["success"] and protocol["data"]["protocolVersion"] == 2
             try:
@@ -324,7 +338,7 @@ def main():
             result = wait_for(lambda: find_event(lambda event: event["type"] == "prompt_result" and event.get("id") == first_id), "prompt result")
             assert result["status"] == "completed", result["status"]
             wait_for(lambda: find_event(lambda event: event["type"] == "session_settled"), "session settlement")
-            assert send("prompt", prompt, first_id)["duplicate"]
+            assert send("prompt", referenced_prompt, first_id)["duplicate"]
             wait_for(lambda: primary_session()["omp_file"], "canonical history path")
             page_id = str(uuid.uuid4())
             assert send("get_messages_page", {"limit": 1}, page_id)["accepted"]

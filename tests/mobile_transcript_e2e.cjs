@@ -112,7 +112,8 @@ const server = http.createServer(async (request, response) => {
     const requested = url.searchParams.get("path");
     if (!requested) return reply({entries: [{path: previewPath, name: previewPath, directory: false}]});
     assert.equal(requested, previewPath);
-    return reply({path: previewPath, text: "Synthetic file"});
+    return reply({path: previewPath, text: "Synthetic file",
+      omp_mention: `@"${route.includes("/linux/") ? linuxRoot.path : root.path}/${previewPath}"`});
   }
   if (route === "/v1/sessions") return reply([detached ? {...session, omp_file: "D:/synthetic/saved.jsonl", status: "detached"} : session]);
   if (route === "/v1/sessions/s/draft") return reply({revision: 0, text: ""});
@@ -185,6 +186,15 @@ async function main() {
     await page.getByRole("button", {name: previewPath}).waitFor();
     assert(await copyPath.isHidden());
     console.log("PASS Files-only preview copies exact Windows and named WSL paths");
+    await page.locator("#root").selectOption(root.id);
+    await page.getByRole("button", {name: /Synthetic transcript/}).tap();
+    await page.getByRole("button", {name: "Files", exact: true}).tap();
+    await page.getByRole("button", {name: previewPath}).tap();
+    await page.getByRole("button", {name: "Reference in prompt"}).tap();
+    assert.equal(await page.locator("#message").inputValue(), `@"${root.path}/${previewPath}"`);
+    assert(await page.locator("#message").evaluate(el => el === document.activeElement));
+    await page.locator("#message").fill("");
+    console.log("PASS mobile file reference inserts an unsent OMP mention and focuses the draft");
     managing = true;
     await page.reload();
     await page.locator("#root").selectOption(linuxRoot.id);

@@ -2211,6 +2211,11 @@ async function loadProject(view, stack = state.fileStack, line = 0) {
         ? `${target.path.replace(/[\\/]+$/, "")}\\${relative}`.replaceAll("/", "\\")
         : `${target.environment}:${target.path.replace(/\/+$/, "")}/${relative.replaceAll("\\", "/")}`;
       $("file-copy-path").hidden = false;
+      if (has("session_actions") && state.active && !state.active.archived &&
+          (state.active.environment || "windows") === target.environment && result.omp_mention) {
+        $("file-reference").dataset.mention = result.omp_mention;
+        $("file-reference").hidden = false;
+      }
     }
     $("file-text").hidden = typeof result.text !== "string";
     $("file-text").textContent = result.text || "";
@@ -2240,6 +2245,8 @@ async function loadProject(view, stack = state.fileStack, line = 0) {
 function resetFilePath() {
   $("file-path").textContent = "";
   $("file-copy-path").hidden = true;
+  $("file-reference").hidden = true;
+  delete $("file-reference").dataset.mention;
   setStatus("file-copy-status");
 }
 
@@ -3242,6 +3249,17 @@ $("provider-check").addEventListener("click", () => run(() => changeProvider("ch
 $("providers-refresh").addEventListener("click", () => run(loadProviders, $("providers-refresh")));
 onForm("file-editor", openPreviewInEditor);
 $("file-copy-path").addEventListener("click", copyFilePath);
+$("file-reference").addEventListener("click", () => {
+  const active = state.active;
+  const control = $("file-reference");
+  if (!has("files") || !has("session_actions") || !active || active.archived || control.hidden ||
+      (active.environment || "windows") !== root()?.environment || !control.dataset.mention) return;
+  const text = active.draft.text;
+  setDraftText(active, text + (text && !/\s$/u.test(text) ? "\n" : "") + control.dataset.mention);
+  state.view = "session";
+  renderView();
+  $("message").focus();
+});
 $("file-up").addEventListener("click", () => run(() => loadProject("files", state.fileStack.slice(0, -1))));
 options($("resource-kind"), [
   "skill", "extension", "agent", "rule", "hook_pre", "hook_post", "template", "command",

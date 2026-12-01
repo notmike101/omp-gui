@@ -1134,6 +1134,7 @@ impl Desktop {
         let search_pick = self.file_search(ui);
         let mut next_path = search_pick.as_ref().map(|(path, _)| path.clone());
         let mut editor_path = None;
+        let mut reference = None;
         ui.horizontal(|ui| {
             if !self.file_path.is_empty() && ui.button("Up").clicked() {
                 next_path = Some(
@@ -1177,7 +1178,11 @@ impl Desktop {
                     }
                 });
             }
-            Some(Files::Text { text, path }) => {
+            Some(Files::Text {
+                text,
+                path,
+                omp_mention,
+            }) => {
                 if ui.small_button("Copy file").clicked() {
                     ui.ctx().copy_text(text.clone());
                 }
@@ -1210,6 +1215,18 @@ impl Desktop {
                     };
                     ui.ctx().copy_text(qualified);
                 }
+                if let Some(mention) = omp_mention
+                    && let Some(session) = self.sessions.iter().find(|session| {
+                        self.local.view.session.as_deref() == Some(&session.id)
+                            && !session.archived
+                            && self.selected_root().is_some_and(|root| root.environment == session.environment)
+                    })
+                    && ui.small_button("Reference in prompt")
+                        .on_hover_text("Add an OMP file reference to the draft. OMP reads the file when you send.")
+                        .clicked()
+                {
+                    reference = Some((session.id.clone(), mention.clone()));
+                }
                 ui.horizontal(|ui| {
                     ui.label("Line");
                     ui.add(egui::DragValue::new(&mut self.editor_line).range(1..=u32::MAX));
@@ -1234,6 +1251,15 @@ impl Desktop {
             self.editor_line = search_pick.map_or(1, |(_, line)| line);
             self.files = None;
             self.refresh_side();
+        }
+        if let Some((session, mention)) = reference {
+            let draft = self.local.drafts.entry(session).or_default();
+            if !draft.text.is_empty() && !draft.text.ends_with(char::is_whitespace) {
+                draft.text.push('\n');
+            }
+            draft.text.push_str(&mention);
+            self.drafts_dirty = true;
+            self.focus_composer = true;
         }
         if let Some(path) = editor_path {
             self.http(

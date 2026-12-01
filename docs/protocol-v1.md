@@ -20,7 +20,7 @@ Reference implementation is the Rust host. Desktop reads `%LOCALAPPDATA%\OMP GUI
 | POST `/v1/sessions/{id}/detach` | Detach a settled engine so its canonical history can be opened in another process |
 | POST `/v1/sessions/{id}/export` | Export a saved, settled session through OMP. Returns `{filename,html}` as download data |
 | GET / PATCH `/v1/sessions/{id}/draft` | Read `{text,revision}` or save `{text,expected}`. Conflicting edits return 409. Saving a draft never sends it to OMP |
-| GET `/v1/workspaces/{id}/roots/{id}/files?path=` | List entries or preview a bounded UTF-8 text file under the selected root |
+| GET `/v1/workspaces/{id}/roots/{id}/files?path=` | List entries or preview a bounded UTF-8 text file under the selected root. A text preview may include `omp_mention`, an absolute quoted OMP prompt reference for that root's execution environment. |
 | GET `/v1/workspaces/{id}/roots/{id}/search?q=&path=` | Search rooted paths and UTF-8 text with bounded result and path traversal limits |
 | GET `/v1/workspaces/{id}/roots/{id}/review` | Selected checkout branch, porcelain status, unstaged and staged unified diffs |
 | GET `/v1/workspaces/{id}/roots/{id}/review/file?path=` | Read one file’s indexed and worktree differences, patch token, and supported hunk IDs |

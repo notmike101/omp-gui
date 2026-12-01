@@ -49,11 +49,13 @@ class RecordedModel(handler):
         body = self.rfile.read(int(self.headers["Content-Length"]))
         request = json.loads(body)
         messages = request["messages"]
-        last_user = next((index for index in range(len(messages) - 1, -1, -1)
-                          if messages[index]["role"] == "user"), -1)
+        prompt_index = next((index for index in range(len(messages) - 1, -1, -1)
+                             if messages[index]["role"] == "user"
+                             and "Use the ask tool to display the WSL fixture form"
+                             in json.dumps(messages[index])), -1)
         kind = "auxiliary"
-        if last_user >= 0 and "Use the ask tool to display the WSL fixture form" in json.dumps(messages[last_user]):
-            kind = "tool-result" if any(m["role"] == "tool" for m in messages[last_user + 1:]) else "tool-request"
+        if prompt_index >= 0:
+            kind = "tool-result" if any(m["role"] == "tool" for m in messages[prompt_index + 1:]) else "tool-request"
         self.rfile = io.BytesIO(body)
         super().do_POST()
         with requests.open("a", encoding="utf-8") as log:
@@ -364,6 +366,7 @@ def exercise(executable, scratch, env, data, linux, distro, fixture, selected, r
         assert "-baseline fixture" in patch and "+changed fixture" in patch
         preview = request(root_route + "/files?path=marker.txt")
         assert preview["text"] == "changed fixture\n"
+        assert preview["omp_mention"] == f'@"{repo}/marker.txt"'
         assert request(root_route + "/editor", {"path": "marker.txt", "line": 7})["opened"]
         editor_result = Path(env["OMP_GUI_EDITOR_RESULT"])
         wait_for(editor_result.is_file, "WSL editor probe output")
@@ -429,10 +432,15 @@ def exercise(executable, scratch, env, data, linux, distro, fixture, selected, r
 
         session = request("/v1/sessions", {**scope, "name": "WSL prompt and resume", "model": MODEL})
         base = "/v1/sessions/" + session["id"]
-        prompt = action(request, base, "prompt", {"message": PROMPT})
+        prompt = action(request, base, "prompt", {"message": PROMPT + "\n" + preview["omp_mention"]})
         dialog = wait_for(lambda: next(iter(request(base + "/events")["pending"]), None),
                           "real OMP fixture form")
         assert dialog["method"] == "form"
+        mention = wait_for(lambda: event(request, base, lambda item: item.get("type") == "message_end"
+                                         and item.get("message", {}).get("role") == "fileMention"),
+                           "OMP expanded a Linux-path file reference")
+        referenced, = mention["message"]["files"]
+        assert "changed fixture" in referenced["content"]
         if managed:
             request("/v1/engine/path", {**scope, "confirmed": True, "path": fixture + "/missing omp"}, status=409)
             assert request(engine_route)["engine"] == chosen
