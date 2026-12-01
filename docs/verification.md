@@ -1,5 +1,21 @@
 # Verification record
 
+## Run without foreground interaction
+
+These checks use background processes and a headless browser. `--no-desktop` covers the host and real OMP workflow without creating an OMP GUI window. Native window-close and keyboard interaction require the interactive fixture or a separate Windows desktop environment.
+
+```powershell
+$bins = 'target/x86_64-pc-windows-msvc/release'
+$omp = (Get-Command omp.exe -CommandType Application).Source
+py -3 -B tests/host_e2e.py "$bins/omp-host.exe" $omp --terminal
+py -3 -B tests/remote_e2e.py $bins $omp --no-desktop
+node tests/mobile_transcript_e2e.cjs
+```
+
+For HTTPS or an Android emulator, start `tests/remote_lan_fixture.py` with `--no-desktop`. `--exercise` runs the HTTPS API checks and stops the fixture when they finish. For an Android Studio AVD started with `emulator -avd <name> -no-window`, the host fixture only needs `omp-host.exe`; Android setup and Chrome navigation can run through ADB. The emulator must trust the test certificate through its normal certificate settings. [Android LAN instructions](remote-acceptance.md#reproduce-on-an-interactive-windows-desktop)
+
+## Initial Windows verification
+
 Run on November 29, 2026 on Windows 11 Pro x64, build 26300, Intel Core i9-12900KF, Rust 1.96.0 MSVC. The checked OMP release was 19.3.0, tag `v19.3.0`, upstream commit `828ffec8b1250c7da95df78d6ce27857ae9a8df7`. The GUI is version 0.1.0.
 
 | Check | Observed result |

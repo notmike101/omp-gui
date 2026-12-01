@@ -207,7 +207,8 @@ def exercise(host, desktop, env, root, port, model_port, *, origin=ORIGIN, tls_c
     assert dialog["method"] == "form"
     preview = phone("/v1/shutdown", "POST", {"confirmed": True, "sessions": [], "terminals": []})[2]
     assert not preview["stopping"] and session["id"] in {row["id"] for row in preview["affected"]}
-    close_desktop(desktop, env, root)
+    if desktop is not None:
+        close_desktop(desktop, env, root)
     assert read_phone("/v1/hello")["epoch"] == hello["epoch"]
     resumed = read_phone(f'{events}?epoch={page["epoch"]}&after={page["cursor"]}')
     assert resumed["attached"] and not resumed["gap"]
@@ -339,12 +340,13 @@ def exercise(host, desktop, env, root, port, model_port, *, origin=ORIGIN, tls_c
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("bin_dir", type=Path, help="directory containing omp-host.exe and omp-gui.exe")
+    parser.add_argument("bin_dir", type=Path, help="directory containing omp-host.exe and, for a desktop-close check, omp-gui.exe")
     parser.add_argument("omp", type=Path)
+    parser.add_argument("--no-desktop", action="store_true", help="run API and OMP checks without starting the desktop window")
     args = parser.parse_args()
     omp = args.omp.resolve(strict=True)
     host_exe = (args.bin_dir / "omp-host.exe").resolve(strict=True)
-    desktop_exe = (args.bin_dir / "omp-gui.exe").resolve(strict=True)
+    desktop_exe = None if args.no_desktop else (args.bin_dir / "omp-gui.exe").resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="omp-remote-e2e-", ignore_cleanup_errors=True) as scratch, \
             http.server.ThreadingHTTPServer(("127.0.0.1", 0), SyntheticModel) as model:
         root = Path(scratch)
@@ -380,11 +382,12 @@ def main():
         host = desktop = None
         try:
             host = Host(host_exe, env, workspace)
-            desktop = subprocess.Popen([desktop_exe], env=env, cwd=workspace)
+            if desktop_exe:
+                desktop = subprocess.Popen([desktop_exe], env=env, cwd=workspace)
             try:
                 exercise(host, desktop, env, workspace, port, model.server_port)
             finally:
-                if desktop.poll() is None:
+                if desktop is not None and desktop.poll() is None:
                     desktop.kill()
                     desktop.wait(timeout=15)
         finally:
@@ -397,7 +400,8 @@ def main():
             finally:
                 model.shutdown()
                 worker.join()
-    print("PASS: loopback pairing, desktop close, real OMP disconnect/retry, race, and revocation")
+    mode = "background host" if args.no_desktop else "desktop close"
+    print(f"PASS: loopback pairing, {mode}, real OMP disconnect/retry, race, and revocation")
 
 
 if __name__ == "__main__":

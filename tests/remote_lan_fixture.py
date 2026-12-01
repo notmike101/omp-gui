@@ -21,12 +21,13 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID, ExtendedKeyUsageOID
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("bin_dir", type=Path, help="directory containing omp-host.exe and omp-gui.exe")
+parser.add_argument("bin_dir", type=Path, help="directory containing omp-host.exe and, if launching the desktop, omp-gui.exe")
 parser.add_argument("omp", type=Path, help="pinned OMP executable")
 parser.add_argument("lan_ipv4", type=ipaddress.IPv4Address, help="assigned physical LAN address")
 parser.add_argument("scratch", type=Path, help="new directory for this test")
 parser.add_argument("--verify-tls", action="store_true", help="verify LAN HTTPS from Windows and exit")
 parser.add_argument("--exercise", action="store_true", help="run the remote acceptance over verified LAN HTTPS")
+parser.add_argument("--no-desktop", action="store_true", help="run the fixture without starting the desktop window")
 parser.add_argument("--tls-from", type=Path, help="reuse certificates from an earlier disposable LAN fixture")
 parser.add_argument("--port", type=int, default=0, help="reuse a fixture port, or let Windows choose one")
 parser.add_argument("--wsl-bun", nargs=2, metavar=("DISTRO", "BUN_EXE"),
@@ -42,7 +43,7 @@ if args.wsl_bun and (args.verify_tls or args.exercise):
 ip = str(args.lan_ipv4)
 engine = args.omp.resolve(strict=True)
 host_exe = (args.bin_dir / "omp-host.exe").resolve(strict=True)
-desktop_exe = (args.bin_dir / "omp-gui.exe").resolve(strict=True)
+desktop_exe = None if args.no_desktop else (args.bin_dir / "omp-gui.exe").resolve(strict=True)
 
 from host_e2e import Host, SyntheticModel
 from remote_e2e import exercise
@@ -192,9 +193,10 @@ with ExitStack() as fixtures, http.server.ThreadingHTTPServer((ip, args.port),Pr
             registered = host.request('/v1/workspaces', {'project': 'Synthetic LAN', 'name': 'Android WSL Bun update',
                 'roots': [{'path': wsl_bun['home'] + '/workspace', 'environment': 'wsl:' + wsl_bun['distro']}]})
             wsl_bun.update(workspace_id=registered['id'], root_id=registered['roots'][0]['id'])
-        desktop = subprocess.Popen([desktop_exe], cwd=workspace, env=env)
+        if desktop_exe:
+            desktop = subprocess.Popen([desktop_exe], cwd=workspace, env=env)
         (root/'ready.json').write_text(json.dumps({
-            'origin': origin, 'pid': desktop.pid, 'host': host.process.pid,
+            'origin': origin, 'pid': desktop.pid if desktop else None, 'host': host.process.pid,
             'remote_port': remote_port, 'model_port': model.server_port,
             'tls_issuer': leaf.issuer.get_attributes_for_oid(NameOID.COMMON_NAME)[0].value,
             'wsl_bun': wsl_bun,
