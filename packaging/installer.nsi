@@ -2,6 +2,9 @@ Unicode true
 RequestExecutionLevel user
 Name "OMP GUI"
 OutFile "${OUTPUT_FILE}"
+!ifdef SIGNING_THUMBPRINT
+    !uninstfinalize '"${SIGNTOOL}" sign /s My /sha1 ${SIGNING_THUMBPRINT} /fd SHA256 ${SIGNING_TIMESTAMP_ARGS} "%1"' = 0
+!endif
 InstallDir "$LOCALAPPDATA\Programs\OMP GUI"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\OMP GUI"
 InstallDirRegKey HKCU "${UNINSTALL_KEY}" "InstallLocation"

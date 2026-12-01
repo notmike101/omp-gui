@@ -6,7 +6,8 @@ param(
     [switch]$ManagedOnboarding,
     [string]$PreviousInstaller,
     [string]$EnginePath,
-    [switch]$DesktopAutoStart
+    [switch]$DesktopAutoStart,
+    [ValidatePattern('^[0-9a-fA-F]{40}$')][string]$SigningThumbprint
 )
 
 $ErrorActionPreference = 'Stop'
@@ -37,10 +38,25 @@ $appFiles = @('omp-gui.exe', 'omp-host.exe', 'install.md')
 $scratch = Join-Path ([IO.Path]::GetTempPath()) "omp-gui-smoke-$([guid]::NewGuid())"
 $portable = Join-Path $scratch 'Portable OMP GUI'
 
+function Assert-Signature([string]$File) {
+    $signature = Get-AuthenticodeSignature -LiteralPath $File
+    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Thumbprint -ne $SigningThumbprint) {
+        throw "Expected a valid signature from the selected certificate on $File."
+    }
+}
+
 function Assert-Payload([string]$Directory) {
     foreach ($name in $appFiles) {
-        $source = if ($name -eq 'install.md') { Join-Path $PSScriptRoot '../docs/install.md' } else { Join-Path $BinDir $name }
-        if ((Get-FileHash -LiteralPath (Join-Path $Directory $name)).Hash -ne (Get-FileHash -LiteralPath $source).Hash) {
+        $file = Join-Path $Directory $name
+        $source = if ($name -eq 'install.md') {
+            Join-Path $PSScriptRoot '../docs/install.md'
+        } elseif ($SigningThumbprint) {
+            Assert-Signature $file
+            Join-Path $portable $name
+        } else {
+            Join-Path $BinDir $name
+        }
+        if ($file -ne $source -and (Get-FileHash -LiteralPath $file).Hash -ne (Get-FileHash -LiteralPath $source).Hash) {
             throw "Packaged file differs from source: $name"
         }
     }
@@ -183,7 +199,12 @@ try {
     if (Compare-Object ($appFiles | Sort-Object) @(Get-ChildItem -LiteralPath $portable -Force -Name | Sort-Object)) {
         throw 'Unexpected portable ZIP contents.'
     }
-    Write-Host 'Portable ZIP contents match the source files.'
+    if ($SigningThumbprint) {
+        Assert-Signature $setup
+        Write-Host 'Installer and portable executables have valid Authenticode signatures from the selected certificate.'
+    } else {
+        Write-Host 'Portable ZIP contents match the source files.'
+    }
 
     if ($InstallerLifecycle) {
         # NSIS uses the current account's HKCU and Start Menu.
@@ -202,6 +223,7 @@ try {
         try {
             Invoke-Installer $setup "/S /D=$installDir"
             Assert-Registration $installDir $uninstallKey $shortcut
+            if ($SigningThumbprint) { Assert-Signature $uninstaller }
             if (Test-Path -LiteralPath $dataDir) { throw 'Fresh installation created unexpected app data.' }
             Test-Host 'Fresh installed host without OMP' $installedHost '' -WithoutEngine
             if ($DesktopAutoStart) {
