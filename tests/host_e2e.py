@@ -239,6 +239,14 @@ def main():
             assert host.request("/v1/providers/check", {**scope, "confirmed": True, "model": discovered})["ok"]
             host.request(provider_route, {**scope, "confirmed": True}, method="DELETE")
             print("PASS Windows OMP discovered and checked a model at an unauthenticated versioned endpoint", flush=True)
+            unavailable = host.request(provider_route, {
+                **scope, "confirmed": True, "base_url": f"http://127.0.0.1:{model.server_port}/missing-catalog",
+                "model_id": "backup-when-unavailable", "context_window": 8192, "max_tokens": 1024,
+                "no_auth": True, "discover_models": True,
+            })
+            assert "omp-gui-custom/backup-when-unavailable" in {item["selector"] for item in unavailable["models"]}
+            host.request(provider_route, {**scope, "confirmed": True}, method="DELETE")
+            print("PASS Windows OMP retained the configured fallback when the discovery endpoint returned 404", flush=True)
             round_trip_cli(host, omp, env, extra, workspace, right)
             session = host.request("/v1/sessions", {
                 "workspace_id": workspace["id"], "root_id": left["id"], "name": "Verified native OMP",

@@ -54,7 +54,7 @@ class LanFixtureModel(SyntheticModel):
         if self.path == "/fixture-mcp":
             self.send_error(401, "Synthetic credential required")
         else:
-            self.send_error(404)
+            super().do_GET()
 
     def do_POST(self):
         if self.path == "/fixture-mcp":
