@@ -31,6 +31,12 @@ For the existing release build, pass `target/x86_64-pc-windows-msvc/release` in 
 
 ## Trusted Android Chrome over LAN
 
+### Packaged revision f8d2303 on the Android Studio emulator
+
+Android 17 API 37 on the disposable Android Studio AVD used Chrome 145.0.7632.218 and the Windows x64 portable build from `f8d2303564d72cbf43289678a1dbbac0b657ab9c`. The ZIP SHA-256 was `231a3114b628022c787b072031cd2cc2870f9dd6e2d580574e481c2f68b0b721`. Chrome reported a secure connection to the workstation's private Ethernet address with the disposable CA installed. The browser used its normal trust checks and no VPN or debugging port. The host approved the named device using the one-time verification code shown in Chrome.
+
+Android created a session and prompted real OMP 19.3.0 with the synthetic model. With the OMP ask form pending, the desktop window closed and the host epoch stayed the same. The emulator entered airplane mode and a TCP probe from Android failed while the form remained pending. After connectivity returned, the existing Chrome page submitted the answer without a reload. The host recorded one completed turn and the canonical file held the answer and final reply. Reopening the desktop displayed that reply. Local device revocation returned Chrome to pairing and cleared the conversation. The fixture CA was removed from the emulator, its download and the temporary leaf key were removed, and the fixture listeners stopped.
+
 ### November 30, 2026 result
 
 Android Emulator 36.6.11.0 ran the disposable `OmpGuiAcceptance` AVD with the Android 17 Google Play x86_64 image, API 37. Chrome 145.0.7632.218 connected to the workstation's private Ethernet IPv4 address without a VPN. The portable Windows desktop and host were built at `4447f7b703a52bd07ce4f2b18da308e434567e67` and ran real OMP 19.3.0, with the fixture's synthetic model.
