@@ -280,6 +280,7 @@ fn api() -> Router<App> {
         .route("/v1/worktrees/{id}/cleanup", post(worktree_api::cleanup))
         .route("/v1/providers", get(providers::list))
         .route("/v1/providers/check", post(providers::check))
+        .route("/v1/providers/accounts", post(providers::accounts))
         .route(
             "/v1/providers/custom",
             post(providers::save).delete(providers::remove),
@@ -473,7 +474,7 @@ async fn hello(State(app): State<App>) -> Result<Json<Value>> {
         "capabilities":["workspaces","sessions","rpc-ui","files","review","worktrees",
             "terminals","providers","manage-engine","environments","detach","workspace-edit",
             "session-history","view-history","saved-history","shared-draft","image-attachments","queue-actions","file-search",
-            "file-review","management","provider-check","engine-release-check","terminal-resume","provider-login",
+            "file-review","management","provider-check","provider-accounts","engine-release-check","terminal-resume","provider-login",
             "terminal-terminate","terminal-model","mcp-check","engine-change-status"]
     })))
 }

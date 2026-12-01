@@ -1,6 +1,6 @@
 use super::*;
 use crate::providers::{CUSTOM_PROVIDER_ID, CustomProvider, ProviderSetup};
-use std::process::Command;
+use std::{process::Command, sync::mpsc, time::Duration};
 
 #[derive(Deserialize)]
 pub(super) struct Target {
@@ -33,6 +33,67 @@ pub(super) struct Check {
     target: Target,
     model: String,
     confirmed: bool,
+}
+
+#[derive(Deserialize)]
+pub(super) struct Accounts {
+    #[serde(flatten)]
+    target: Target,
+    #[serde(flatten)]
+    action: AccountAction,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+enum AccountAction {
+    Providers,
+    List {
+        provider: String,
+    },
+    Remove {
+        provider: String,
+        credential_id: u64,
+        confirmed: bool,
+        expected_path: String,
+        expected_environment: String,
+    },
+}
+
+impl AccountAction {
+    fn request(&self) -> Result<Value> {
+        let provider = match self {
+            Self::Providers => return Ok(json!({"type":"get_login_providers","id":"accounts"})),
+            Self::List { provider } | Self::Remove { provider, .. } => provider,
+        };
+        if provider.is_empty()
+            || provider.len() > 128
+            || !provider
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+        {
+            return Err(ApiError::bad("Choose a valid OMP provider identifier"));
+        }
+        match self {
+            Self::Providers => unreachable!(),
+            Self::List { .. } => {
+                Ok(json!({"type":"get_logout_accounts","id":"accounts","providerId":provider}))
+            }
+            Self::Remove {
+                credential_id,
+                confirmed,
+                ..
+            } => {
+                if !confirmed || !(1..=9_007_199_254_740_991).contains(credential_id) {
+                    return Err(ApiError::bad(
+                        "Confirm removal of the selected OMP credential",
+                    ));
+                }
+                Ok(
+                    json!({"type":"logout","id":"accounts","providerId":provider,"credentialId":credential_id}),
+                )
+            }
+        }
+    }
 }
 
 enum EngineTarget {
@@ -75,6 +136,91 @@ enum Operation {
 }
 
 impl EngineTarget {
+    fn root(&self) -> &Root {
+        match self {
+            Self::Native { root, .. } | Self::Wsl { root, .. } => root,
+        }
+    }
+
+    fn account_command(self, frame: Value) -> Result<Value> {
+        let (mut command, wsl) = match self {
+            Self::Native { path, root } => (history::native_program(&path, &root)?, None),
+            Self::Wsl { root, selection } => {
+                let target = root
+                    .wsl()?
+                    .ok_or_else(|| ApiError::bad("Choose a WSL root"))?;
+                let executable = engines::probe_wsl_selection(&target, &selection)?;
+                (target.command(&executable)?, Some(target))
+            }
+        };
+        command.arg("--no-session");
+        let verb = frame["type"].as_str().expect("account command type");
+        let expected = verb.to_owned();
+        let (send, reply) = mpsc::sync_channel(1);
+        let mut engine = Engine::spawn_target(
+            command,
+            None,
+            &[],
+            None,
+            |path| {
+                wsl.as_ref().map_or_else(
+                    || Ok(path.to_path_buf()),
+                    |target| target.translate_windows_path(path),
+                )
+            },
+            move |event| match event {
+                EngineEvent::Frame(frame)
+                    if frame["type"] == "response"
+                        && frame["id"] == "accounts"
+                        && frame["command"] == expected =>
+                {
+                    let _ = send.try_send(Some(frame));
+                }
+                EngineEvent::Exited | EngineEvent::ProtocolError(_) => {
+                    let _ = send.try_send(None);
+                }
+                _ => {}
+            },
+        )?;
+        engine.send(&frame)?;
+        let result = reply.recv_timeout(Duration::from_secs(40));
+        engine.close()?;
+        let response = result.ok().flatten().filter(|response| response["success"] == true)
+            .ok_or_else(|| ApiError(StatusCode::UNPROCESSABLE_ENTITY,
+                "OMP could not confirm the account operation. Refresh the account list before retrying.".into()))?;
+        let data = &response["data"];
+        match verb {
+            "get_login_providers" => {
+                #[derive(Serialize, Deserialize)]
+                struct Provider {
+                    id: String,
+                    name: String,
+                    available: bool,
+                    authenticated: bool,
+                }
+                let providers: Vec<Provider> = decode_accounts(&data["providers"])?;
+                Ok(json!({"providers":providers}))
+            }
+            "get_logout_accounts" => {
+                #[derive(Serialize, Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Account {
+                    credential_id: u64,
+                    label: String,
+                    #[serde(rename = "type")]
+                    kind: String,
+                    active: bool,
+                }
+                let accounts: Vec<Account> = decode_accounts(&data["accounts"])?;
+                Ok(json!({"accounts":accounts}))
+            }
+            _ => Ok(
+                json!({"removed": true, "still_authenticated": data["remainingSource"].is_string(),
+                  "disconnect_failed": data["signOutError"].is_string()}),
+            ),
+        }
+    }
+
     fn wsl_omp(
         root: &Root,
         selection: &engines::WslSelection,
@@ -133,6 +279,40 @@ impl EngineTarget {
             }
         }
     }
+}
+
+fn decode_accounts<T: serde::de::DeserializeOwned>(value: &Value) -> Result<T> {
+    serde_json::from_value(value.clone())
+        .map_err(|_| ApiError::internal("OMP returned invalid account metadata"))
+}
+
+pub(super) async fn accounts(
+    State(app): State<App>,
+    Json(input): Json<Accounts>,
+) -> Result<Json<Value>> {
+    let frame = input.action.request()?;
+    let guard = app.engine_update.clone().try_lock_owned().map_err(|_| {
+        ApiError::conflict("An OMP installation or provider change is already running")
+    })?;
+    let target = selected(&app, input.target)?;
+    if let AccountAction::Remove {
+        expected_path,
+        expected_environment,
+        ..
+    } = &input.action
+        && (target.root().path.to_string_lossy() != *expected_path
+            || target.root().environment != *expected_environment)
+    {
+        return Err(ApiError::conflict(
+            "The provider root changed. Refresh and review the account again.",
+        ));
+    }
+    tokio::task::spawn_blocking(move || {
+        let _guard = guard;
+        target.account_command(frame).map(Json)
+    })
+    .await
+    .map_err(|_| ApiError::internal("Provider account worker stopped"))?
 }
 
 async fn run(

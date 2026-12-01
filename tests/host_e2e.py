@@ -192,6 +192,24 @@ def main():
             assert independent_root["id"] != right["id"]
             assert os.path.samefile(independent_root["path"], right["path"])
             assert os.path.samefile(folder["path"], loose) and not (loose / ".git").exists()
+            account_data = root / "synthetic credentials.json"
+            account_data.write_text(json.dumps({"version": 1, "credentials": [
+                {"provider": provider, "credential": {"type": "api_key", "key": "disposable-" + provider}}
+                for provider in ("fixture-stored", "fixture-unrelated")
+            ]}), encoding="utf-8")
+            subprocess.run([omp, "auth", "import", account_data], cwd=primary, env=env,
+                           check=True, capture_output=True, timeout=15)
+            route = "/v1/providers/accounts"
+            scope = {"workspace_id": workspace["id"], "root_id": left["id"]}
+            query = {**scope, "action": "list", "provider": "fixture-stored"}
+            account, = host.request(route, query)["accounts"]
+            assert account["type"] == "api_key" and "disposable-fixture-stored" not in json.dumps(account)
+            removal = {**query, "action": "remove", "credential_id": account["credentialId"], "confirmed": True,
+                       "expected_path": left["path"], "expected_environment": left["environment"]}
+            assert host.request(route, removal)["removed"]
+            assert host.request(route, query) == {"accounts": []}
+            assert len(host.request(route, {**query, "provider": "fixture-unrelated"})["accounts"]) == 1
+            print("PASS Windows OMP stored API key removal and unrelated credential preservation", flush=True)
             round_trip_cli(host, omp, env, extra, workspace, right)
             session = host.request("/v1/sessions", {
                 "workspace_id": workspace["id"], "root_id": left["id"], "name": "Verified native OMP",

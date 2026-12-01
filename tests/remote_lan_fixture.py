@@ -191,6 +191,13 @@ with ExitStack() as fixtures, http.server.ThreadingHTTPServer((ip, args.port),Pr
     env = {key:value for key,value in os.environ.items() if key.upper() in baseline}
     env.update({name:str(home) for name in ('HOME','USERPROFILE','APPDATA','LOCALAPPDATA','TEMP','TMP')})
     env.update(OMP_GUI_OMP=str(engine),PI_CODING_AGENT_DIR=str(agent),OMP_GUI_DATA_DIR=str(root/'gui'),OMP_REMOTE_ORIGIN=origin,OMP_REMOTE_PORT=str(remote_port))
+    account_fixture = agent / 'synthetic-account.json'
+    account_fixture.write_text(json.dumps({'version': 1, 'credentials': [{
+        'provider': 'fixture-android-account', 'credential': {'type': 'api_key', 'key': 'synthetic-android-stored-key'},
+    }]}), encoding='utf-8')
+    subprocess.run([engine, 'auth', 'import', account_fixture], cwd=workspace, env=env,
+                   check=True, capture_output=True, timeout=15)
+    account_fixture.unlink()
     wsl_bun = None
     if args.wsl_bun:
         from wsl_bun_e2e import bun_fixture
@@ -216,6 +223,7 @@ with ExitStack() as fixtures, http.server.ThreadingHTTPServer((ip, args.port),Pr
             'remote_port': remote_port, 'model_port': model.server_port,
             'tls_issuer': leaf.issuer.get_attributes_for_oid(NameOID.COMMON_NAME)[0].value,
             'wsl_bun': wsl_bun,
+            'account_fixture': True,
         }))
         print(f'LAN proxy ready at {origin}', flush=True)
         print("Android user CA:", certificates / "OMP-LAN-acceptance-CA.crt", flush=True)

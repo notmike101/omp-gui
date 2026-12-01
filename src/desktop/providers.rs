@@ -22,6 +22,19 @@ struct Model {
     selector: String,
 }
 
+#[derive(Deserialize)]
+struct LoginProvider {
+    id: String,
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct Account {
+    #[serde(rename = "credentialId")]
+    id: u64,
+    label: String,
+}
+
 pub(super) struct ProviderWindow {
     target: Selection,
     catalog: Option<Catalog>,
@@ -36,9 +49,56 @@ pub(super) struct ProviderWindow {
     check_model: String,
     check_confirmed: bool,
     check_status: Option<String>,
+    login_providers: Vec<LoginProvider>,
+    account_provider: String,
+    accounts: Vec<Account>,
+    account_root: Option<(String, String)>,
+    account_selection: Option<u64>,
+    confirm_account: bool,
+    account_status: Option<String>,
 }
 
 impl ProviderWindow {
+    pub(super) fn apply_accounts(&mut self, result: Result<Value, String>) {
+        self.loading = false;
+        self.account_selection = None;
+        self.confirm_account = false;
+        match result {
+            Ok(value) if value["providers"].is_array() => {
+                match Desktop::decode(Ok(value["providers"].clone())) {
+                    Ok(providers) => self.login_providers = providers,
+                    Err(error) => self.error = Some(error),
+                }
+            }
+            Ok(value) if value["accounts"].is_array() => {
+                match Desktop::decode(Ok(value["accounts"].clone())) {
+                    Ok(accounts) => {
+                        self.accounts = accounts;
+                        if self.accounts.is_empty() {
+                            self.account_status =
+                                Some("OMP has no stored accounts for this provider.".into());
+                        }
+                    }
+                    Err(error) => self.error = Some(error),
+                }
+            }
+            Ok(value) if value["removed"] == true => {
+                let mut status =
+                    "OMP removed the stored credential. Refresh the account and model lists."
+                        .to_owned();
+                if value["disconnect_failed"] == true {
+                    status.push_str(" The provider could not confirm disconnection.");
+                }
+                if value["still_authenticated"] == true {
+                    status.push_str(" Another credential source is still available.");
+                }
+                self.account_status = Some(status);
+            }
+            Ok(_) => self.error = Some("The host returned no provider account result".into()),
+            Err(error) => self.error = Some(error),
+        }
+    }
+
     pub(super) fn apply(&mut self, result: Result<Value, String>) {
         self.loading = false;
         match Desktop::decode(result) {
@@ -91,6 +151,13 @@ impl Desktop {
             check_model: String::new(),
             check_confirmed: false,
             check_status: None,
+            login_providers: Vec::new(),
+            account_provider: String::new(),
+            accounts: Vec::new(),
+            account_root: None,
+            account_selection: None,
+            confirm_account: false,
+            account_status: None,
         });
     }
 
@@ -110,6 +177,12 @@ impl Desktop {
             });
         let mut open = true;
         let mut request = None;
+        let account_root = target.map(|root| (root.path.clone(), root.environment.clone()));
+        if view.account_root != account_root {
+            view.accounts.clear();
+            view.account_selection = None;
+            view.confirm_account = false;
+        }
         egui::Window::new("Providers").open(&mut open).default_width(480.0)
             .collapsible(false).anchor(egui::Align2::CENTER_CENTER, [4.0, 0.0]).show(ctx, |ui| {
                 if let Some(root) = target {
@@ -144,6 +217,53 @@ impl Desktop {
                         }
                     });
                 }
+                ui.separator();
+                ui.add_enabled_ui(!view.loading && target.is_some(), |ui| {
+                    egui::CollapsingHeader::new("Stored OMP accounts").show(ui, |ui| {
+                        let mut action = None;
+                        if ui.button("Discover sign-in providers").clicked() {
+                            action = Some(json!({"action":"providers"}));
+                        }
+                        if !view.login_providers.is_empty() {
+                            egui::ComboBox::from_label("Discovered provider").selected_text(&view.account_provider).show_ui(ui, |ui| {
+                                for provider in &view.login_providers {
+                                    if ui.selectable_value(&mut view.account_provider, provider.id.clone(), &provider.name).changed() {
+                                        view.accounts.clear();
+                                        view.account_selection = None;
+                                    }
+                                }
+                            });
+                        }
+                        let before = view.account_provider.clone();
+                        field(ui, "Provider ID", &mut view.account_provider, false);
+                        if before != view.account_provider { view.accounts.clear(); view.account_selection = None; }
+                        if ui.add_enabled(!view.account_provider.trim().is_empty(), Button::new("List stored accounts")).clicked() {
+                            action = Some(json!({"action":"list","provider":view.account_provider.trim()}));
+                        }
+                        for account in &view.accounts {
+                            if ui.selectable_value(&mut view.account_selection, Some(account.id), &account.label).changed() {
+                                view.confirm_account = false;
+                            }
+                        }
+                        if let Some(id) = view.account_selection {
+                            ui.checkbox(&mut view.confirm_account, "Remove this credential and disconnect the provider where supported");
+                            if ui.add_enabled(view.confirm_account, Button::new("Remove selected credential")).clicked() {
+                                action = target.map(|root| json!({"action":"remove","provider":view.account_provider.trim(),"credential_id":id,"confirmed":true,
+                                    "expected_path":root.path,"expected_environment":root.environment}));
+                            }
+                        }
+                        if let Some(mut body) = action {
+                            body["workspace_id"] = json!(view.target.workspace);
+                            body["root_id"] = json!(view.target.root);
+                            view.accounts.clear();
+                            view.account_selection = None;
+                            view.account_status = None;
+                            view.account_root = account_root;
+                            request = Some((Reply::ProviderAccounts, body));
+                        }
+                        if let Some(status) = &view.account_status { ui.label(status); }
+                    });
+                });
                 ui.separator();
                 ui.heading("Custom OpenAI-compatible provider");
                 if let Some(catalog) = &view.catalog {
@@ -180,10 +300,10 @@ impl Desktop {
                 });
             });
         if let Some((reply, payload)) = request {
-            let path = if matches!(reply, Reply::ProviderChecked) {
-                "/v1/providers/check"
-            } else {
-                "/v1/providers/custom"
+            let path = match reply {
+                Reply::ProviderChecked => "/v1/providers/check",
+                Reply::ProviderAccounts => "/v1/providers/accounts",
+                _ => "/v1/providers/custom",
             };
             view.confirmed = false;
             view.check_confirmed = false;

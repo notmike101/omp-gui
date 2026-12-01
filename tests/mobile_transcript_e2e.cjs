@@ -35,6 +35,7 @@ let pending = [];
 let bunUpdated = false;
 let bunStarted = false;
 let bunRequest;
+let providerRemoval;
 
 function emit(event) {
   events.push({seq: events.length + 1, event});
@@ -59,7 +60,17 @@ const server = http.createServer(async (request, response) => {
   }
   if (route === "/v1/remote/me") return reply({id: deviceId, name: "Fixture", scopes: viewing ? ["view"] :
     ["view", "session_actions", "files", ...(managing ? ["admin", "terminal"] : [])]});
-  if (route === "/v1/hello") return reply({version: 1, capabilities: ["workspaces", "sessions", "view-history", "saved-history", "files", "management", "engine-change-status", "mcp-check"]});
+  if (route === "/v1/hello") return reply({version: 1, capabilities: ["workspaces", "sessions", "view-history", "saved-history", "files", "management", "engine-change-status", "mcp-check", "providers", "provider-accounts"]});
+  if (route === "/v1/providers") return reply({models: [], agent_dir: "/fixture/omp", custom_provider_id: "omp-gui-custom"});
+  if (route === "/v1/providers/accounts") {
+    let body = "";
+    for await (const chunk of request) body += chunk;
+    const action = JSON.parse(body);
+    if (action.action === "providers") return reply({providers: [{id: "fixture-oauth", name: "Fixture provider"}]});
+    if (action.action === "list") return reply({accounts: [{credentialId: 23, label: "Synthetic account", type: "oauth"}]});
+    providerRemoval = action;
+    return reply({removed: true, still_authenticated: true, disconnect_failed: false});
+  }
   if (route === "/v1/workspaces") return reply([{id: "w", project: "Synthetic", name: "Root", roots: removedRoot ? [linuxRoot] :
     [relocatedRoot ? {...root, path: "D:/replacement"} : root, linuxRoot]}]);
   if (route === "/v1/engine" || route === "/v1/engine/releases") {
@@ -249,6 +260,29 @@ async function main() {
     assert.equal(await page.locator("#plugin-action").inputValue(), "disable");
     assert.equal(await page.locator("#plugin-scope").inputValue(), "project");
     console.log("PASS mobile OMP management inventory searched scopes, discoveries, and default-enabled plugins");
+    await page.getByRole("button", {name: "Providers", exact: true}).tap();
+    await page.getByText("Stored OMP accounts", {exact: true}).tap();
+    await page.getByRole("button", {name: "Discover sign-in providers"}).tap();
+    await page.waitForFunction(() => document.querySelector("#provider-account-discovery option")?.value === "fixture-oauth");
+    await page.getByLabel("Provider ID", {exact: true}).fill("fixture-oauth");
+    await page.getByRole("button", {name: "List stored accounts"}).tap();
+    await page.getByLabel("Stored account", {exact: true}).selectOption({label: "Synthetic account"});
+    const accountConfirmation = new Promise(resolve => page.once("dialog", async dialog => {
+      const message = dialog.message();
+      await dialog.accept();
+      resolve(message);
+    }));
+    const removeCredential = page.getByRole("button", {name: "Remove selected credential"});
+    await removeCredential.tap();
+    const accountDescription = await accountConfirmation;
+    assert(accountDescription.includes(linuxRoot.environment) && accountDescription.includes(linuxRoot.path));
+    assert(accountDescription.includes("Synthetic account"));
+    await page.getByText(/OMP removed the stored credential.*Another credential source/).waitFor();
+    assert.deepEqual(providerRemoval, {workspace_id: "w", root_id: linuxRoot.id, action: "remove",
+      provider: "fixture-oauth", credential_id: 23, confirmed: true,
+      expected_path: linuxRoot.path, expected_environment: linuxRoot.environment});
+    assert(await removeCredential.isDisabled());
+    console.log("PASS mobile provider account picker confirmed the selected account and WSL root");
     await page.getByRole("button", {name: "Engine", exact: true}).tap();
     await page.getByRole("button", {name: "Check OMP version and releases"}).tap();
     const confirmation = new Promise(resolve => page.once("dialog", async dialog => {

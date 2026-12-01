@@ -467,6 +467,18 @@
             <p id="provider-login-target" class="muted"></p>
             <p class="muted">OMP loads this environment’s provider extensions and may open a browser on the workstation.</p>
           </div>
+          <details id="provider-accounts-panel" hidden>
+            <summary>Stored OMP accounts</summary>
+            <button type="button" id="provider-accounts-discover">Discover sign-in providers</button>
+            <label for="provider-account-id">Provider ID</label>
+            <input id="provider-account-id" list="provider-account-discovery" autocomplete="off">
+            <datalist id="provider-account-discovery"></datalist>
+            <button type="button" id="provider-accounts-list">List stored accounts</button>
+            <label for="provider-account-selection">Stored account</label>
+            <select id="provider-account-selection"></select>
+            <button type="button" id="provider-account-remove" disabled>Remove selected credential</button>
+            <p id="provider-accounts-status" role="status" hidden></p>
+          </details>
           <div id="providers-catalog" hidden>
             <label for="provider-models">Model catalog</label>
             <select id="provider-models"></select>

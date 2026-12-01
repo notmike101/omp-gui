@@ -8,7 +8,7 @@ const state = {
   projectRead: 0, pairPoll: 0, capabilities: null, engineBusy: false, environments: [],
   adminEpoch: 0, engineRead: 0, engineResult: null, engineChange: null, engineChangeRead: 0,
   shutdownRead: 0, shutdownPreview: null, shutdownBusy: false,
-  providerRead: 0, providerBusy: false, providerCatalog: null,
+  providerRead: 0, providerBusy: false, providerCatalog: null, providerAccountsRead: 0, providerAccountRoot: null,
   review: null, fileReview: null, reviewBusy: false, searchRead: 0,
   worktreeRequests: new Map(), drafts: new Map(), forks: new Map(),
   refreshRead: 0, workspaceEdit: null, historyRead: 0, managementRead: 0, resourceRead: 0,
@@ -2614,6 +2614,11 @@ function resetAdminPanels() {
 
 function resetProviders() {
   state.providerRead++;
+  state.providerAccountsRead++;
+  $("provider-account-id").value = "";
+  $("provider-account-discovery").replaceChildren();
+  clearProviderAccounts();
+  setStatus("provider-accounts-status");
   state.providerLoginRequest = null;
   $("provider-login-target").textContent = "";
   state.providerCatalog = null;
@@ -2648,6 +2653,65 @@ function renderProviderLogin() {
   $("provider-login-panel").hidden = !visible;
   $("provider-login-target").textContent = visible ?
     [target.environment || "windows", target.path].join(" · ") : "";
+  $("provider-accounts-panel").hidden = !(target && has("admin") && supports("provider-accounts"));
+}
+
+function clearProviderAccounts() {
+  state.providerAccountRoot = null;
+  $("provider-account-selection").replaceChildren();
+  $("provider-account-remove").disabled = true;
+}
+
+async function providerAccounts(action) {
+  const rootAtRequest = root();
+  if (!rootAtRequest || !has("admin") || !supports("provider-accounts")) return;
+  const provider = $("provider-account-id").value.trim();
+  const selection = $("provider-account-selection");
+  const selected = selection.selectedOptions[0];
+  const body = {...providerTarget(), action};
+  if (action !== "providers") {
+    if (!provider) throw new Error("Enter the provider ID.");
+    body.provider = provider;
+  }
+  if (action === "remove") {
+    if (!selected?.value) return;
+    const reviewed = state.providerAccountRoot;
+    if (reviewed?.path !== rootAtRequest.path || reviewed.environment !== rootAtRequest.environment) {
+      clearProviderAccounts();
+      throw new Error("The provider root changed. Refresh and review the account again.");
+    }
+    const target = [rootAtRequest.environment || "windows", rootAtRequest.path].join(" · ");
+    if (!window.confirm(`Remove “${selected.textContent}” from ${provider}? OMP may also disconnect the upstream account.\n\n${target}`)) return;
+    body.credential_id = Number(selected.value);
+    body.confirmed = true;
+    body.expected_path = reviewed.path;
+    body.expected_environment = reviewed.environment;
+  }
+  const request = ++state.providerAccountsRead;
+  clearProviderAccounts();
+  setStatus("provider-accounts-status", action === "remove" ? "Removing stored credential…" : "Loading OMP account metadata…");
+  try {
+    const result = await api("/v1/providers/accounts", "POST", body, 60000);
+    if (request !== state.providerAccountsRead || !has("admin")) return;
+    let status = "";
+    if (action === "providers") {
+      $("provider-account-discovery").replaceChildren(...result.providers.map(item => new Option(item.name, item.id)));
+    } else if (action === "list") {
+      state.providerAccountRoot = rootAtRequest;
+      options(selection, result.accounts.map(item => [String(item.credentialId), item.label]), "", "No stored accounts");
+      $("provider-account-remove").disabled = !result.accounts.length;
+    } else if (result.removed) {
+      status = "OMP removed the stored credential. Refresh the account and model lists.";
+      if (result.disconnect_failed) status += " The provider could not confirm disconnection.";
+      if (result.still_authenticated) status += " Another credential source is still available.";
+    } else {
+      throw new Error("OMP did not confirm credential removal.");
+    }
+    setStatus("provider-accounts-status", status);
+  } catch (error) {
+    if (error.status === 401) throw error;
+    if (request === state.providerAccountsRead) setStatus("provider-accounts-status", error.message);
+  }
 }
 
 async function openProviderLogin() {
@@ -3362,6 +3426,14 @@ onForm("file-search-form", searchFiles);
 onForm("provider-form", () => changeProvider("save"));
 $("provider-remove").addEventListener("click", () => run(() => changeProvider("remove"), $("provider-remove")));
 $("provider-login").addEventListener("click", () => run(openProviderLogin, $("provider-login")));
+$("provider-account-id").addEventListener("input", () => {
+  state.providerAccountsRead++;
+  clearProviderAccounts();
+  setStatus("provider-accounts-status");
+});
+for (const [id, action] of [["provider-accounts-discover", "providers"], ["provider-accounts-list", "list"], ["provider-account-remove", "remove"]]) {
+  $(id).addEventListener("click", () => run(() => providerAccounts(action), action === "remove" ? null : $(id)));
+}
 $("provider-check").addEventListener("click", () => run(() => changeProvider("check"), $("provider-check")));
 $("providers-refresh").addEventListener("click", () => run(loadProviders, $("providers-refresh")));
 onForm("file-editor", openPreviewInEditor);

@@ -346,6 +346,7 @@ pub(super) enum Reply {
     ProviderSaved,
     ProviderRemoved,
     ProviderChecked,
+    ProviderAccounts,
     Remote { method: &'static str },
     Worktrees(super::worktrees::Operation),
     Management(uuid::Uuid),
@@ -438,6 +439,7 @@ impl Worker {
                                 | Reply::ProviderSaved
                                 | Reply::ProviderRemoved
                                 | Reply::ProviderChecked
+                                | Reply::ProviderAccounts
                         ) {
                             let host = host.clone();
                             let agent = agent.clone();

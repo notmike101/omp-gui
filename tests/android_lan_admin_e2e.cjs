@@ -217,6 +217,22 @@ async function main() {
     await tap(page.getByRole("button", {name: "Providers", exact: true}));
     const form = page.locator("#provider-form");
     await form.waitFor();
+    if (fixture.account_fixture && await page.locator("#provider-accounts-panel").isVisible()) {
+      await tap(page.getByText("Stored OMP accounts", {exact: true}));
+      const provider = page.getByLabel("Provider ID", {exact: true});
+      await provider.fill("fixture-android-account");
+      await provider.blur();
+      const list = page.getByRole("button", {name: "List stored accounts"});
+      await tap(list);
+      const account = page.getByLabel("Stored account", {exact: true});
+      await account.locator("option").filter({hasText: /API key #/}).waitFor({state: "attached"});
+      assert.doesNotMatch(await account.textContent(), /synthetic-android-stored-key/);
+      await tap(page.getByRole("button", {name: "Remove selected credential"}));
+      await page.getByText(/OMP removed the stored credential/).waitFor();
+      await tap(list);
+      await account.locator("option").filter({hasText: "No stored accounts"}).waitFor({state: "attached"});
+      console.log("PASS Android Chrome removed a stored OMP API key over trusted LAN HTTPS");
+    }
     const status = page.locator("#providers-status");
     const save = form.getByRole("button", {name: "Save custom provider"});
     const selector = "omp-gui-custom/fixture-model";

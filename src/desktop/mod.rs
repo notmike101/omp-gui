@@ -860,6 +860,11 @@ impl Desktop {
                     providers.apply_check(result);
                 }
             }
+            Reply::ProviderAccounts => {
+                if let Some(providers) = &mut self.providers {
+                    providers.apply_accounts(result);
+                }
+            }
             Reply::Remote { .. } => self.pairing.on_reply(result),
             Reply::Worktrees(operation) => self.apply_worktrees(operation, result),
             Reply::Management(id) => self.apply_management(id, result),

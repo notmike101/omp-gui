@@ -290,10 +290,7 @@ def fresh_omp_terminal(request, scope):
 def provider_oauth(request, scope, linux, fixture, repo, selected):
     spec = {**scope, "id": str(uuid.uuid4()), "cols": 140, "rows": 32}
     endpoint = "/v1/terminals/provider-login"
-    terminal = request(endpoint, spec)
-    assert terminal["shell"] == "omp-login" and terminal["session_id"] is None
-    assert request(endpoint, spec) == terminal
-    route = "/v1/terminals/" + terminal["id"]
+    route = ""
     cursor, screen, answered = 0, bytearray(), False
 
     def poll():
@@ -321,17 +318,26 @@ def provider_oauth(request, scope, linux, fixture, repo, selected):
             wait_for(lambda: poll()["closed"], "stop provider OAuth terminal")
         assert request(route, method="DELETE")["closed"]
 
-    try:
+    def sign_in():
+        nonlocal route, cursor, screen, answered
+        payload = {**spec, "id": str(uuid.uuid4())}
+        terminal = request(endpoint, payload)
+        assert terminal["shell"] == "omp-login" and terminal["session_id"] is None
+        assert request(endpoint, payload) == terminal
+        route = "/v1/terminals/" + terminal["id"]
+        cursor, screen, answered = 0, bytearray(), False
         try:
             choice = wait_for(choice_prompt, "provider chooser")
+            request(route + "/input", {"text": choice[1].decode() + "\r"})
+            result = wait_for(lambda: (page := poll())["closed"] and page, "provider OAuth completion")
+            assert result["exit_code"] == 0 and b"Credentials saved to" in screen
+            assert b"fixture-access-" not in screen
         except AssertionError as error:
             raise AssertionError(f"{error}: {bytes(screen[-2400:])!r}") from error
-        request(route + "/input", {"text": choice[1].decode() + "\r"})
-        result = wait_for(lambda: (page := poll())["closed"] and page, "provider OAuth completion")
-        assert result["exit_code"] == 0 and b"Credentials saved to" in screen, bytes(screen[-1200:])
-        assert b"fixture-access-1" not in screen
-    finally:
-        close_terminal()
+        finally:
+            close_terminal()
+
+    sign_in()
 
     try:
         inference = linux("/bin/sh", "-c", 'cd -- "$1"; shift; exec "$@"', "fixture", repo, selected,
@@ -363,6 +369,24 @@ def provider_oauth(request, scope, linux, fixture, repo, selected):
     stored = json.loads(linux(selected, "auth", "export"))
     assert not any(row["provider"] == "fixture-oauth" for row in stored["credentials"])
     print("PASS WSL OMP account picker removed the credential from the guest profile", flush=True)
+
+    sign_in()
+    account_route = "/v1/providers/accounts"
+    catalog = request(account_route, {**scope, "action": "providers"})["providers"]
+    provider, = [item for item in catalog if item["id"] == "fixture-oauth"]
+    assert provider["authenticated"] and provider["available"], provider
+    listing = {**scope, "action": "list", "provider": "fixture-oauth"}
+    account, = request(account_route, listing)["accounts"]
+    assert set(account) == {"credentialId", "label", "type", "active"}, account
+    assert account["type"] == "oauth" and "fixture-access-" not in json.dumps(account)
+    removal = {**listing, "action": "remove", "credential_id": account["credentialId"], "confirmed": True,
+               "expected_path": repo, "expected_environment": terminal["environment"]}
+    request(account_route, {**removal, "confirmed": False}, status=400)
+    request(account_route, {**removal, "expected_path": fixture}, status=409)
+    assert request(account_route, removal) == {"removed": True, "still_authenticated": False, "disconnect_failed": False}
+    assert request(account_route, listing) == {"accounts": []}
+    request(account_route, removal, status=422)
+    print("PASS private provider API discovered, listed and removed one stored WSL OAuth credential", flush=True)
 
 
 def mcp_oauth(request, session, management, repo, linux, fixture, port):

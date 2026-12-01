@@ -360,7 +360,7 @@ fn api_scope(method: &Method, path: &str) -> Option<Scope> {
         ) => Some(Scope::Admin),
         (&Method::GET | &Method::POST | &Method::DELETE, ["v1", "providers"])
         | (&Method::GET | &Method::POST | &Method::DELETE, ["v1", "providers", "custom"])
-        | (&Method::POST, ["v1", "providers", "check"]) => Some(Scope::Admin),
+        | (&Method::POST, ["v1", "providers", "check" | "accounts"]) => Some(Scope::Admin),
         (&Method::GET | &Method::POST, ["v1", "terminals"])
         | (&Method::POST, ["v1", "terminals", "resume" | "provider-login"])
         | (&Method::GET | &Method::DELETE, ["v1", "terminals", _])
@@ -890,6 +890,7 @@ mod tests {
             Router::new()
                 .route("/v1/hello", get(|| async { Json(json!({"version": 1})) }))
                 .route("/v1/engine", get(|| async { StatusCode::OK }))
+                .route("/v1/providers/accounts", post(|| async { StatusCode::OK }))
                 .route("/v1/terminals", get(|| async { StatusCode::OK }))
                 .route("/v1/terminals/resume", post(|| async { StatusCode::OK }))
                 .route(
@@ -980,6 +981,7 @@ mod tests {
             ("GET", "/v1/terminals", StatusCode::OK),
             ("POST", "/v1/terminals/resume", StatusCode::FORBIDDEN),
             ("POST", "/v1/terminals/provider-login", StatusCode::OK),
+            ("POST", "/v1/providers/accounts", StatusCode::OK),
             ("POST", "/v1/sessions", StatusCode::FORBIDDEN),
             ("GET", "/v1/private", StatusCode::NOT_FOUND),
         ] {
@@ -1008,6 +1010,16 @@ mod tests {
                 &public,
                 "POST",
                 "/v1/terminals/provider-login",
+                ORIGIN,
+                session,
+                Value::Null,
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            let (status, _, _) = call(
+                &public,
+                "POST",
+                "/v1/providers/accounts",
                 ORIGIN,
                 session,
                 Value::Null,
