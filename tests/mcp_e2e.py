@@ -20,7 +20,7 @@ MARKER = "fixture echo payload"
 PROMPT = "Ask the disposable echo tool to echo the fixture payload."
 
 
-def terminal_lifecycle(host, session, trace):
+def terminal_lifecycle(host, session, trace, config_path, management_route):
     terminal = host.request("/v1/terminals/resume", {
         "id": str(uuid.uuid4()), "session_id": session["id"], "cols": 112, "rows": 40,
     })
@@ -44,6 +44,7 @@ def terminal_lifecycle(host, session, trace):
             wait_for(lambda: read() and expected in screen[offset:], text, timeout=20)
         except AssertionError as error:
             raise AssertionError((text, bytes(screen[offset:][-1000:]))) from error
+        return offset
 
     try:
         history = b"Fixture echo verified."
@@ -55,6 +56,21 @@ def terminal_lifecycle(host, session, trace):
         assert methods(trace).count("started") > starts
         command("/mcp reconnect fixture-missing", b"Failed to reconnect")
         command("/mcp reload", b"MCP reload complete")
+        original = config_path.read_bytes()
+        try:
+            config_path.write_bytes(b"{ malformed fixture")
+            before = methods(trace).count("started")
+            assert "Could not read Project mcp.json" in host.request(management_route)["warnings"]
+            offset = command("/mcp reload", b"MCP reload complete")
+            wait_for(lambda: read() and b"Connected servers: 0" in screen[offset:],
+                     "OMP reload reported no connected servers")
+            assert methods(trace).count("started") == before
+            command(f"/mcp reconnect {SERVER}", b"Failed to reconnect")
+        finally:
+            config_path.write_bytes(original)
+        offset = command("/mcp reload", b"MCP reload complete")
+        wait_for(lambda: read() and b"Connected servers: 1" in screen[offset:],
+                 "OMP reconnected the restored server")
         command("/mcp list", SERVER.encode())
         host.request(route + "/input", {"text": "\x1b"})
         host.request(route + "/input", {"text": "/quit\r"})
@@ -64,6 +80,7 @@ def terminal_lifecycle(host, session, trace):
         raise
     assert host.request(route, method="DELETE")["closed"]
     print("Saved OMP terminal listed servers, reconnected the fixture, reported a missing server, and reloaded", flush=True)
+    print("Malformed MCP configuration yielded zero live servers. Restoring the file and reloading recovered the MCP connection.", flush=True)
 
 
 class EchoModel(http.server.BaseHTTPRequestHandler):
@@ -250,7 +267,7 @@ def run(host_exe, omp, root, model):
             assert execution["toolName"] == call["name"]
         print("One real tools/call completed and the synthetic model verified the echo", flush=True)
         assert host.request(base + "/detach", {})["detached"]
-        terminal_lifecycle(host, session, trace)
+        terminal_lifecycle(host, session, trace, Path(source["path"]), route)
 
         config({"enabled": False})
         (_, disabled), = matching_sources()
