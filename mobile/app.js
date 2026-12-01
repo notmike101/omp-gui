@@ -19,6 +19,7 @@ let terminalView;
 let invitation = new URLSearchParams(location.hash.slice(1)).get("pair");
 if (invitation !== null) history.replaceState(null, "", location.pathname + location.search);
 const pairPath = "/v1/remote/pairing";
+const navigationKey = "omp-gui.tab-navigation";
 const elem = (tag, value = "") => {
   const element = document.createElement(tag);
   element.textContent = value;
@@ -112,7 +113,28 @@ function onForm(id, work) {
   });
 }
 
-function showPair(message = "") {
+function clearNavigation() {
+  try { sessionStorage.removeItem(navigationKey); } catch {}
+}
+
+function saveNavigation() {
+  if (!has("view") || !state.device.id) return;
+  try {
+    sessionStorage.setItem(navigationKey, JSON.stringify({device: state.device.id,
+      workspace: state.workspace, root: state.root, session: state.active?.id, view: state.view}));
+  } catch {}
+}
+
+function readNavigation(device) {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(navigationKey));
+    if (device.id && saved?.device === device.id) return saved;
+    clearNavigation();
+  } catch { clearNavigation(); }
+}
+
+function showPair(message = "", keepNavigation = false) {
+  if (!keepNavigation) clearNavigation();
   resetSubagentPanel();
   $("navigation-toggle").setAttribute("aria-expanded", "true");
   renderSessionStats();
@@ -188,6 +210,7 @@ async function watchPair(pairing, generation) {
 async function openDevice(device) {
   state.pairPoll++;
   state.device = device;
+  const saved = readNavigation(device);
   window.setTimeout(() => checkDevice(device), 5000);
   $("pair").hidden = true;
   $("pair-code").textContent = $("pair-status").textContent = "";
@@ -197,6 +220,17 @@ async function openDevice(device) {
   renderNavigation();
   renderSession();
   await loadDeviceWorkspace(device);
+  if (state.device !== device) return;
+  if (!has("view")) return clearNavigation();
+  if (!saved) return;
+  const owner = state.workspaces.find(({id}) => id === saved.workspace);
+  if (!owner) return clearNavigation();
+  const session = state.sessions.find((row) => row.id === saved.session &&
+    row.workspace_id === owner.id && row.root_id === saved.root);
+  const selectedRoot = owner.roots.find(({id}) => id === saved.root);
+  selectRoot(owner.id, session?.root_id || selectedRoot?.id || owner.roots[0]?.id || "", false);
+  if (session) selectSession(session, false);
+  if (tabs.some(({dataset}) => dataset.view === saved.view)) await run(() => showView(saved.view));
 }
 
 async function loadDeviceWorkspace(device) {
@@ -258,6 +292,7 @@ async function checkDevice(device) {
         for (const id of ["file-entries", "file-text", "file-path"]) $(id).replaceChildren();
       }
       if (previous.has("view") && !has("view")) {
+        clearNavigation();
         state.refreshRead++;
         state.workspaces = state.sessions = [];
         selectRoot("", "", false);
@@ -608,13 +643,14 @@ function selectRoot(workspaceId, rootId, load = true) {
   renderDraft();
   renderNavigation();
   renderSession();
+  saveNavigation();
   if (load && state.view === "management") return loadManagement();
   if (load && state.view === "providers") return loadProviders();
   if (load && state.view === "engine") return loadEngine();
   if (load && ["review", "files", "worktrees"].includes(state.view)) return loadProject(state.view);
 }
 
-function selectSession(session) {
+function selectSession(session, attachOnOpen = true) {
   $("provider-key").value = "";
   state.view = "session";
   renderView();
@@ -623,7 +659,7 @@ function selectSession(session) {
   const active = {
     ...session, cursor: 0, epoch: null, messages: [], live: new Map(), dialogs: new Map(), runningTools: new Map(), commandOutput: [],
     events: [], pendingActions: new Map(), attached: undefined, gap: false, actionStatus: "",
-    models: [], commands: [], initialState: true, recovering: false,
+    models: [], commands: [], initialState: true, attachOnOpen, recovering: false,
     historyRequest: null, pageCursors: [null], historyIndex: 0,
   };
   if (!state.drafts.has(session.id)) {
@@ -646,6 +682,7 @@ function selectSession(session) {
   $("extensions").replaceChildren();
   renderNavigation();
   renderSession();
+  saveNavigation();
   poll(active);
   if (has("session_actions") && !active.archived) run(() => syncDraft(active, "read"));
 }
@@ -754,11 +791,12 @@ async function poll(active) {
       await refreshSubagents(active);
     }
     const savedDetached = !page.attached && (hasSavedHistory(active) || Boolean(active.omp_file));
-    if (!active.archived && !active.metadataBusy && has("session_actions") && active.initialState) {
+    if (!active.archived && !active.metadataBusy && has("session_actions") &&
+        active.initialState && active.attachOnOpen) {
       active.initialState = false;
       if (!savedDetached && hasExecutionRoot(active)) await sendAction("get_state", {}, active);
     }
-    const firstView = active.initialState && canViewHistory(active);
+    const firstView = active.initialState && (has("session_actions") || canViewHistory(active));
     if ((has("session_actions") || canViewHistory(active)) && !active.archived && !active.metadataBusy &&
         page.attached && !active.recovering &&
         (firstView || page.gap || active.historyBranchChanged || active.historyAfterSettle && active.status === "idle")) {
@@ -924,7 +962,8 @@ function handleResponse(active, event) {
     return;
   }
   if (event.command === "get_messages_page" && event.id === "host:history") {
-    if (event.success && (has("session_actions") || canViewHistory(active)) && !active.recovering) {
+    if (active.attachOnOpen && active.attached && event.success &&
+        (has("session_actions") || canViewHistory(active)) && !active.recovering) {
       if (!has("session_actions")) active.initialState = false;
       restoreConversation(active, event.data);
     }
@@ -2152,6 +2191,7 @@ async function openSavedTerminal() {
   if (active !== state.active || state.view !== "session" || !has("terminal") || !has("session_actions")) return;
   state.view = "terminal";
   renderView();
+  saveNavigation();
   await terminalView?.open(terminal.id);
 }
 
@@ -2595,6 +2635,7 @@ async function openProviderLogin() {
   if (state.device !== device || state.view !== "providers" || !has("admin") || !has("terminal")) return;
   state.view = "terminal";
   renderView();
+  saveNavigation();
   await terminalView?.open(terminal.id);
 }
 
@@ -3356,18 +3397,21 @@ $("shutdown-preview").addEventListener("click", () => run(() => shutdownHost(fal
 $("shutdown-confirm").addEventListener("click", () => run(() => shutdownHost(true), $("shutdown-confirm")));
 $("engine-install").addEventListener("click", () => run(() => changeEngine("install")));
 $("engine-rollback").addEventListener("click", () => run(() => changeEngine("rollback")));
+async function showView(view) {
+  if (state.view === "providers") $("provider-key").value = "";
+  state.view = view;
+  state.projectRead++;
+  renderView();
+  saveNavigation();
+  if (state.view === "engine") await Promise.all([loadEngine(), refreshEngineChange()]);
+  else if (state.view === "management") await loadManagement();
+  else if (state.view === "providers") await loadProviders();
+  else if (state.view === "terminal") await terminalView?.load();
+  else if (state.view !== "session") await loadProject(state.view);
+}
+
 for (const control of tabs) {
-  control.addEventListener("click", () => run(async () => {
-    if (state.view === "providers") $("provider-key").value = "";
-    state.view = control.dataset.view;
-    state.projectRead++;
-    renderView();
-    if (state.view === "engine") await Promise.all([loadEngine(), refreshEngineChange()]);
-    else if (state.view === "management") await loadManagement();
-    else if (state.view === "providers") await loadProviders();
-    else if (state.view === "terminal") await terminalView?.load();
-    else if (state.view !== "session") await loadProject(state.view);
-  }));
+  control.addEventListener("click", () => run(() => showView(control.dataset.view)));
 }
 
 run(async () => {
@@ -3375,7 +3419,7 @@ run(async () => {
     await openDevice(await api("/v1/remote/me"));
   } catch (error) {
     if (error.status !== 401) {
-      showPair(error.message);
+      showPair(error.message, true);
       return;
     }
     showPair();

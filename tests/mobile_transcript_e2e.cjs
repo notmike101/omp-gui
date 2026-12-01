@@ -26,6 +26,10 @@ let viewing = false;
 let managing = false;
 let detached = false;
 let removedRoot = false;
+let savedAvailable = true;
+let draftText = "";
+let engineStateRequests = 0;
+let deviceId = "fixture-device";
 let bunUpdated = false;
 let bunStarted = false;
 let bunRequest;
@@ -51,7 +55,7 @@ const server = http.createServer(async (request, response) => {
     response.writeHead(200, {"Content-Type": mime});
     return response.end(content);
   }
-  if (route === "/v1/remote/me") return reply({name: "Fixture", scopes: viewing ? ["view"] :
+  if (route === "/v1/remote/me") return reply({id: deviceId, name: "Fixture", scopes: viewing ? ["view"] :
     ["view", "session_actions", "files", ...(managing ? ["admin", "terminal"] : [])]});
   if (route === "/v1/hello") return reply({version: 1, capabilities: ["workspaces", "sessions", "view-history", "saved-history", "files", "management", "engine-change-status"]});
   if (route === "/v1/workspaces") return reply([{id: "w", project: "Synthetic", name: "Root", roots: removedRoot ? [linuxRoot] : [root, linuxRoot]}]);
@@ -117,8 +121,8 @@ const server = http.createServer(async (request, response) => {
       omp_mention: `@"${route.includes("/linux/") ? linuxRoot.path : root.path}/${previewPath}"`});
   }
   if (route === "/v1/sessions") return reply([detached ? {...session, root_registered: !removedRoot,
-    omp_file: "D:/synthetic/saved.jsonl", status: "detached"} : session]);
-  if (route === "/v1/sessions/s/draft") return reply({revision: 0, text: ""});
+    omp_file: savedAvailable ? "D:/synthetic/saved.jsonl" : null, status: "detached"} : session]);
+  if (route === "/v1/sessions/s/draft") return reply({revision: 0, text: draftText});
   if (route === "/v1/sessions/s/actions" || route === "/v1/sessions/s/history-page") {
     assert(!removedRoot, "removed root must not submit actions to OMP");
     const chunks = [];
@@ -129,6 +133,7 @@ const server = http.createServer(async (request, response) => {
     const {id, action, data} = viewPage ?
       {id: `view-history:${input.id}`, action: "get_messages_page", data: input} : input;
     if (viewPage) assert.equal(input.action, undefined);
+    if (action === "get_state") engineStateRequests++;
     assert.notEqual(action, "get_messages", "client must not request an unbounded snapshot");
     if (action === "get_messages_page") {
       assert(!detached, "detached transcript must use the non-attaching saved-history route");
@@ -149,7 +154,7 @@ const server = http.createServer(async (request, response) => {
   if (route === "/v1/sessions/s/events") {
     if (revoked) return reply({error: "Device revoked"}, 401);
     return reply({epoch: "fixture", cursor: events.length, status: detached ? "detached" : "idle", attached: !detached,
-      root_registered: !removedRoot, has_saved_history: detached,
+      root_registered: !removedRoot, has_saved_history: detached && savedAvailable,
       events: events.slice(Number(url.searchParams.get("after") || 0)), pending: []});
   }
   if (route === "/v1/sessions/s/saved-history") {
@@ -258,6 +263,7 @@ async function main() {
     console.log("PASS mobile recovered the reviewed WSL Bun update after its POST response was lost");
     await page.getByRole("button", {name: "Session", exact: true}).tap();
     await page.locator("#root").selectOption(root.id);
+    historyRequests.length = 0;
     await page.getByRole("button", {name: /Synthetic transcript/}).tap();
     const transcript = page.locator("#messages");
     const firstStart = performance.now();
@@ -364,16 +370,38 @@ async function main() {
     await transcript.getByText("Branch selected from desktop", {exact: true}).waitFor();
     assert.equal(await transcript.locator("article").count(), 1);
     assert.equal(await page.locator("#message").inputValue(), "");
+    const beforeReload = engineStateRequests;
+    draftText = "Fixture draft stored only on the host";
+    await page.reload();
+    await transcript.getByText("Branch selected from desktop", {exact: true}).waitFor();
+    await page.waitForFunction(text => document.getElementById("message").value === text, draftText);
+    assert.equal(await page.locator("#root").inputValue(), root.id);
+    assert.equal(engineStateRequests, beforeReload, "reload must read the attached engine without requesting attachment");
+    const stored = await page.evaluate(() => JSON.parse(sessionStorage.getItem("omp-gui.tab-navigation")));
+    assert.deepEqual(stored, {device: "fixture-device", workspace: "w", root: root.id, session: session.id, view: "session"});
+    console.log("PASS reload restored the selected session and host draft with only opaque identifiers saved in the tab");
     detached = true;
     await page.locator("#session-status").getByText("detached", {exact: true}).waitFor();
     await page.locator("#session-history summary").tap();
     await page.getByRole("button", {name: "Load saved transcript"}).tap();
     await page.locator("#history-transcript").getByText(/Synthetic row #49 /).waitFor();
     console.log("PASS an already open writable tab followed peer detachment and browsed saved history");
+    savedAvailable = false;
+    events.length = 0;
+    await page.getByRole("button", {name: "Files", exact: true}).tap();
+    await page.reload();
+    await page.locator("#view-files").waitFor();
+    await page.getByRole("button", {name: "Session", exact: true}).tap();
+    await page.locator("#session-status").getByText("detached", {exact: true}).waitFor();
+    assert.equal(await page.locator("#session-title").textContent(), session.name);
+    assert.equal(engineStateRequests, beforeReload, "reload must not start a detached engine with no history");
+    console.log("PASS reload restored the Files tab and kept a detached session without history stopped");
+    savedAvailable = true;
     revoked = true;
     await page.locator("#workbench").waitFor({state: "hidden"});
     assert.equal(await transcript.locator("article").count(), 0);
     assert.equal(await commandText.textContent(), "");
+    assert.equal(await page.evaluate(() => sessionStorage.getItem("omp-gui.tab-navigation")), null);
     assert.deepEqual(errors, []);
     console.log(`PASS Chrome ${browser.version()}, 3,000 rows with 150 mounted. Selection survived append and streaming delta.`);
     console.log(`Visible fixture snapshot ${Math.round(firstMs)} ms, next update ${Math.round(updateMs)} ms. Includes polling.`);
@@ -448,6 +476,13 @@ async function main() {
     assert.equal(await retired.locator("#root").inputValue(), root.id);
     assert.deepEqual(errors, []);
     console.log("PASS writable browser kept a removed root selected and opened its saved history");
+    deviceId = "new-fixture-device";
+    await retired.reload();
+    await retired.locator("#session-title").getByText("Choose a session", {exact: true}).waitFor();
+    await retired.waitForFunction(() => document.getElementById("root").value === "linux" &&
+      sessionStorage.getItem("omp-gui.tab-navigation") === null);
+    assert.deepEqual(errors, []);
+    console.log("PASS a different device lease ignored a previous lease’s tab selection");
   } finally {
     await browser.close();
   }

@@ -14,7 +14,7 @@ async function waitFor(read, label) {
   throw new Error(`Timed out waiting for ${label}.`);
 }
 
-async function savedSession(local, openSession) {
+async function savedSession(local, openSession, reloadPending) {
   const [workspace] = await (await local("/v1/workspaces")).json();
   const name = "Synthetic Android OMP handoff " + randomUUID().slice(0, 5);
   const created = await local("/v1/sessions", "POST", {
@@ -29,9 +29,7 @@ async function savedSession(local, openSession) {
   const action = (kind, data) => local(route + "/actions", "POST", {id: randomUUID(), action: kind, data});
   assert.equal((await action("prompt", {message: "Use the ask tool in the Android handoff fixture."})).status, 200);
   const dialog = await waitFor(async () => (await events()).pending[0], "saved session form");
-  assert.equal((await action("extension_ui_response", {
-    id: dialog.id, data: {answer: "Android handoff fixture"},
-  })).status, 200);
+  await reloadPending({name, route, events, dialog});
   await waitFor(async () => (await events()).events.some(row => row.event.type === "session_settled"), "OMP settlement");
   const row = async () => (await (await local("/v1/sessions")).json()).find(item => item.id === session.id);
   const path = await waitFor(async () => (await row()).omp_file, "canonical history file");
@@ -279,6 +277,29 @@ async function main() {
       await page.locator("#refresh").click();
       await page.getByRole("button", {name: new RegExp(name)}).click();
       await page.locator("#session-status").getByText("idle", {exact: true}).waitFor();
+    }, async ({name, route, events, dialog}) => {
+      const draft = "Synthetic draft restored from the host after reload";
+      await page.locator("#extensions").waitFor();
+      await page.locator("#message").fill(draft);
+      await waitFor(async () => (await (await local(route + "/draft")).json()).text === draft,
+        "synchronized Android draft");
+      await page.reload({waitUntil: "domcontentloaded"});
+      await page.locator("#session-title").getByText(name, {exact: true}).waitFor();
+      await page.locator("#extensions").waitFor();
+      await page.waitForFunction(text => document.getElementById("message").value === text, draft);
+      const current = await events();
+      assert(current.attached && current.pending.some(item => item.id === dialog.id));
+      const form = page.locator("#extensions");
+      const answer = form.getByLabel("Fixture answer");
+      await answer.fill("Android handoff fixture");
+      await answer.blur();
+      const [submitted] = await Promise.all([
+        page.waitForResponse(response => response.url().endsWith(route + "/actions") &&
+          response.request().postDataJSON()?.action === "extension_ui_response"),
+        tap(form.getByRole("button", {name: "Reply", exact: true})),
+      ]);
+      assert.equal(submitted.status(), 200);
+      console.log("PASS Android Chrome restored the same session and draft after reload, then answered the pending OMP form");
     });
     await page.locator("#session-status").getByText("detached", {exact: true}).waitFor();
     await tap(page.locator("#session-history summary"));

@@ -63,6 +63,8 @@ Use Tailscale **Serve** to keep the URL inside the tailnet. Point either proxy a
 
 ## Device scopes
 
+Reloading a paired browser tab restores its selected workspace, root, session, and view if its lease still has access. The tab saves only the device and selection identifiers and the view name. It reloads drafts, transcripts, and pending questions from the host. A reload leaves detached OMP engines stopped. Signing out or losing the lease clears the tab’s saved selection.
+
 | Scope | Access |
 | --- | --- |
 | `view` | Read host status, Windows and WSL environment discovery, workspace and root metadata, session metadata, raw events, and paged transcript history. The browser offers saved conversation pages for detached or archived OMP v3 sessions. History reads never start an engine or grant session actions. |
