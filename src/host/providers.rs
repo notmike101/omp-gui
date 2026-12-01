@@ -18,8 +18,11 @@ pub(super) struct Save {
     target: Target,
     confirmed: bool,
     base_url: String,
+    #[serde(default)]
     model_id: String,
+    #[serde(default)]
     context_window: u32,
+    #[serde(default)]
     max_tokens: u32,
     #[serde(default)]
     api_key: String,

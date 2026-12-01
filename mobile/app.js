@@ -2626,7 +2626,7 @@ function resetProviders() {
   $("provider-login-target").textContent = "";
   state.providerCatalog = null;
   $("provider-form").reset();
-  renderProviderAuthentication();
+  renderProviderFormOptions();
   $("provider-form").hidden = $("providers-catalog").hidden = true;
   $("provider-remove").hidden = true;
   $("provider-models").replaceChildren();
@@ -2643,23 +2643,28 @@ function renderProviders(result) {
   $("provider-check").disabled = !models.length;
   $("provider-form").hidden = $("providers-catalog").hidden = false;
   const custom = models.find(({provider}) => provider === result.custom_provider_id);
-  $("provider-remove").hidden = !custom;
+  $("provider-remove").hidden = !(result.custom || custom);
   $("provider-discovery-controls").hidden = !supports("provider-discovery");
   if (result.custom) {
     $("provider-model").value = result.custom.model_id;
-    $("provider-context").value = result.custom.context_window;
-    $("provider-tokens").value = result.custom.max_tokens;
+    $("provider-context").value = result.custom.context_window ?? "";
+    $("provider-tokens").value = result.custom.max_tokens ?? "";
     $("provider-discover").checked = result.custom.discover_models;
     $("provider-no-auth").checked = result.custom.no_auth;
-    renderProviderAuthentication();
   }
+  renderProviderFormOptions();
 }
 
-function renderProviderAuthentication() {
+function renderProviderFormOptions() {
   const key = $("provider-key");
   key.disabled = $("provider-no-auth").checked;
   key.required = !key.disabled;
   if (key.disabled) key.value = "";
+  const model = $("provider-model");
+  model.required = !(supports("provider-discovery-only") && $("provider-discover").checked);
+  const hasLimits = model.required || Boolean(model.value.trim());
+  $("provider-fallback-limits").hidden = !hasLimits;
+  $("provider-context").disabled = $("provider-tokens").disabled = !hasLimits;
 }
 
 function providerTarget() {
@@ -2822,8 +2827,9 @@ async function changeProvider(operation) {
   try {
     if (check) body.model = model;
     else if (!remove) {
-      body = {...body, base_url: $("provider-url").value.trim(), model_id: $("provider-model").value.trim(),
-        context_window: $("provider-context").valueAsNumber, max_tokens: $("provider-tokens").valueAsNumber,
+      const fallback = $("provider-model").value.trim();
+      const limits = fallback ? {context_window: $("provider-context").valueAsNumber, max_tokens: $("provider-tokens").valueAsNumber} : {};
+      body = {...body, ...limits, base_url: $("provider-url").value.trim(), model_id: fallback,
         api_key: key, no_auth: noAuth, discover_models: discovery};
     }
     setStatus("providers-status", check ? "Checking the selected model…" : "Updating the custom provider…");
@@ -2833,7 +2839,7 @@ async function changeProvider(operation) {
       if (!result.ok || result.model !== model) throw new Error("OMP did not confirm the selected model.");
       setStatus("providers-status", `OMP completed the check for ${result.model}.`);
     } else {
-      if (remove) { form.reset(); renderProviderAuthentication(); }
+      if (remove) { form.reset(); renderProviderFormOptions(); }
       renderProviders(result);
       setStatus("providers-status", remove ? "Custom provider removed." : "Custom provider saved.");
     }
@@ -3472,7 +3478,9 @@ $("review-layout").addEventListener("change", () => {
 });
 onForm("file-search-form", searchFiles);
 onForm("provider-form", () => changeProvider("save"));
-$("provider-no-auth").addEventListener("change", renderProviderAuthentication);
+$("provider-no-auth").addEventListener("change", renderProviderFormOptions);
+$("provider-discover").addEventListener("change", renderProviderFormOptions);
+$("provider-model").addEventListener("input", renderProviderFormOptions);
 $("provider-remove").addEventListener("click", () => run(() => changeProvider("remove"), $("provider-remove")));
 $("provider-login").addEventListener("click", () => run(openProviderLogin, $("provider-login")));
 $("provider-account-id").addEventListener("input", () => {

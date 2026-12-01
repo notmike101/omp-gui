@@ -579,17 +579,17 @@ def exercise(executable, scratch, env, data, linux, distro, fixture, selected, r
 
         saved = request(provider_route, {
             **scope, "confirmed": True, "base_url": f"http://127.0.0.1:{port}/fixture-catalog",
-            "model_id": "fallback-model", "context_window": 32768, "max_tokens": 1024,
             "no_auth": True, "discover_models": True,
         })
-        assert saved["custom"]["model_id"] == "fallback-model", saved
+        assert saved["custom"]["model_id"] == "" and saved["custom"]["context_window"] is None, saved
         assert request(catalog_route)["custom"] == saved["custom"]
-        assert {custom, "omp-gui-custom/fallback-model"} <= {model["selector"] for model in saved["models"]}, saved
+        assert custom in {model["selector"] for model in saved["models"]}, saved
         assert request("/v1/providers/check", {**scope, "confirmed": True, "model": custom}) == {
             "ok": True, "model": custom,
         }
         assert request(provider_route, {**scope, "confirmed": True}, method="DELETE") == baseline
-        print("PASS WSL opened the configured /models catalog and used a discovered model without an API key", flush=True)
+        assert "x-omp-gui-custom-owner" not in linux("cat", "--", configuration)
+        print("PASS WSL opened the configured /models catalog and used a discovered model without a fallback or API key", flush=True)
 
         if managed:
             alternate = fixture + "/slow engine"

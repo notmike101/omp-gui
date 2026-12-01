@@ -491,10 +491,12 @@
             <input id="provider-url" type="url" required placeholder="https://api.example.com/v1">
             <label for="provider-model">Fallback model ID</label>
             <input id="provider-model" required>
-            <label for="provider-context">Context window</label>
-            <input id="provider-context" type="number" min="1" max="4294967295" step="1" required>
-            <label for="provider-tokens">Maximum output tokens</label>
-            <input id="provider-tokens" type="number" min="1" max="4294967295" step="1" required>
+            <div id="provider-fallback-limits">
+              <label for="provider-context">Context window</label>
+              <input id="provider-context" type="number" min="1" max="4294967295" step="1" required>
+              <label for="provider-tokens">Maximum output tokens</label>
+              <input id="provider-tokens" type="number" min="1" max="4294967295" step="1" required>
+            </div>
             <div id="provider-discovery-controls" hidden>
               <label><input id="provider-discover" type="checkbox"> Discover additional models from the API endpoint</label>
               <label><input id="provider-no-auth" type="checkbox"> Endpoint requires no API key</label>

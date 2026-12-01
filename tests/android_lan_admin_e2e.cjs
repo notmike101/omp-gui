@@ -291,13 +291,15 @@ async function main() {
     console.log("PASS Android Chrome provider create, credential rotation, OMP connection check and removal");
 
     if (await page.locator("#provider-discovery-controls").isVisible()) {
+      const discoveryOnly = (await (await local("/v1/hello")).json()).capabilities.includes("provider-discovery-only");
       for (const [field, value] of Object.entries({
         url: `http://127.0.0.1:${fixture.model_port}/fixture-catalog`,
-        model: "fallback-model", context: "32768", tokens: "1024",
+        ...(!discoveryOnly && {model: "fallback-model", context: "32768", tokens: "1024"}),
       })) await page.locator("#provider-" + field).fill(value);
-      await page.locator("#provider-tokens").blur();
+      await page.locator(discoveryOnly ? "#provider-url" : "#provider-tokens").blur();
       await tap(page.getByLabel("Discover additional models from the API endpoint"));
       await tap(page.getByLabel("Endpoint requires no API key"));
+      if (discoveryOnly) assert(await page.locator("#provider-fallback-limits").isHidden());
       assert(await page.locator("#provider-key").isDisabled());
       await tap(save);
       await status.getByText("Custom provider saved.", {exact: true}).waitFor();

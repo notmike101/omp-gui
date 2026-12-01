@@ -110,8 +110,12 @@ impl ProviderWindow {
             Ok(catalog) => {
                 if let Some(custom) = &catalog.custom {
                     self.model.clone_from(&custom.model_id);
-                    self.context_window = custom.context_window;
-                    self.max_tokens = custom.max_tokens;
+                    if let Some(context_window) = custom.context_window {
+                        self.context_window = context_window;
+                    }
+                    if let Some(max_tokens) = custom.max_tokens {
+                        self.max_tokens = max_tokens;
+                    }
                     self.no_auth = custom.no_auth;
                     self.discover_models = custom.discover_models;
                 }
@@ -199,6 +203,12 @@ impl Desktop {
                 .capabilities
                 .iter()
                 .any(|capability| capability == "provider-discovery")
+        });
+        let can_skip_fallback = self.hello.as_ref().is_some_and(|hello| {
+            hello
+                .capabilities
+                .iter()
+                .any(|capability| capability == "provider-discovery-only")
         });
         let can_sign_in = self.hello.as_ref().is_some_and(|hello| {
             hello
@@ -314,16 +324,19 @@ impl Desktop {
                         }
                     }
                     if !view.no_auth { field(ui, "API key", &mut view.key, true); }
-                    ui.horizontal(|ui| {
+                    let has_fallback = !view.model.trim().is_empty();
+                    let fallback_optional = can_skip_fallback && view.discover_models;
+                    if has_fallback || !fallback_optional { ui.horizontal(|ui| {
                         let label = ui.label("Context window");
                         ui.add(egui::DragValue::new(&mut view.context_window).range(1..=u32::MAX)).labelled_by(label.id);
                         let label = ui.label("Max output tokens");
                         ui.add(egui::DragValue::new(&mut view.max_tokens).range(1..=u32::MAX)).labelled_by(label.id);
-                    });
+                    }); }
                     ui.checkbox(&mut view.confirmed, "Confirm changes to this OMP user configuration");
                     ui.horizontal(|ui| {
-                        let valid = !view.url.trim().is_empty() && !view.model.trim().is_empty()
-                            && (view.no_auth || !view.key.trim().is_empty()) && view.max_tokens <= view.context_window;
+                        let valid = !view.url.trim().is_empty()
+                            && (view.no_auth || !view.key.trim().is_empty())
+                            && (has_fallback && view.max_tokens <= view.context_window || !has_fallback && fallback_optional);
                         if ui.add_enabled(view.confirmed && valid, Button::new("Save provider")).clicked() {
                             request = Some((Reply::ProviderSaved, json!({
                                 "workspace_id": view.target.workspace, "root_id": view.target.root,

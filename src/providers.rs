@@ -17,6 +17,8 @@ use uuid::Uuid;
 
 pub const CUSTOM_PROVIDER_ID: &str = "omp-gui-custom";
 const OWNED_MODEL_PREFIX: &str = "OMP GUI: ";
+const DISCOVERY_OWNER_KEY: &str = "x-omp-gui-custom-owner";
+const DISCOVERY_OWNER: &str = "omp-gui-custom/v1";
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_MODELS_FILE: usize = 4 * 1024 * 1024;
 
@@ -46,8 +48,8 @@ pub struct CustomProvider {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct CustomProviderSettings {
     pub model_id: String,
-    pub context_window: u32,
-    pub max_tokens: u32,
+    pub context_window: Option<u32>,
+    pub max_tokens: Option<u32>,
     pub discover_models: bool,
     pub no_auth: bool,
 }
@@ -77,7 +79,7 @@ impl ProviderSetup {
             inspect_agent_dir(omp)?,
             None,
             Some(definition),
-            Some(&model.model_id),
+            model.fallback_model_id(),
         )
     }
 
@@ -183,6 +185,10 @@ pub fn login_command(omp: &impl Fn() -> Command) -> Command {
 }
 
 impl CustomProvider {
+    fn fallback_model_id(&self) -> Option<&str> {
+        (!self.model_id.is_empty()).then_some(self.model_id.as_str())
+    }
+
     fn definition(&self, api_key: &str) -> io::Result<Value> {
         let bad_url = || {
             invalid_input("Enter an HTTP(S) API base URL without credentials, query, or fragment")
@@ -202,19 +208,17 @@ impl CustomProvider {
         {
             return Err(bad_url());
         }
-        if self.model_id.is_empty()
-            || self.model_id.starts_with('/')
-            || self
-                .model_id
-                .chars()
-                .any(|ch| ch.is_whitespace() || ch.is_control())
-        {
-            return Err(invalid_input("Enter a valid model ID"));
-        }
-        if self.max_tokens == 0 || self.max_tokens > self.context_window {
-            return Err(invalid_input(
-                "Maximum output tokens must be positive and fit the context window",
-            ));
+        if let Some(id) = self.fallback_model_id() {
+            if id.starts_with('/') || id.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
+                return Err(invalid_input("Enter a valid model ID"));
+            }
+            if self.max_tokens == 0 || self.max_tokens > self.context_window {
+                return Err(invalid_input(
+                    "Maximum output tokens must be positive and fit the context window",
+                ));
+            }
+        } else if !self.discover_models {
+            return Err(invalid_input("Enter a model ID or enable model discovery"));
         }
         if !self.no_auth
             && (api_key.is_empty()
@@ -229,13 +233,15 @@ impl CustomProvider {
         let mut data = serde_json::json!({
             "baseUrl": url.as_str().trim_end_matches('/'),
             "api": "openai-completions",
-            "models": [{
+        });
+        if self.fallback_model_id().is_some() {
+            data["models"] = serde_json::json!([{
                 "id": self.model_id,
                 "name": format!("{OWNED_MODEL_PREFIX}{}", self.model_id),
                 "contextWindow": self.context_window,
                 "maxTokens": self.max_tokens,
-            }],
-        });
+            }]);
+        }
         if self.no_auth {
             data["auth"] = serde_json::json!("none");
         } else {
@@ -429,7 +435,8 @@ fn change_custom(
     let path = models_path(&directory)?;
     let previous = read_models(&path)?;
     let mut config = parse_models(previous.as_deref())?;
-    if model_id.is_some()
+    let saving = definition.is_some();
+    if saving
         && config["providers"].get(CUSTOM_PROVIDER_ID).is_none()
         && before
             .iter()
@@ -466,7 +473,10 @@ fn change_custom(
         let registered = models.iter().any(|model| {
             model.provider == CUSTOM_PROVIDER_ID && model_id.is_none_or(|id| id == model.id)
         });
-        if registered != model_id.is_some()
+        if saving && model_id.is_none() && !registered {
+            return Err(invalid_input("OMP did not discover a usable chat model. Check the endpoint or enter a fallback model ID."));
+        }
+        if registered != saving
             || models_path(&directory)? != path
             || read_models(&path)?.as_deref() != Some(next)
         {
@@ -552,12 +562,13 @@ fn parse_models(bytes: Option<&[u8]>) -> io::Result<Value> {
     }
 }
 
-fn owned_custom(existing: &Value) -> bool {
+fn owned_custom(existing: &Value, marked: bool) -> bool {
     existing.as_mapping().is_some_and(|entry| {
         let discovery = entry.get("discovery");
         let auth_matches = (existing["apiKey"].is_string() && entry.get("auth").is_none())
             || (existing["auth"] == "none" && entry.get("apiKey").is_none());
-        entry.len() == 4 + usize::from(discovery.is_some())
+        let models = entry.get("models");
+        entry.len() == 3 + usize::from(discovery.is_some()) + usize::from(models.is_some())
             && existing["api"] == "openai-completions"
             && existing["baseUrl"].is_string()
             && auth_matches
@@ -568,30 +579,35 @@ fn owned_custom(existing: &Value) -> bool {
                         && value["injectV1"] == false
                 })
             })
-            && existing["models"].as_sequence().is_some_and(|models| {
-                let [model] = models.as_slice() else {
-                    return false;
-                };
-                model.as_mapping().is_some_and(|fields| fields.len() == 4)
-                    && model["contextWindow"].is_number()
-                    && model["maxTokens"].is_number()
-                    && model["id"].as_str().is_some_and(|id| {
-                        model["name"].as_str() == Some(&format!("{OWNED_MODEL_PREFIX}{id}"))
-                    })
-            })
+            && (models.is_none() && discovery.is_some() && marked
+                || existing["models"].as_sequence().is_some_and(|models| {
+                    let [model] = models.as_slice() else {
+                        return false;
+                    };
+                    model.as_mapping().is_some_and(|fields| fields.len() == 4)
+                        && model["contextWindow"].is_number()
+                        && model["maxTokens"].is_number()
+                        && model["id"].as_str().is_some_and(|id| {
+                            model["name"].as_str() == Some(&format!("{OWNED_MODEL_PREFIX}{id}"))
+                        })
+                }))
     })
 }
 
 fn custom_preferences(config: &Value) -> Option<CustomProviderSettings> {
     let entry = &config["providers"][CUSTOM_PROVIDER_ID];
-    if !owned_custom(entry) {
+    if !owned_custom(entry, config[DISCOVERY_OWNER_KEY] == DISCOVERY_OWNER) {
         return None;
     }
     let model = &entry["models"][0];
     Some(CustomProviderSettings {
-        model_id: model["id"].as_str()?.to_owned(),
-        context_window: model["contextWindow"].as_u64()?.try_into().ok()?,
-        max_tokens: model["maxTokens"].as_u64()?.try_into().ok()?,
+        model_id: model["id"].as_str().unwrap_or_default().to_owned(),
+        context_window: model["contextWindow"]
+            .as_u64()
+            .and_then(|value| value.try_into().ok()),
+        max_tokens: model["maxTokens"]
+            .as_u64()
+            .and_then(|value| value.try_into().ok()),
         no_auth: entry["auth"] == "none",
         discover_models: entry.get("discovery").is_some(),
     })
@@ -606,6 +622,17 @@ fn edit_custom(config: &mut Value, definition: Option<Value>) -> io::Result<bool
     let root = config.as_mapping_mut().expect("parsed mapping");
     let providers_key = Value::from("providers");
     let provider_key = Value::from(CUSTOM_PROVIDER_ID);
+    let owner_key = Value::from(DISCOVERY_OWNER_KEY);
+    let owner = root.get(&owner_key);
+    let marked = owner.is_some_and(|value| *value == DISCOVERY_OWNER);
+    let discovery_only = definition
+        .as_ref()
+        .is_some_and(|value| value.get("models").is_none());
+    if discovery_only && owner.is_some() && !marked {
+        return Err(invalid_data(
+            "The models file already uses the GUI discovery ownership key",
+        ));
+    }
     if !root.contains_key(&providers_key) {
         if definition.is_none() {
             return Ok(false);
@@ -618,19 +645,25 @@ fn edit_custom(config: &mut Value, definition: Option<Value>) -> io::Result<bool
         .ok_or_else(|| invalid_data("OMP models providers must be a YAML mapping"))?;
     if providers
         .get(&provider_key)
-        .is_some_and(|existing| !owned_custom(existing))
+        .is_some_and(|existing| !owned_custom(existing, marked))
     {
         return Err(invalid_data(
             "The GUI provider ID is already in use by a provider it does not own",
         ));
     }
-    Ok(match definition {
+    let changed = match definition {
         Some(value) => {
             providers.insert(provider_key, value);
             true
         }
         None => providers.remove(&provider_key).is_some(),
-    })
+    };
+    if changed && discovery_only {
+        root.insert(owner_key, Value::from(DISCOVERY_OWNER));
+    } else if changed && marked {
+        root.remove(&owner_key);
+    }
+    Ok(changed)
 }
 
 fn replace_models(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -695,6 +728,42 @@ mod tests {
         assert!(edit_custom(&mut config, None).is_err());
         assert_eq!(config, unchanged);
         assert!(model.definition("!echo forbidden").is_err());
+    }
+
+    #[test]
+    fn discovery_only_ownership_survives_edits_and_protects_other_definitions() {
+        let mut config = parse_models(Some(b"user-metadata: keep\n")).unwrap();
+        let mut model = CustomProvider {
+            base_url: "https://endpoint.invalid/compat".into(),
+            model_id: String::new(),
+            context_window: 8192,
+            max_tokens: 1024,
+            discover_models: true,
+            no_auth: true,
+        };
+        let discovery = model.definition("").unwrap();
+        edit_custom(&mut config, Some(discovery.clone())).unwrap();
+        assert_eq!(config[DISCOVERY_OWNER_KEY], DISCOVERY_OWNER);
+        assert!(
+            custom_preferences(&config)
+                .unwrap()
+                .context_window
+                .is_none()
+        );
+        model.model_id = "offline-model".into();
+        edit_custom(&mut config, Some(model.definition("").unwrap())).unwrap();
+        assert!(config.get(DISCOVERY_OWNER_KEY).is_none());
+        edit_custom(&mut config, None).unwrap();
+        assert_eq!(config["user-metadata"], "keep");
+        config["providers"][CUSTOM_PROVIDER_ID] = discovery.clone();
+        assert!(edit_custom(&mut config, None).is_err());
+        config["providers"]
+            .as_mapping_mut()
+            .unwrap()
+            .remove(CUSTOM_PROVIDER_ID);
+        config[DISCOVERY_OWNER_KEY] = "other value".into();
+        assert!(edit_custom(&mut config, Some(discovery)).is_err());
+        assert_eq!(config[DISCOVERY_OWNER_KEY], "other value");
     }
 
     #[test]
@@ -1071,7 +1140,7 @@ shift
             PathBuf::from(self.agent_dir()?),
             Some(self),
             definition,
-            input.map(|(model, _)| model.model_id.as_str()),
+            input.and_then(|(model, _)| model.fallback_model_id()),
         )
     }
 }

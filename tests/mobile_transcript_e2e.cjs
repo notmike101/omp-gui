@@ -62,7 +62,7 @@ const server = http.createServer(async (request, response) => {
   }
   if (route === "/v1/remote/me") return reply({id: deviceId, name: "Fixture", scopes: viewing ? ["view"] :
     ["view", "session_actions", "files", ...(managing ? ["admin", "terminal"] : [])]});
-  if (route === "/v1/hello") return reply({version: 1, capabilities: ["workspaces", "sessions", "view-history", "saved-history", "files", "management", "engine-change-status", "mcp-check", "providers", "provider-accounts", "provider-login", "provider-login-target", "provider-discovery"]});
+  if (route === "/v1/hello") return reply({version: 1, capabilities: ["workspaces", "sessions", "view-history", "saved-history", "files", "management", "engine-change-status", "mcp-check", "providers", "provider-accounts", "provider-login", "provider-login-target", "provider-discovery", "provider-discovery-only"]});
   if (route === "/v1/terminals/provider-login") {
     let body = "";
     for await (const chunk of request) body += chunk;
@@ -76,7 +76,8 @@ const server = http.createServer(async (request, response) => {
     customSave = JSON.parse(body);
     return reply({agent_dir: "/fixture/omp", custom_provider_id: "omp-gui-custom",
       models: [{provider: "omp-gui-custom", id: "discovered", selector: "omp-gui-custom/discovered"}],
-      custom: {model_id: "fallback", context_window: 8192, max_tokens: 1024, discover_models: true, no_auth: true}});
+      custom: {model_id: customSave.model_id, context_window: customSave.context_window ?? null,
+        max_tokens: customSave.max_tokens ?? null, discover_models: true, no_auth: true}});
   }
   if (route === "/v1/providers/accounts") {
     let body = "";
@@ -319,6 +320,17 @@ async function main() {
     assert.equal(await page.locator("#provider-model").inputValue(), "fallback");
     assert.equal(await page.locator("#provider-models").inputValue(), "omp-gui-custom/discovered");
     console.log("PASS mobile keyless discovery requested and kept the fallback model separate from the catalog");
+    await page.locator("#provider-model").fill("");
+    assert(await page.locator("#provider-fallback-limits").isHidden());
+    page.once("dialog", dialog => dialog.accept());
+    const [discovery] = await Promise.all([
+      page.waitForResponse(result => result.url().endsWith("/v1/providers/custom")),
+      page.getByRole("button", {name: "Save custom provider"}).tap(),
+    ]);
+    assert.equal(discovery.status(), 200);
+    assert.equal(customSave.model_id, "");
+    assert(!("context_window" in customSave) && !("max_tokens" in customSave));
+    console.log("PASS mobile submitted discovery without a fallback model or limits");
     await page.getByRole("button", {name: "Engine", exact: true}).tap();
     await page.getByRole("button", {name: "Check OMP version and releases"}).tap();
     const confirmation = new Promise(resolve => page.once("dialog", async dialog => {

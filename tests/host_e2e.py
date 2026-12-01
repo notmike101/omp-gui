@@ -224,12 +224,18 @@ def main():
             assert len(host.request(route, {**query, "provider": "fixture-unrelated"})["accounts"]) == 1
             print("PASS Windows OMP removed a stored API key once after competing requests and kept the unrelated credential", flush=True)
             provider_route = "/v1/providers/custom"
+            model_config = agent / "models.yml"
+            original_models = model_config.read_bytes()
+            rejects(422, lambda: host.request(provider_route, {
+                **scope, "confirmed": True, "base_url": f"http://127.0.0.1:{model.server_port}/missing-catalog",
+                "no_auth": True, "discover_models": True,
+            }))
+            assert model_config.read_bytes() == original_models
             saved = host.request(provider_route, {
                 **scope, "confirmed": True, "base_url": f"http://127.0.0.1:{model.server_port}/fixture-catalog",
-                "model_id": "fallback-model", "context_window": 8192, "max_tokens": 1024,
                 "no_auth": True, "discover_models": True,
             })
-            assert saved["custom"]["model_id"] == "fallback-model", saved
+            assert saved["custom"]["model_id"] == "" and saved["custom"]["context_window"] is None, saved
             assert saved["custom"]["no_auth"] and saved["custom"]["discover_models"], saved
             assert "api_key" not in saved["custom"] and "base_url" not in saved["custom"]
             catalog = host.request("/v1/providers?" + urlencode(scope))
@@ -238,7 +244,8 @@ def main():
             assert discovered in {row["selector"] for row in saved["models"]}, saved
             assert host.request("/v1/providers/check", {**scope, "confirmed": True, "model": discovered})["ok"]
             host.request(provider_route, {**scope, "confirmed": True}, method="DELETE")
-            print("PASS Windows OMP discovered and checked a model at an unauthenticated versioned endpoint", flush=True)
+            assert b"x-omp-gui-custom-owner" not in model_config.read_bytes()
+            print("PASS Windows OMP discovered without a fallback, verified inference, and rolled back empty discovery", flush=True)
             unavailable = host.request(provider_route, {
                 **scope, "confirmed": True, "base_url": f"http://127.0.0.1:{model.server_port}/missing-catalog",
                 "model_id": "backup-when-unavailable", "context_window": 8192, "max_tokens": 1024,
