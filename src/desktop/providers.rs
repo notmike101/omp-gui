@@ -34,6 +34,7 @@ struct Account {
     #[serde(rename = "credentialId")]
     id: u64,
     label: String,
+    revision: Option<String>,
 }
 
 pub(super) struct ProviderWindow {
@@ -258,10 +259,11 @@ impl Desktop {
                                 view.confirm_account = false;
                             }
                         }
-                        if let Some(id) = view.account_selection {
+                        if let Some(account) = view.accounts.iter().find(|account| Some(account.id) == view.account_selection)
+                            && let Some(revision) = &account.revision {
                             ui.checkbox(&mut view.confirm_account, "Remove this credential and disconnect the provider where supported");
                             if ui.add_enabled(view.confirm_account, Button::new("Remove selected credential")).clicked() {
-                                action = target.map(|root| json!({"action":"remove","provider":view.account_provider.trim(),"credential_id":id,"confirmed":true,
+                                action = target.map(|root| json!({"action":"remove","provider":view.account_provider.trim(),"credential_id":account.id,"revision":revision,"confirmed":true,
                                     "expected_path":root.path,"expected_environment":root.environment}));
                             }
                         }

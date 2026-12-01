@@ -1,6 +1,10 @@
 use super::*;
 use crate::providers::{CUSTOM_PROVIDER_ID, CustomProvider, ProviderSetup};
-use std::{process::Command, sync::mpsc, time::Duration};
+use std::{
+    process::Command,
+    sync::mpsc,
+    time::{Duration, Instant},
+};
 
 #[derive(Deserialize)]
 pub(super) struct Target {
@@ -53,6 +57,7 @@ enum AccountAction {
     Remove {
         provider: String,
         credential_id: u64,
+        revision: String,
         confirmed: bool,
         expected_path: String,
         expected_environment: String,
@@ -76,11 +81,17 @@ impl AccountAction {
             Self::Remove {
                 credential_id,
                 confirmed,
+                revision,
                 ..
             } => {
                 if !confirmed || !(1..=9_007_199_254_740_991).contains(credential_id) {
                     return Err(ApiError::bad(
                         "Confirm removal of the selected OMP credential",
+                    ));
+                }
+                if revision.len() != 64 || !revision.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                    return Err(ApiError::bad(
+                        "Review the current OMP account list before removing a credential",
                     ));
                 }
                 Ok(
@@ -141,6 +152,16 @@ enum Operation {
     Remove,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Account {
+    credential_id: u64,
+    label: String,
+    #[serde(rename = "type")]
+    kind: String,
+    active: bool,
+}
+
 impl EngineTarget {
     fn root(&self) -> &Root {
         match self {
@@ -148,21 +169,55 @@ impl EngineTarget {
         }
     }
 
-    fn account_command(self, frame: Value) -> Result<Value> {
-        let (mut command, wsl) = match self {
-            Self::Native { path, root } => (history::native_program(&path, &root)?, None),
+    fn account_command(self, frame: Value, revision: Option<String>, epoch: Uuid) -> Result<Value> {
+        let verb = frame["type"].as_str().expect("account command type");
+        let provider = &frame["providerId"];
+        let mut wsl = None;
+        let executable = match &self {
+            Self::Native { path, .. } => path.clone(),
             Self::Wsl { root, selection } => {
                 let target = root
                     .wsl()?
                     .ok_or_else(|| ApiError::bad("Choose a WSL root"))?;
-                let executable = engines::probe_wsl_selection(&target, &selection)?;
-                (target.command(&executable)?, Some(target))
+                let executable = engines::probe_wsl_selection(&target, selection)?;
+                wsl = Some((target, executable.clone()));
+                PathBuf::from(executable)
             }
         };
+        let command = || match &wsl {
+            Some((target, executable)) => Ok(target.command(executable)?),
+            None => history::native_program(&executable, self.root()),
+        };
+        let profile = if verb == "get_login_providers" {
+            String::new()
+        } else {
+            let output = history::probe(command()?, &["config", "path"])?;
+            crate::providers::agent_path_text(&output)?.to_owned()
+        };
+        let account_revision = |account: &Account| {
+            format!(
+                "{:x}",
+                Sha256::digest(
+                    json!([
+                        epoch,
+                        self.root().id,
+                        self.root().environment,
+                        self.root().path,
+                        executable,
+                        profile,
+                        provider,
+                        account.credential_id,
+                        account.label,
+                        account.kind
+                    ])
+                    .to_string()
+                    .as_bytes()
+                )
+            )
+        };
+        let mut command = command()?;
         command.arg("--no-session");
-        let verb = frame["type"].as_str().expect("account command type");
-        let expected = verb.to_owned();
-        let (send, reply) = mpsc::sync_channel(1);
+        let (send, reply) = mpsc::sync_channel(2);
         let mut engine = Engine::spawn_target(
             command,
             None,
@@ -171,14 +226,13 @@ impl EngineTarget {
             |path| {
                 wsl.as_ref().map_or_else(
                     || Ok(path.to_path_buf()),
-                    |target| target.translate_windows_path(path),
+                    |(target, _)| target.translate_windows_path(path),
                 )
             },
             move |event| match event {
                 EngineEvent::Frame(frame)
                     if frame["type"] == "response"
-                        && frame["id"] == "accounts"
-                        && frame["command"] == expected =>
+                        && matches!(frame["id"].as_str(), Some("accounts" | "account-review")) =>
                 {
                     let _ = send.try_send(Some(frame));
                 }
@@ -188,13 +242,39 @@ impl EngineTarget {
                 _ => {}
             },
         )?;
-        engine.send(&frame)?;
-        let result = reply.recv_timeout(Duration::from_secs(40));
+        let deadline = Instant::now() + Duration::from_secs(40);
+        let mut query = |request: &Value| -> Result<Value> {
+            let wait = deadline
+                .checked_duration_since(Instant::now())
+                .ok_or_else(|| {
+                    ApiError(
+                        StatusCode::GATEWAY_TIMEOUT,
+                        "The provider account review timed out".into(),
+                    )
+                })?;
+            engine.send(request)?;
+            reply.recv_timeout(wait).ok().flatten().filter(|response|
+                response["id"] == request["id"] && response["command"] == request["type"] && response["success"] == true
+            ).map(|mut response| response["data"].take()).ok_or_else(|| ApiError(StatusCode::UNPROCESSABLE_ENTITY,
+                "OMP could not confirm the account operation. Refresh the account list before retrying.".into()))
+        };
+        if let Some(revision) = revision {
+            let current = query(
+                &json!({"type":"get_logout_accounts","id":"account-review","providerId":provider}),
+            )?;
+            let accounts: Vec<Account> = decode_accounts(&current["accounts"])?;
+            if !accounts.iter().any(|account| {
+                frame["credentialId"].as_u64() == Some(account.credential_id)
+                    && account_revision(account) == revision
+            }) {
+                engine.close()?;
+                return Err(ApiError::conflict(
+                    "The reviewed credential changed or is no longer available. List accounts again.",
+                ));
+            }
+        }
+        let data = query(&frame)?;
         engine.close()?;
-        let response = result.ok().flatten().filter(|response| response["success"] == true)
-            .ok_or_else(|| ApiError(StatusCode::UNPROCESSABLE_ENTITY,
-                "OMP could not confirm the account operation. Refresh the account list before retrying.".into()))?;
-        let data = &response["data"];
         match verb {
             "get_login_providers" => {
                 #[derive(Serialize, Deserialize)]
@@ -208,16 +288,11 @@ impl EngineTarget {
                 Ok(json!({"providers":providers}))
             }
             "get_logout_accounts" => {
-                #[derive(Serialize, Deserialize)]
-                #[serde(rename_all = "camelCase")]
-                struct Account {
-                    credential_id: u64,
-                    label: String,
-                    #[serde(rename = "type")]
-                    kind: String,
-                    active: bool,
-                }
                 let accounts: Vec<Account> = decode_accounts(&data["accounts"])?;
+                let accounts: Vec<_> = accounts.iter().map(|account| json!({
+                    "credentialId":account.credential_id, "label":account.label, "type":account.kind,
+                    "active":account.active, "revision":account_revision(account)
+                })).collect();
                 Ok(json!({"accounts":accounts}))
             }
             _ => Ok(
@@ -313,9 +388,13 @@ pub(super) async fn accounts(
             "The provider root changed. Refresh and review the account again.",
         ));
     }
+    let revision = match input.action {
+        AccountAction::Remove { revision, .. } => Some(revision),
+        _ => None,
+    };
     tokio::task::spawn_blocking(move || {
         let _guard = guard;
-        target.account_command(frame).map(Json)
+        target.account_command(frame, revision, app.epoch).map(Json)
     })
     .await
     .map_err(|_| ApiError::internal("Provider account worker stopped"))?

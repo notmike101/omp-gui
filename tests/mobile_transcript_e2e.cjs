@@ -74,7 +74,7 @@ const server = http.createServer(async (request, response) => {
     for await (const chunk of request) body += chunk;
     const action = JSON.parse(body);
     if (action.action === "providers") return reply({providers: [{id: "fixture-oauth", name: "Fixture provider", available: true}]});
-    if (action.action === "list") return reply({accounts: [{credentialId: 23, label: "Synthetic account", type: "oauth"}]});
+    if (action.action === "list") return reply({accounts: [{credentialId: 23, label: "Synthetic account", type: "oauth", revision: "a".repeat(64)}]});
     providerRemoval = action;
     return reply({removed: true, still_authenticated: true, disconnect_failed: false});
   }
@@ -292,7 +292,7 @@ async function main() {
     assert(accountDescription.includes("Synthetic account"));
     await page.getByText(/OMP removed the stored credential.*Another credential source/).waitFor();
     assert.deepEqual(providerRemoval, {workspace_id: "w", root_id: linuxRoot.id, action: "remove",
-      provider: "fixture-oauth", credential_id: 23, confirmed: true,
+      provider: "fixture-oauth", credential_id: 23, revision: "a".repeat(64), confirmed: true,
       expected_path: linuxRoot.path, expected_environment: linuxRoot.environment});
     assert(await removeCredential.isDisabled());
     console.log("PASS mobile provider account picker confirmed the selected account and WSL root");

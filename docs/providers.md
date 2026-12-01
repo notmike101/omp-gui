@@ -17,6 +17,8 @@ Discover providers under **Stored OMP accounts**, select an available provider, 
 
 Use **Providers → Stored OMP accounts** to discover sign-in providers, enter an OMP provider ID and list its accounts. Review the account and target before removing a credential. This uses OMP 19.3.0's `get_login_providers`, `get_logout_accounts` and `logout` through a temporary RPC process in the selected root. A paired browser needs Admin permission. The account replies contain identities and credential IDs without key or token values. OMP can disconnect the grant at the provider. The result shows whether another credential source is still available or the provider failed to confirm disconnection. Refresh the account list and model catalog after removal. Use the OMP terminal's `/logout` menu for a provider that offers separate local sign-out and disconnection actions.
 
+Account removal rechecks the execution root, selected launcher, OMP agent directory and listed account metadata. If the reviewed account no longer matches, list accounts again. OMP owns the credential store and commits the removal. A CLI or broker can still change its store independently between OMP's listing and removal calls.
+
 ## Connection check
 
 `POST /v1/providers/check` takes the registered root and the exact selector from the catalog.

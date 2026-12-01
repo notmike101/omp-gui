@@ -205,11 +205,24 @@ def main():
             account, = host.request(route, query)["accounts"]
             assert account["type"] == "api_key" and "disposable-fixture-stored" not in json.dumps(account)
             removal = {**query, "action": "remove", "credential_id": account["credentialId"], "confirmed": True,
-                       "expected_path": left["path"], "expected_environment": left["environment"]}
-            assert host.request(route, removal)["removed"]
+                       "expected_path": left["path"], "expected_environment": left["environment"],
+                       "revision": account["revision"]}
+            rejects(409, lambda: host.request(route, {**removal, "revision": "0" * 64}))
+
+            def remove_account():
+                try:
+                    assert host.request(route, removal)["removed"]
+                    return 200
+                except urllib.error.HTTPError as error:
+                    return error.code
+
+            with ThreadPoolExecutor(2) as pool:
+                left_request, right_request = pool.submit(remove_account), pool.submit(remove_account)
+                assert sorted([left_request.result(), right_request.result()]) == [200, 409]
             assert host.request(route, query) == {"accounts": []}
+            rejects(409, lambda: host.request(route, removal))
             assert len(host.request(route, {**query, "provider": "fixture-unrelated"})["accounts"]) == 1
-            print("PASS Windows OMP stored API key removal and unrelated credential preservation", flush=True)
+            print("PASS Windows OMP removed a stored API key once after competing requests and kept the unrelated credential", flush=True)
             round_trip_cli(host, omp, env, extra, workspace, right)
             session = host.request("/v1/sessions", {
                 "workspace_id": workspace["id"], "root_id": left["id"], "name": "Verified native OMP",

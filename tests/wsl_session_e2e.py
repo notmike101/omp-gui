@@ -392,16 +392,32 @@ def provider_oauth(request, scope, linux, fixture, repo, selected):
     assert provider["authenticated"] and provider["available"], provider
     listing = {**scope, "action": "list", "provider": "fixture-oauth"}
     account, = request(account_route, listing)["accounts"]
-    assert set(account) == {"credentialId", "label", "type", "active"}, account
+    assert set(account) == {"credentialId", "label", "type", "active", "revision"}, account
     assert account["type"] == "oauth" and "fixture-access-" not in json.dumps(account)
     removal = {**listing, "action": "remove", "credential_id": account["credentialId"], "confirmed": True,
-               "expected_path": repo, "expected_environment": terminal["environment"]}
+               "expected_path": repo, "expected_environment": terminal["environment"], "revision": account["revision"]}
     request(account_route, {**removal, "confirmed": False}, status=400)
     request(account_route, {**removal, "expected_path": fixture}, status=409)
+    alternate = fixture + "/alternate-agent"
+    linux("cp", "-a", "--", fixture + "/agent", alternate)
+    launch_script = linux("cat", "--", selected)
+
+    def write_launcher(content):
+        linux("/bin/sh", "-c", 'cat > "$1"', "fixture", selected, payload=content)
+
+    try:
+        write_launcher(launch_script.replace('PI_CODING_AGENT_DIR="$fixture/agent"',
+                                             'PI_CODING_AGENT_DIR="$fixture/alternate-agent"'))
+        other, = request(account_route, listing)["accounts"]
+        assert other["credentialId"] == account["credentialId"] and other["revision"] != account["revision"], other
+        request(account_route, removal, status=409)
+        assert len(request(account_route, listing)["accounts"]) == 1
+    finally:
+        write_launcher(launch_script)
     assert request(account_route, removal) == {"removed": True, "still_authenticated": False, "disconnect_failed": False}
     assert request(account_route, listing) == {"accounts": []}
-    request(account_route, removal, status=422)
-    print("PASS private provider API discovered, listed and removed one stored WSL OAuth credential", flush=True)
+    request(account_route, removal, status=409)
+    print("PASS private provider API preserved a matching account in another WSL profile and removed the reviewed one", flush=True)
 
 
 def mcp_oauth(request, session, management, repo, linux, fixture, port):

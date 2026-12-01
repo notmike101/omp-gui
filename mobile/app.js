@@ -2690,7 +2690,7 @@ async function providerAccounts(action) {
     body.provider = provider;
   }
   if (action === "remove") {
-    if (!selected?.value) return;
+    if (!selected?.value || !selected.dataset.revision) return;
     const reviewed = state.providerAccountRoot;
     if (reviewed?.path !== rootAtRequest.path || reviewed.environment !== rootAtRequest.environment) {
       clearProviderAccounts();
@@ -2699,6 +2699,7 @@ async function providerAccounts(action) {
     const target = [rootAtRequest.environment || "windows", rootAtRequest.path].join(" · ");
     if (!window.confirm(`Remove “${selected.textContent}” from ${provider}? OMP may also disconnect the upstream account.\n\n${target}`)) return;
     body.credential_id = Number(selected.value);
+    body.revision = selected.dataset.revision;
     body.confirmed = true;
     body.expected_path = reviewed.path;
     body.expected_environment = reviewed.environment;
@@ -2721,7 +2722,10 @@ async function providerAccounts(action) {
     } else if (action === "list") {
       state.providerAccountRoot = rootAtRequest;
       options(selection, result.accounts.map(item => [String(item.credentialId), item.label]), "", "No stored accounts");
-      $("provider-account-remove").disabled = !result.accounts.length;
+      result.accounts.forEach((item, index) => {
+        if (item.revision) selection.options[index].dataset.revision = item.revision;
+      });
+      $("provider-account-remove").disabled = !selection.selectedOptions[0]?.dataset.revision;
     } else if (result.removed) {
       status = "OMP removed the stored credential. Refresh the account and model lists.";
       if (result.disconnect_failed) status += " The provider could not confirm disconnection.";
@@ -3456,6 +3460,9 @@ $("provider-account-id").addEventListener("input", () => {
   clearProviderAccounts();
   setStatus("provider-accounts-status");
   renderSelectedProviderLogin();
+});
+$("provider-account-selection").addEventListener("change", (event) => {
+  $("provider-account-remove").disabled = !event.currentTarget.selectedOptions[0]?.dataset.revision;
 });
 $("provider-account-sign-in").addEventListener("click", () => {
   const provider = discoveredSignInProvider();
