@@ -1187,6 +1187,14 @@ fn real_omp_management_fixture() {
     let exe = PathBuf::from(std::env::var_os("OMP_GUI_MANAGEMENT_ENGINE").unwrap());
     let base = PathBuf::from(std::env::var_os("OMP_GUI_MANAGEMENT_FIXTURES").unwrap());
     assert!(base.is_absolute());
+    let base = crate::workspace::canonical_dir(&base).unwrap();
+    if let Some(profile) = std::env::var_os("USERPROFILE") {
+        let profile = crate::workspace::canonical_dir(Path::new(&profile)).unwrap();
+        assert!(
+            !base.starts_with(profile),
+            "Use a fixture parent outside USERPROFILE so OMP cannot discover ancestor skills"
+        );
+    }
     let fixture = tempfile::tempdir_in(base).unwrap();
     let cwd = fixture.path().join("project");
     let home = fixture.path().join("home");
@@ -1398,6 +1406,26 @@ fn real_omp_management_fixture() {
     assert_eq!(snapshot["mcp"][0]["servers"][0]["name"], "fixture");
     assert!(!snapshot.to_string().contains("fixture-redaction-marker"));
     assert_eq!(snapshot["plugins"]["marketplace"][0]["scope"], "project");
+
+    let mcp_path = cwd.join(".omp/mcp.json");
+    let original_mcp = fs::read(&mcp_path).unwrap();
+    let malformed_mcp = b"{ not a JSON object";
+    fs::write(&mcp_path, malformed_mcp).unwrap();
+    let malformed = management.inspect().unwrap();
+    assert!(
+        malformed["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|warning| { warning == "Could not read Project mcp.json" })
+    );
+    assert!(config(Scope::Project, ConfigKind::Mcp, "fixture", None).is_err());
+    assert_eq!(fs::read(&mcp_path).unwrap(), malformed_mcp);
+    fs::write(&mcp_path, original_mcp).unwrap();
+    assert_eq!(
+        management.inspect().unwrap()["mcp"][0]["servers"][0]["name"],
+        "fixture"
+    );
 
     plugin(
         Scope::Project,

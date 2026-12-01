@@ -108,6 +108,10 @@ On Windows 11 Pro x64 build 26300, the packaged desktop rendered `日本語の�
 
 The Windows 11 Pro x64 build 26300 test session exposed one 3840 × 2160 display. With the portable `f8d2303` desktop running, Windows Display settings changed scale from 150% to 200%. `GetDpiForWindow` returned 192 for that process's window. The three main panes remained visible, Ctrl+K opened the command palette, and UI Automation reported focus on its editable search field. After restoring 150%, the same process reported 144 DPI. This run covered a scale change on one display. Moving the window between displays with different scale factors remains unverified.
 
+### Live OMP management and malformed configuration
+
+The Windows test used OMP 19.3.0 and a disposable project under `C:\Users\Public`. The fixture verified project-over-user settings, native skill discovery, plugin enable and disable, and preserved unrelated user settings. With malformed project `mcp.json`, inspection reported the specific file, the edit failed, and the original malformed bytes stayed intact. Restoring the fixture file made the server visible on the next inspection. The fixture checks its parent directory before starting OMP because an input directory under the real user profile can inherit skills from its ancestors. [Management contract](management.md)
+
 ## Mobile transcript selection and responsiveness
 
 The browser fixture restores 3,000 synthetic messages through 128-message pages after one simulated stale cursor. At 390 × 844 with touch enabled, Chrome 158.0.8127.37 mounted the last 150 messages. It retained selected text in an existing row when a new row arrived and in the active row when a streamed delta appended text. Revocation cleared the visible transcript. On Windows 11 Pro x64 build 26300, an i9-12900KF and 32 GiB RAM, one run observed the paged snapshot after 3,863 ms and the next row after 1,330 ms. These are loopback fixture publish-to-visible timings that include polling. The fixture uses installed desktop Chrome.
