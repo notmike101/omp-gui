@@ -42,3 +42,5 @@ Export the module with `pub mod providers;`. Add `serde_yaml_ng = "0.10"` and `u
 Set `OMP_GUI_PROVIDER_TEST_OMP` to the absolute path to the pinned executable and run `cargo test providers::tests`. The executable test uses a temporary home and agent directory, a synthetic key, and a reserved example endpoint. It exercises empty setup, custom model registration, a real `rpc-ui` `get_state` response, key rotation, and removal.
 
 The connection test uses a disposable loopback synthetic provider and checks both a successful stream and a rejected request. With `OMP_GUI_PROVIDER_TEST_OMP` set, run `cargo test --lib pinned_omp_connection_check`.
+
+The WSL provider sign-in fixture also verifies OMP's extension-contributed OAuth chooser and credential persistence across processes using a loopback issuer. [Run the WSL OAuth fixture](wsl.md#reproduce-a-real-prompt-and-resume-in-wsl).
