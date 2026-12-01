@@ -5,7 +5,7 @@ pub(super) use wsl::{WslSelection, probe_wsl_selection, wsl_selection};
 
 use super::*;
 use crate::install::{self, ManagedCandidate, PINNED_VERSION};
-use std::time::Duration;
+use std::{future::Future, time::Duration};
 
 const UPSTREAM_RELEASES: &str = "https://github.com/can1357/oh-my-pi/releases";
 const LATEST_RELEASE: &str = "https://api.github.com/repos/can1357/oh-my-pi/releases/latest";
@@ -257,7 +257,8 @@ pub(super) async fn status(
     State(app): State<App>,
     Query(target): Query<ReleaseTarget>,
 ) -> Result<Json<Value>> {
-    if let Some(root) = scoped_wsl_root(&app, &target)? {
+    let scoped = target.wsl_root(&app.lock()?.db)?;
+    if let Some(root) = scoped {
         let selection: WslSelection = wsl_selection(&app.lock()?.db, &root)?;
         let snapshot = tokio::task::spawn_blocking(move || {
             let target = root
@@ -279,10 +280,11 @@ pub(super) async fn status(
     ))
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Default, Deserialize, PartialEq, Eq)]
 pub(super) struct ReleaseTarget {
     workspace_id: Option<String>,
     root_id: Option<String>,
+    request_id: Option<Uuid>,
 }
 
 impl ReleaseTarget {
@@ -293,13 +295,12 @@ impl ReleaseTarget {
             _ => Err(ApiError::bad("Supply both a workspace ID and root ID")),
         }
     }
-}
 
-fn scoped_wsl_root(app: &App, target: &ReleaseTarget) -> Result<Option<Root>> {
-    let root = target.root(&app.lock()?.db)?;
-    match root {
-        Some(root) if root.wsl()?.is_some() => Ok(Some(root)),
-        _ => Ok(None),
+    fn wsl_root(&self, db: &Connection) -> Result<Option<Root>> {
+        match self.root(db)? {
+            Some(root) if root.wsl()?.is_some() => Ok(Some(root)),
+            _ => Ok(None),
+        }
     }
 }
 
@@ -480,18 +481,127 @@ fn confirm(confirmed: bool) -> Result<()> {
     }
 }
 
+#[derive(Serialize)]
+pub(super) struct EngineChange {
+    id: Uuid,
+    environment: String,
+    operation: &'static str,
+    state: &'static str,
+    error: Option<String>,
+    #[serde(skip)]
+    target: ReleaseTarget,
+    #[serde(skip)]
+    result: Option<Result<Value>>,
+}
+
+pub(super) async fn change_status(State(app): State<App>) -> Result<Json<Value>> {
+    Ok(Json(json!({"change": app.lock()?.engine_changes.back()})))
+}
+
+pub(super) async fn run_change<F, Work>(
+    app: App,
+    target: ReleaseTarget,
+    operation: &'static str,
+    work: F,
+) -> Result<Json<Value>>
+where
+    F: FnOnce(App, ReleaseTarget, Option<Root>) -> Work + Send + 'static,
+    Work: Future<Output = Result<Json<Value>>> + Send + 'static,
+{
+    let id = target.request_id.unwrap_or_else(Uuid::new_v4);
+    let (guard, root) = {
+        let mut host = app.lock()?;
+        if let Some(change) = host.engine_changes.iter().find(|change| change.id == id) {
+            if change.target != target || change.operation != operation {
+                return Err(ApiError::conflict(
+                    "This request ID belongs to a different OMP change",
+                ));
+            }
+            return match &change.result {
+                Some(result) => result.clone().map(Json),
+                None => Err(ApiError::conflict(
+                    "This OMP change is still running. Check its status.",
+                )),
+            };
+        }
+        if host.stopping {
+            return Err(ApiError::conflict("Host is shutting down"));
+        }
+        let guard = app
+            .engine_update
+            .clone()
+            .try_lock_owned()
+            .map_err(|_| ApiError::conflict("An OMP installation change is already running"))?;
+        let root = target.wsl_root(&host.db)?;
+        if host.engine_changes.len() == 64 {
+            host.engine_changes.pop_front();
+        }
+        host.engine_changes.push_back(EngineChange {
+            id,
+            environment: root
+                .as_ref()
+                .map_or("windows", |root| &root.environment)
+                .into(),
+            operation,
+            state: "running",
+            error: None,
+            target: target.clone(),
+            result: None,
+        });
+        (guard, root)
+    };
+    // The host owns the mutation even when the initiating HTTP connection drops.
+    tokio::spawn(async move {
+        let _guard = guard;
+        let result = work(app.clone(), target, root).await;
+        if let Some(change) = app.lock()?.engine_changes.back_mut() {
+            change.state = if result.is_ok() {
+                "completed"
+            } else {
+                "failed"
+            };
+            change.error = result.as_ref().err().map(|error| error.1.clone());
+            change.result = Some(
+                result
+                    .as_ref()
+                    .map(|Json(value)| value.clone())
+                    .map_err(Clone::clone),
+            );
+        }
+        result
+    })
+    .await
+    .map_err(|_| ApiError::internal("OMP installation change worker stopped"))?
+}
+
+async fn select_engine(
+    app: App,
+    target: ReleaseTarget,
+    operation: &'static str,
+    selection: wsl::Operation,
+) -> Result<Json<Value>> {
+    run_change(app, target, operation, |app, target, root| async move {
+        if let Some(root) = root {
+            return wsl::change(&app, &target, root, selection).await;
+        }
+        match selection {
+            wsl::Operation::Install => install_native(&app).await,
+            wsl::Operation::Rollback => rollback_native(&app).await,
+            wsl::Operation::Select(path) => choose_native(&app, path).await,
+        }
+    })
+    .await
+}
+
 pub(super) async fn install_pinned(
     State(app): State<App>,
     Json(input): Json<Confirm>,
 ) -> Result<Json<Value>> {
     confirm(input.confirmed)?;
-    let _install = app
-        .engine_update
-        .try_lock()
-        .map_err(|_| ApiError::conflict("An OMP installation change is already running"))?;
-    if let Some(root) = scoped_wsl_root(&app, &input.target)? {
-        return wsl::change(&app, &input.target, root, wsl::Operation::Install).await;
-    }
+    select_engine(app, input.target, "install", wsl::Operation::Install).await
+}
+
+async fn install_native(app: &App) -> Result<Json<Value>> {
     let root = app.root.clone();
     let candidate = tokio::task::spawn_blocking(move || install::install_pinned(&root))
         .await
@@ -520,13 +630,10 @@ pub(super) async fn rollback(
     Json(input): Json<Confirm>,
 ) -> Result<Json<Value>> {
     confirm(input.confirmed)?;
-    let _install = app
-        .engine_update
-        .try_lock()
-        .map_err(|_| ApiError::conflict("An OMP installation change is already running"))?;
-    if let Some(root) = scoped_wsl_root(&app, &input.target)? {
-        return wsl::change(&app, &input.target, root, wsl::Operation::Rollback).await;
-    }
+    select_engine(app, input.target, "rollback", wsl::Operation::Rollback).await
+}
+
+async fn rollback_native(app: &App) -> Result<Json<Value>> {
     let mut selection = {
         let host = app.lock()?;
         Selection::load(&host.db)?
@@ -542,7 +649,7 @@ pub(super) async fn rollback(
     })
     .await
     .map_err(|_| ApiError::internal("Rollback worker stopped"))?;
-    apply(&app, selection, candidate)
+    apply(app, selection, candidate)
 }
 
 pub(super) async fn choose_path(
@@ -550,25 +657,22 @@ pub(super) async fn choose_path(
     Json(input): Json<ChoosePath>,
 ) -> Result<Json<Value>> {
     confirm(input.confirmed)?;
-    let _install = app
-        .engine_update
-        .try_lock()
-        .map_err(|_| ApiError::conflict("An OMP installation change is already running"))?;
-    if let Some(root) = scoped_wsl_root(&app, &input.target)? {
-        return wsl::change(
-            &app,
-            &input.target,
-            root,
-            wsl::Operation::Select(input.path),
-        )
-        .await;
-    }
+    select_engine(
+        app,
+        input.target,
+        "path",
+        wsl::Operation::Select(input.path),
+    )
+    .await
+}
+
+async fn choose_native(app: &App, path: PathBuf) -> Result<Json<Value>> {
     let root = app.root.clone();
     let mut selection = {
         let host = app.lock()?;
         Selection::load(&host.db)?
     };
-    selection.path = Some(input.path);
+    selection.path = Some(path);
     selection.previous = selection.active.take().or(selection.previous);
     let (selection, candidate) = tokio::task::spawn_blocking(move || {
         let candidate = selection.probe(&root);
@@ -576,7 +680,7 @@ pub(super) async fn choose_path(
     })
     .await
     .map_err(|_| ApiError::internal("Engine probe worker stopped"))?;
-    apply(&app, selection, candidate)
+    apply(app, selection, candidate)
 }
 
 fn apply(app: &App, selection: Selection, candidate: EngineInfo) -> Result<Json<Value>> {

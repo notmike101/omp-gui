@@ -41,6 +41,7 @@ Reference implementation is the Rust host. Desktop reads `%LOCALAPPDATA%\OMP GUI
 | GET `/v1/workspaces/{id}/roots/{id}/management` | Inspect OMP configuration and discovery. Optional `scope`, `kind`, and `name` identify a resource. [Management contract](management.md) |
 | POST `/v1/workspaces/{id}/roots/{id}/management/config`, `/resource`, `/plugin` | Confirmed scoped mutations using the management contract |
 | GET `/v1/engine` | Current engine, pinned release metadata and rollback availability. Optional `workspace_id` and `root_id` select a WSL distro. |
+| GET `/v1/engine/change` | With `engine-change-status` capability and Admin scope, returns `{change:null}` or the latest host-owned engine change with an `id`, `environment`, `operation`, `state` and optional `error`. States are `running`, `completed` and `failed`. This read does not probe OMP or start work. |
 | GET `/v1/engine/releases` | Report the selected path, observed installed version, exact compatibility pin and latest stable upstream release. `engine` carries the observed health for the client summary, and `external_installation` carries optional resolved path and ownership evidence, plus remediation. Optional `workspace_id` and `root_id` target a named distro. |
 | POST `/v1/engine/bun-update` | Use `{confirmed:true,confirmation}` from the preceding response's optional `bun_update` preview. Admin scope. The host revalidates the selected Windows x64 Bun launcher and upgrades its packages to the pin. Previews expire after three minutes and can be consumed once. |
 | POST `/v1/engine/install`, `/v1/engine/rollback` | Explicit `{confirmed:true}` with optional `workspace_id` and `root_id`. Affects new processes. |
@@ -50,6 +51,8 @@ Reference implementation is the Rust host. Desktop reads `%LOCALAPPDATA%\OMP GUI
 See [the remote setup and local pairing endpoints](remote.md) for cookie handling, invitations and device scopes. Browser access covers the method/path pairs allowed by that device's scopes.
 
 HTTP errors from host handlers carry `{error}`. Client input rejection by the HTTP framework may return a text error. Polling `hello` is a heartbeat. Polling events never starts an engine. Send `get_state` to attach and use `get_messages_page` for canonical history. For an attached saved session, `host:history` delivers the first page. When the first page holds the entire snapshot, it uses the legacy `get_messages` response shape. Attaching can run OMP startup hooks selected by the user’s existing configuration.
+
+Confirmed engine changes continue in the current host after the HTTP caller detaches. Supply an optional UUID `request_id` on each engine mutation. The host serializes these changes and retains the last 64 request IDs and outcomes. While a request ID is running, a retry gets HTTP 409 with the original change still in progress. After completion, the same ID, operation and root IDs replay the original response. When a response is lost, read `/v1/engine/change` and the selected environment's `/v1/engine`. A host restart clears the report and request IDs. The saved engine selection and any Bun repair record remain authoritative after restart.
 
 ## Sequencing and retries
 

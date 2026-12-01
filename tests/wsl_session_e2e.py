@@ -3,6 +3,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from http.client import HTTPConnection
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -14,7 +15,7 @@ import subprocess
 import sys
 import tempfile
 import threading
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 import uuid
 
@@ -303,6 +304,8 @@ def exercise(executable, scratch, env, data, linux, distro, fixture, selected, r
                 try:
                     wait_for(lambda: linux("/bin/sh", "-c", 'test -f "$1" && echo yes || :',
                                            "fixture", started).strip() == "yes", "WSL version probe began")
+                    tracked = request("/v1/engine/change")["change"]
+                    assert tracked["environment"] == "wsl:" + distro and tracked["state"] == "running"
                     request("/v1/engine/path", {**scope, "confirmed": True, "path": selected}, status=409)
                     relocated = request(workspace_route, {"expected": workspace["revision"],
                                          "roots": [{"id": root["id"], "path": str(scratch), "environment": "windows"}]},
@@ -310,9 +313,44 @@ def exercise(executable, scratch, env, data, linux, distro, fixture, selected, r
                 finally:
                     linux("touch", "--", release)
                 assert "moved" in pending.result()["error"]
+                failed = request("/v1/engine/change")["change"]
+                assert failed["id"] == tracked["id"] and failed["state"] == "failed"
+                assert "moved" in failed["error"]
             request(workspace_route, {"expected": relocated["revision"], "roots": [root]}, method="PATCH")
             assert request(engine_route)["engine"] == chosen
             print("PASS concurrent WSL mutations and a stale workspace root were rejected", flush=True)
+
+            linux("rm", "--", started, release)
+            endpoint = json.loads((data / "host.json").read_text(encoding="utf-8"))
+            address = urlsplit(endpoint["url"])
+            connection = HTTPConnection(address.hostname, address.port, timeout=5)
+            tracked_request = {**scope, "confirmed": True, "path": alternate, "request_id": str(uuid.uuid4())}
+            try:
+                connection.request("POST", "/v1/engine/path", json.dumps(tracked_request), {
+                    "Authorization": "Bearer " + endpoint["token"], "Content-Type": "application/json",
+                })
+                wait_for(lambda: linux("/bin/sh", "-c", 'test -f "$1" && echo yes || :',
+                                       "fixture", started).strip() == "yes", "detached WSL version probe")
+                connection.close()
+                tracked = request("/v1/engine/change")["change"]
+                assert tracked["id"] == tracked_request["request_id"] and tracked["state"] == "running"
+                request("/v1/engine/path", tracked_request, status=409)
+            finally:
+                connection.close()
+                linux("touch", "--", release)
+
+            def completed_change():
+                report = request("/v1/engine/change")["change"]
+                assert report["id"] == tracked_request["request_id"]
+                assert report["state"] != "failed", report
+                return report["state"] == "completed"
+
+            wait_for(completed_change, "detached WSL selection completed")
+            assert request(engine_route)["engine"]["path"] == alternate
+            assert request("/v1/engine/path", {**scope, "confirmed": True, "path": selected})["engine"] == chosen
+            assert request("/v1/engine/path", tracked_request)["engine"]["path"] == alternate
+            assert request(engine_route)["engine"] == chosen
+            print("PASS disconnected WSL change completed and its retried ID replayed without selecting again", flush=True)
 
         root_route = f"/v1/workspaces/{workspace['id']}/roots/{root['id']}"
         review = request(root_route + "/review")

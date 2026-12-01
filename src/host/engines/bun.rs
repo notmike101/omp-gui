@@ -369,24 +369,31 @@ pub(in crate::host) async fn update_bun(
     Json(input): Json<BunConfirm>,
 ) -> Result<Json<Value>> {
     confirm(input.confirmed)?;
-    let operation = app
-        .engine_update
-        .clone()
-        .try_lock_owned()
-        .map_err(|_| ApiError::conflict("An OMP installation change is already running"))?;
+    let confirmation = input.confirmation;
+    run_change(app, input.target, "bun-update", move |app, target, root| {
+        execute_update(app, target, root, confirmation)
+    })
+    .await
+}
+
+async fn execute_update(
+    app: App,
+    target: ReleaseTarget,
+    root: Option<Root>,
+    confirmation: Uuid,
+) -> Result<Json<Value>> {
     let (updating, plan, engine) = {
         let terminals = app.terminal_records.lock().await;
         let mut host = app.lock()?;
         if host.stopping {
             return Err(ApiError::conflict("Host is shutting down"));
         }
-        let root = input.target.root(&host.db)?;
         let environment = root.as_ref().map_or("windows", |root| &root.environment);
         let engine = host.engine.clone();
         let (_, plan) = host
             .bun_update
             .previews
-            .remove(&input.confirmation)
+            .remove(&confirmation)
             .filter(|(expiry, _)| *expiry > Instant::now())
             .ok_or_else(|| {
                 ApiError::conflict("Check releases again to review a fresh Bun update")
@@ -417,11 +424,10 @@ pub(in crate::host) async fn update_bun(
         (Updating(app.clone()), plan, engine)
     };
     tokio::task::spawn_blocking(move || {
-        let _operation = operation;
         let _updating = updating;
         let plan = match plan {
             TargetPlan::Native(plan) => plan,
-            TargetPlan::Wsl(plan) => return guest::update(&app, input.target, plan),
+            TargetPlan::Wsl(plan) => return guest::update(&app, target, plan),
         };
         let path = engine.path.as_deref().filter(|_| engine.source != "app-managed")
             .ok_or_else(|| ApiError::conflict("The selected external OMP installation changed"))?;

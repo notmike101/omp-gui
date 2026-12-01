@@ -26,6 +26,8 @@ let viewing = false;
 let managing = false;
 let detached = false;
 let bunUpdated = false;
+let bunStarted = false;
+let bunRequest;
 
 function emit(event) {
   events.push({seq: events.length + 1, event});
@@ -50,7 +52,7 @@ const server = http.createServer(async (request, response) => {
   }
   if (route === "/v1/remote/me") return reply({name: "Fixture", scopes: viewing ? ["view"] :
     ["view", "session_actions", "files", ...(managing ? ["admin"] : [])]});
-  if (route === "/v1/hello") return reply({version: 1, capabilities: ["workspaces", "sessions", "view-history", "saved-history", "files", "management"]});
+  if (route === "/v1/hello") return reply({version: 1, capabilities: ["workspaces", "sessions", "view-history", "saved-history", "files", "management", "engine-change-status"]});
   if (route === "/v1/workspaces") return reply([{id: "w", project: "Synthetic", name: "Root", roots: [root, linuxRoot]}]);
   if (route === "/v1/engine" || route === "/v1/engine/releases") {
     assert(managing && !viewing && url.searchParams.get("root_id") === linuxRoot.id);
@@ -62,14 +64,26 @@ const server = http.createServer(async (request, response) => {
       registry: "https://registry.npmjs.org/", packages: ["@oh-my-pi/pi-natives-linux-x64@19.3.0"],
     }});
   }
+  if (route === "/v1/engine/change") {
+    assert(managing && !viewing);
+    return reply({change: bunStarted ? {id: bunRequest, environment: linuxRoot.environment,
+      operation: "bun-update", state: bunUpdated ? "completed" : "running", error: null} : null});
+  }
   if (route === "/v1/engine/bun-update") {
-    assert(managing && !viewing && !bunUpdated);
+    assert(managing && !viewing);
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
-    assert.deepEqual(JSON.parse(Buffer.concat(chunks)), {workspace_id: "w", root_id: linuxRoot.id,
+    const {request_id: id, ...body} = JSON.parse(Buffer.concat(chunks));
+    assert.deepEqual(body, {workspace_id: "w", root_id: linuxRoot.id,
       confirmed: true, confirmation: "fixture-confirmation"});
-    bunUpdated = true;
-    return reply({engine: {version: "19.3.0", environment: linuxRoot.environment}});
+    assert.match(id, /^[0-9a-f-]{36}$/);
+    if (bunStarted) {
+      assert.equal(id, bunRequest, "A transport retry must preserve the request ID");
+      return reply({error: "The host is finishing this request."}, 409);
+    }
+    bunRequest = id;
+    bunStarted = true;
+    return response.destroy();
   }
   if (route === "/v1/workspaces/w/roots/linux/management") {
     assert(!viewing);
@@ -204,9 +218,13 @@ async function main() {
     const description = await confirmation;
     assert(description.includes(linuxRoot.environment) && description.includes(linuxRoot.path));
     assert(description.includes("@oh-my-pi/pi-natives-linux-x64@19.3.0"));
+    await page.locator("#engine-change").getByText(/Bun update.*Fixture.*running/).waitFor();
+    assert(await page.locator("#engine-install").isDisabled());
+    bunUpdated = true;
+    await page.locator("#engine-change").getByText(/Bun update.*Fixture.*completed/).waitFor();
     await page.locator("#engine-details").getByText(/19\.3\.0.*omp/).waitFor();
-    assert(bunUpdated);
-    console.log("PASS mobile Bun confirmation shows the WSL distro and update targets and sends the reviewed scope");
+    assert(await page.locator("#engine-install").isEnabled());
+    console.log("PASS mobile recovered the reviewed WSL Bun update after its POST response was lost");
     await page.getByRole("button", {name: "Session", exact: true}).tap();
     await page.locator("#root").selectOption(root.id);
     await page.getByRole("button", {name: /Synthetic transcript/}).tap();

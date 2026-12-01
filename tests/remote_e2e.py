@@ -156,7 +156,10 @@ def exercise(host, desktop, env, root, port, model_port, *, origin=ORIGIN, tls_c
     assert phone("/v1/workspaces", "POST", {})[0] == 403
     assert phone("/v1/shutdown", "POST", {})[2]["stopping"] is False
     assert phone("/v1/engine/path", "POST", {"path": hello["engine"]["path"], "confirmed": False})[0] == 400
-    assert phone("/v1/engine/path", "POST", {"path": hello["engine"]["path"], "confirmed": True})[0] == 200
+    selection = {"path": hello["engine"]["path"], "confirmed": True, "request_id": str(uuid.uuid4())}
+    assert phone("/v1/engine/path", "POST", selection)[0] == 200
+    change = read_phone("/v1/engine/change")["change"]
+    assert change["id"] == selection["request_id"] and change["state"] == "completed"
     workspace = host.request("/v1/workspaces", {
         "project": "Synthetic", "name": "Remote acceptance", "paths": [str(root)],
     })
@@ -252,6 +255,7 @@ def exercise(host, desktop, env, root, port, model_port, *, origin=ORIGIN, tls_c
             status, _, _ = phone(endpoint, method, body)
             assert status == 403, (scope, method, endpoint, status)
         if scope == "admin":
+            assert phone("/v1/engine/change")[0] == 403
             assert phone("/v1/providers/custom", "POST", {})[0] == 403
             assert login_terminal.rsplit("/", 1)[1] not in {row["id"] for row in read_phone("/v1/terminals")}
             for method, suffix, body in [("GET", "", None), ("DELETE", "", None),

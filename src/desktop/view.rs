@@ -1574,6 +1574,30 @@ impl Desktop {
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(ctx, |ui| {
                     ui.strong(&self.engine_environment);
+                    let progress = &self.engine_progress;
+                    if self.engine_progress_offline {
+                        ui.label("Engine change status unavailable. Reconnecting…");
+                    }
+                    let host_changing = progress["state"] == "running";
+                    let changing = host_changing
+                        || self.engine_request.is_some()
+                        || self.engine_confirm.is_some();
+                    if host_changing || progress["environment"] == self.engine_environment {
+                        let operation = match progress["operation"].as_str() {
+                            Some("install") => "Install or repair",
+                            Some("rollback") => "Rollback",
+                            Some("path") => "Select executable",
+                            _ => "Bun update",
+                        };
+                        ui.label(format!(
+                            "{operation} · {} · {}",
+                            field(progress, "environment"),
+                            field(progress, "state")
+                        ));
+                        if let Some(error) = progress["error"].as_str() {
+                            render::text(ui, error);
+                        }
+                    }
                     if let Some(error) = data["release_probe_error"].as_str() {
                         ui.label(RichText::new(error).color(render::tint(ui, RED)));
                     }
@@ -1668,11 +1692,7 @@ impl Desktop {
                                 let bun = &release["bun_update"];
                                 if bun.is_object()
                                     && ui
-                                        .add_enabled(
-                                            self.engine_request.is_none()
-                                                && self.engine_confirm.is_none(),
-                                            Button::new("Update through Bun…"),
-                                        )
+                                        .add_enabled(!changing, Button::new("Update through Bun…"))
                                         .clicked()
                                 {
                                     self.engine_confirm = Some(("bun-update", bun.clone()));
@@ -1681,7 +1701,6 @@ impl Desktop {
                         }
                     }
                     let windows = self.engine_environment == "windows";
-                    let changing = self.engine_request.is_some() || self.engine_confirm.is_some();
                     input(
                         ui,
                         if windows {
@@ -1787,6 +1806,7 @@ impl Desktop {
                     data["root_id"] = json!(scope.root);
                 }
                 let id = uuid::Uuid::new_v4();
+                data["request_id"] = json!(id);
                 if self.http(
                     Reply::EngineChanged(id),
                     format!("/v1/engine/{operation}"),

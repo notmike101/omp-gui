@@ -58,7 +58,9 @@ impl HostFile {
             .request(method, &url)
             .set("Authorization", &format!("Bearer {}", self.token))
             .set("Accept", "application/json");
-        if path.starts_with("/v1/engine/")
+        if method == "POST" && path.starts_with("/v1/engine/") {
+            request = request.timeout(Duration::from_secs(780));
+        } else if path == "/v1/engine/releases"
             || path.starts_with("/v1/providers")
             || (path.starts_with("/v1/workspaces/") && path.contains("/management"))
         {
@@ -292,6 +294,7 @@ pub(super) enum Reply {
     ShutdownConfirm,
     Engine(uuid::Uuid),
     EngineChanged(uuid::Uuid),
+    EngineProgress,
     EngineRelease(String),
     Providers,
     ProviderSaved,
@@ -380,6 +383,7 @@ impl Worker {
                         if matches!(
                             reply,
                             Reply::EngineChanged(_)
+                                | Reply::EngineProgress
                                 | Reply::Engine(_)
                                 | Reply::EngineRelease(_)
                                 | Reply::Environments

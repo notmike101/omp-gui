@@ -6,7 +6,8 @@ const state = {
   device: null, workspaces: [], sessions: [], active: null,
   workspace: "", root: "", view: "session", fileStack: [],
   projectRead: 0, pairPoll: 0, capabilities: null, engineBusy: false, environments: [],
-  adminEpoch: 0, engineRead: 0, engineResult: null, shutdownRead: 0, shutdownPreview: null, shutdownBusy: false,
+  adminEpoch: 0, engineRead: 0, engineResult: null, engineChange: null, engineChangeRead: 0,
+  shutdownRead: 0, shutdownPreview: null, shutdownBusy: false,
   providerRead: 0, providerBusy: false, providerCatalog: null,
   review: null, fileReview: null, reviewBusy: false, searchRead: 0,
   worktreeRequests: new Map(), drafts: new Map(), forks: new Map(),
@@ -267,6 +268,7 @@ async function checkDevice(device) {
       renderNavigation();
       renderSession();
     }
+    if (state.view === "engine" && await refreshEngineChange()) await loadEngine();
   } catch (error) {
     if (state.device === device && error.status === 401) showPair("This device’s access expired or was revoked.");
   }
@@ -2493,6 +2495,7 @@ async function updateReview(kind, review, hunk) {
 
 function resetAdminPanels() {
   state.adminEpoch++;
+  state.engineBusy = false;
   resetManagement();
   resetProviders();
   resetRelease();
@@ -2919,9 +2922,39 @@ function resetTrustedControls() {
 
 function resetEngine() {
   state.engineRead++;
+  state.engineChangeRead++;
   state.engineResult = null;
+  state.engineChange = null;
   $("engine-details").textContent = "";
+  setStatus("engine-change");
   $("engine-install").disabled = $("engine-rollback").disabled = true;
+}
+
+const engineChanging = () => state.engineBusy || state.engineChange?.state === "running";
+
+async function refreshEngineChange() {
+  if (!has("admin") || !supports("engine-change-status")) return false;
+  const read = ++state.engineChangeRead;
+  let change;
+  try {
+    ({change} = await api("/v1/engine/change", "GET", undefined, 8000));
+  } catch (error) {
+    if (error.status === 401) throw error;
+    if (read === state.engineChangeRead && has("admin")) {
+      setStatus("engine-change", "Engine change status unavailable. Reconnecting…");
+    }
+    return false;
+  }
+  if (read !== state.engineChangeRead || !has("admin")) return false;
+  const previous = state.engineChange;
+  state.engineChange = change;
+  const activeEnvironment = root()?.environment || "windows";
+  const labels = {install: "Install or repair", rollback: "Rollback", path: "Select executable", "bun-update": "Bun update"};
+  setStatus("engine-change", change && (change.state === "running" || change.environment === activeEnvironment) ?
+    [labels[change.operation], change.environment, change.state, change.error].filter(Boolean).join(" · ") : "");
+  if (state.engineResult) renderEngine(state.engineResult);
+  return change && change.environment === activeEnvironment && change.state !== "running" &&
+    (change.id !== previous?.id || change.state !== previous?.state);
 }
 
 function renderEngine(result) {
@@ -2935,9 +2968,10 @@ function renderEngine(result) {
     result.release_probe_error,
     result.remediation,
   ].filter(Boolean).join(" · ");
-  $("engine-install").disabled = !result.pinned || state.engineBusy;
+  $("engine-install").disabled = !result.pinned || engineChanging();
   $("engine-rollback").disabled = !(result.rollback_available ?? Boolean(result.previous || result.rollback_to_existing)) ||
-    state.engineBusy;
+    engineChanging();
+  $("engine-path-form").querySelector("button").disabled = engineChanging();
 }
 
 async function loadEngine() {
@@ -2960,7 +2994,7 @@ async function loadEngine() {
 
 async function changeEngine(operation, bun) {
   const choose = operation === "path";
-  if (!has("admin") || state.engineBusy || choose && !has("terminal")) return;
+  if (!has("admin") || engineChanging() || choose && !has("terminal")) return;
   const path = choose ? $("engine-path").value.trim() : "";
   if (choose && !path) return;
   if (choose && root()?.environment?.startsWith("wsl:") && (!path.startsWith("/") || path === "/")) {
@@ -2972,21 +3006,32 @@ async function changeEngine(operation, bun) {
   const details = bun ? `\n\n${bun.launcher}\nBun ${bun.manager_version} · ${bun.manager}\n${bun.packages_dir}\n${bun.registry}\n${(bun.packages || []).join("\n")}\n\nClose OMP in other clients before confirming.` : "";
   if (!window.confirm(`${verb} in ${engineTargetText()}?${details}`)) return;
   const target = engineTarget();
+  const requestId = crypto.randomUUID();
   const epoch = state.adminEpoch;
   state.engineBusy = true;
   if (bun) resetRelease();
   if (state.engineResult) renderEngine(state.engineResult);
+  let failure;
   try {
-    await api(`/v1/engine/${operation}`, "POST", {...target, confirmed: true, ...(choose ? {path} : {}),
-      ...(bun ? {confirmation:bun.confirmation} : {})}, 180000);
+    await api(`/v1/engine/${operation}`, "POST", {...target, request_id: requestId, confirmed: true, ...(choose ? {path} : {}),
+      ...(bun ? {confirmation:bun.confirmation} : {})}, 780000);
     const selected = engineTarget();
     if (choose && state.adminEpoch === epoch && selected.workspace_id === target.workspace_id && selected.root_id === target.root_id) {
       $("engine-path-form").reset();
     }
+  } catch (error) {
+    if (error.status === 401) throw error;
+    failure = error;
   } finally {
-    state.engineBusy = false;
-    if (has("admin") && state.adminEpoch === epoch && state.view === "engine") await loadEngine();
+    if (state.adminEpoch === epoch) {
+      state.engineBusy = false;
+      if (has("admin") && state.view === "engine") {
+        await refreshEngineChange().catch(() => {});
+        await loadEngine();
+      }
+    }
   }
+  if (failure && state.engineChange?.id !== requestId) throw failure;
 }
 
 function renderShutdown(result, changed) {
@@ -3255,7 +3300,7 @@ for (const [id, offset] of [["management-previous", -1], ["management-next", 1]]
   $(id).addEventListener("click", () => { state.managementPage += offset; renderManagementInventory(); });
 }
 $("engine-release").addEventListener("click", () => run(checkEngineRelease, $("engine-release")));
-$("engine-refresh").addEventListener("click", () => run(loadEngine, $("engine-refresh")));
+$("engine-refresh").addEventListener("click", () => run(() => Promise.all([loadEngine(), refreshEngineChange()]), $("engine-refresh")));
 onForm("engine-path-form", () => changeEngine("path"));
 $("shutdown-preview").addEventListener("click", () => run(() => shutdownHost(false), $("shutdown-preview")));
 $("shutdown-confirm").addEventListener("click", () => run(() => shutdownHost(true), $("shutdown-confirm")));
@@ -3267,7 +3312,7 @@ for (const control of tabs) {
     state.view = control.dataset.view;
     state.projectRead++;
     renderView();
-    if (state.view === "engine") await loadEngine();
+    if (state.view === "engine") await Promise.all([loadEngine(), refreshEngineChange()]);
     else if (state.view === "management") await loadManagement();
     else if (state.view === "providers") await loadProviders();
     else if (state.view === "terminal") await terminalView?.load();

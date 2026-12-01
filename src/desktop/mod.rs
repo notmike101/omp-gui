@@ -141,6 +141,10 @@ struct Desktop {
     engine_scope: Option<Selection>,
     engine_environment: String,
     engine_request: Option<Uuid>,
+    engine_progress: Value,
+    engine_progress_pending: bool,
+    engine_progress_offline: bool,
+    next_engine_progress: Instant,
     release_check: Option<(String, Option<Result<Value, String>>)>,
     engine_path: String,
     engine_confirm: Option<(&'static str, Value)>,
@@ -228,6 +232,10 @@ impl Desktop {
             engine_scope: None,
             engine_environment: "windows".into(),
             engine_request: None,
+            engine_progress: Value::Null,
+            engine_progress_pending: false,
+            engine_progress_offline: false,
+            next_engine_progress: Instant::now(),
             release_check: None,
             engine_path: String::new(),
             engine_confirm: None,
@@ -764,7 +772,13 @@ impl Desktop {
             }
             Reply::Engine(id) if self.engine_request == Some(id) => {
                 self.engine_request = None;
-                self.engine = Some(result?);
+                let status = result?;
+                if self.engine_environment == "windows"
+                    && let Some(hello) = &mut self.hello
+                {
+                    hello.engine = Self::decode(Ok(status["engine"].clone()))?;
+                }
+                self.engine = Some(status);
             }
             Reply::EngineRelease(id) => {
                 if let Some((_, status)) = self
@@ -797,6 +811,21 @@ impl Desktop {
                     hello.engine = Self::decode(Ok(engine["engine"].clone()))?;
                 }
                 self.fetch_engine();
+            }
+            Reply::EngineProgress => {
+                self.engine_progress_pending = false;
+                self.engine_progress_offline = result.is_err();
+                if let Ok(value) = result {
+                    let progress = &value["change"];
+                    let refresh = !progress.is_null()
+                        && progress != &self.engine_progress
+                        && progress["state"] != "running"
+                        && progress["environment"] == self.engine_environment;
+                    self.engine_progress = progress.clone();
+                    if refresh && self.engine.is_some() && self.engine_request.is_none() {
+                        self.fetch_engine();
+                    }
+                }
             }
             Reply::Providers | Reply::ProviderSaved | Reply::ProviderRemoved => {
                 if let Some(providers) = &mut self.providers {
@@ -879,6 +908,24 @@ impl eframe::App for Desktop {
         self.terminal_poll(now);
         self.poll_shared_draft(now);
         self.poll_subagents(now);
+        if self.engine.is_some()
+            && !self.engine_progress_pending
+            && now >= self.next_engine_progress
+            && self.hello.as_ref().is_some_and(|hello| {
+                hello
+                    .capabilities
+                    .iter()
+                    .any(|item| item == "engine-change-status")
+            })
+        {
+            self.next_engine_progress = now + Duration::from_secs(2);
+            self.engine_progress_pending = self.enqueue(Request::Http {
+                reply: Reply::EngineProgress,
+                path: "/v1/engine/change".into(),
+                query: vec![],
+                body: None,
+            });
+        }
         if now >= self.next_refresh {
             self.refresh();
         }

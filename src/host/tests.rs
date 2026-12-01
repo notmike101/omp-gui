@@ -3,6 +3,7 @@ use axum::{
     body::{Body, to_bytes},
     http::Request,
 };
+use std::time::Duration;
 use tower::ServiceExt;
 
 #[test]
@@ -21,12 +22,10 @@ fn replay_reports_expired_cursor_and_keeps_order() {
     assert!(remaining.is_empty());
 }
 
-#[tokio::test]
-async fn local_router_checks_token_host_and_browser_origin() {
-    let path = tempfile::tempdir().unwrap();
-    let app = App {
+fn test_app(path: &std::path::Path) -> App {
+    App {
         host: Arc::new(Mutex::new(Host {
-            db: store::open(&path.path().join("db")).unwrap(),
+            db: store::open(&path.join("db")).unwrap(),
             engine: EngineInfo {
                 path: None,
                 version: None,
@@ -37,6 +36,7 @@ async fn local_router_checks_token_host_and_browser_origin() {
             live: HashMap::new(),
             journal: HashMap::new(),
             stopping: false,
+            engine_changes: Default::default(),
             bun_update: Default::default(),
             worktree_previews: HashMap::new(),
         })),
@@ -44,11 +44,17 @@ async fn local_router_checks_token_host_and_browser_origin() {
         authority: "127.0.0.1:41000".into(),
         token: "synthetic".into(),
         epoch: Uuid::new_v4(),
-        root: path.path().into(),
+        root: path.into(),
         engine_update: Arc::default(),
         terminals: Arc::default(),
         terminal_records: Arc::default(),
-    };
+    }
+}
+
+#[tokio::test]
+async fn local_router_checks_token_host_and_browser_origin() {
+    let path = tempfile::tempdir().unwrap();
+    let app = test_app(path.path());
     let router = api()
         .route_layer(middleware::from_fn_with_state(app.clone(), local_auth))
         .with_state(app);
@@ -95,4 +101,78 @@ async fn local_router_checks_token_host_and_browser_origin() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn engine_change_keeps_its_lock_and_result_after_the_caller_detaches() {
+    let path = tempfile::tempdir().unwrap();
+    let app = test_app(path.path());
+    let (started, running) = tokio::sync::oneshot::channel();
+    let (resume, gate) = tokio::sync::oneshot::channel();
+    let id = Uuid::new_v4();
+    let target: engines::ReleaseTarget = serde_json::from_value(json!({"request_id": id})).unwrap();
+    let request = tokio::spawn(engines::run_change(
+        app.clone(),
+        target.clone(),
+        "install",
+        |app, _, _| async move {
+            started.send(()).unwrap();
+            gate.await.unwrap();
+            app.lock()?.engine.version = Some("fixture".into());
+            Ok(Json(json!({})))
+        },
+    ));
+    running.await.unwrap();
+    request.abort();
+    assert!(request.await.unwrap_err().is_cancelled());
+
+    let running = engines::change_status(State(app.clone())).await.unwrap().0;
+    assert_eq!(running["change"]["state"], "running");
+    assert_eq!(running["change"]["environment"], "windows");
+    assert_eq!(running["change"]["id"], json!(id));
+    let duplicate = engines::run_change(app.clone(), target.clone(), "install", |_, _, _| async {
+        panic!("The same request ID started twice")
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(duplicate.0, StatusCode::CONFLICT);
+    let blocked = engines::run_change(
+        app.clone(),
+        Default::default(),
+        "rollback",
+        |_, _, _| async {
+            panic!("A second change ran while a detached install still held the lock")
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(blocked.0, StatusCode::CONFLICT);
+
+    resume.send(()).unwrap();
+    let guard = tokio::time::timeout(Duration::from_secs(1), app.engine_update.lock())
+        .await
+        .expect("The detached mutation must finish");
+    let finished = engines::change_status(State(app.clone())).await.unwrap().0;
+    assert_eq!(finished["change"]["id"], running["change"]["id"]);
+    assert_eq!(finished["change"]["state"], "completed");
+    assert_eq!(
+        app.lock().unwrap().engine.version.as_deref(),
+        Some("fixture")
+    );
+    drop(guard);
+    let replay = engines::run_change(app.clone(), target, "install", |_, _, _| async {
+        panic!("A completed request ID was run again")
+    })
+    .await
+    .unwrap();
+    assert_eq!(replay.0, json!({}));
+
+    let error = engines::run_change(app.clone(), Default::default(), "path", |_, _, _| async {
+        Err(ApiError::conflict("Fixture executable unavailable"))
+    })
+    .await
+    .unwrap_err();
+    let failed = engines::change_status(State(app)).await.unwrap().0;
+    assert_eq!(failed["change"]["state"], "failed");
+    assert_eq!(failed["change"]["error"], error.1);
 }

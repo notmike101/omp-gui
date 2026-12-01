@@ -334,7 +334,7 @@ fn api_scope(method: &Method, path: &str) -> Option<Scope> {
             Some(Scope::SessionActions)
         }
         (&Method::GET, ["v1", "engine"])
-        | (&Method::GET, ["v1", "engine", "releases"])
+        | (&Method::GET, ["v1", "engine", "releases" | "change"])
         | (&Method::POST, ["v1", "workspaces", _, "roots", _, "editor"])
         | (
             &Method::POST,
@@ -784,6 +784,10 @@ mod tests {
             Some(Scope::SessionActions)
         );
         assert_eq!(api_scope(&Method::GET, "/v1/engine"), Some(Scope::Admin));
+        assert_eq!(
+            api_scope(&Method::GET, "/v1/engine/change"),
+            Some(Scope::Admin)
+        );
         assert_eq!(
             api_scope(&Method::POST, "/v1/engine/install"),
             Some(Scope::Admin)

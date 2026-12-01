@@ -206,6 +206,7 @@ async fn registered_resource_route_requires_auth_and_confirmation() {
             live: HashMap::new(),
             journal: HashMap::new(),
             stopping: false,
+            engine_changes: Default::default(),
             bun_update: Default::default(),
             worktree_previews: HashMap::new(),
         })),
