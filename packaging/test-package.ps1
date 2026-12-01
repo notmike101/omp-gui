@@ -236,10 +236,15 @@ try {
             if (!(Test-Path -LiteralPath $dataDir)) { New-Item -ItemType Directory -Path $dataDir | Out-Null }
             Set-Content -LiteralPath $dataFile -Value 'synthetic app data'
             if ($PreviousInstaller) {
-                Invoke-Installer $setup "/S /D=$installDir"
+                $lockedShortcut = [IO.File]::Open($shortcut, 'Open', 'Read', 'Read')
+                try {
+                    Invoke-Installer $setup "/S /D=$installDir"
+                } finally {
+                    $lockedShortcut.Dispose()
+                }
                 Assert-Registration $installDir $uninstallKey $shortcut
                 if ((Get-Content -LiteralPath $dataFile) -ne 'synthetic app data') { throw 'Installation changed user data.' }
-                Write-Host 'Upgrade replaced the registered version and preserved synthetic app data.'
+                Write-Host 'Upgrade replaced the registered version and preserved the open shortcut and synthetic app data.'
             }
             if ($EnginePath) { Test-Host 'Installed host' $installedHost '' }
             if ($DesktopAutoStart) { Test-Host 'Installed desktop auto-start' (Join-Path $installDir 'omp-gui.exe') '' -ExpectChild }

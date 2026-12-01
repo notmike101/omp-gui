@@ -37,7 +37,15 @@ Section "OMP GUI"
     File "${BIN_DIR}\omp-host.exe"
     File "${INSTALL_DOC}"
     WriteUninstaller "$INSTDIR\uninstall.exe"
-    CreateShortcut "$SMPROGRAMS\OMP GUI.lnk" "$INSTDIR\omp-gui.exe"
+    IfErrors install_error
+    ReadRegStr $1 HKCU "${UNINSTALL_KEY}" "InstallLocation"
+    ClearErrors
+    ; Explorer may still have the existing shortcut open during an in-place upgrade.
+    ${If} $1 != $INSTDIR
+    ${OrIfNot} ${FileExists} "$SMPROGRAMS\OMP GUI.lnk"
+        CreateShortcut "$SMPROGRAMS\OMP GUI.lnk" "$INSTDIR\omp-gui.exe"
+        IfErrors install_error
+    ${EndIf}
     WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "OMP GUI"
     WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${APP_VERSION}"
     WriteRegStr HKCU "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
