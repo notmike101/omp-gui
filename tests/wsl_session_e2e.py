@@ -2,7 +2,7 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from http.client import HTTPConnection
 import json
 import os
@@ -29,6 +29,7 @@ ANSWER = "Synthetic answer received."
 PROMPT = "Use the ask tool to display the WSL fixture form, then answer."
 MODEL_SOURCE = Path(__file__).resolve().parent / "fixtures/omp/probe.py"
 ECHO_SOURCE = Path(__file__).resolve().parent / "fixtures/mcp_echo.py"
+OAUTH_SOURCE = Path(__file__).resolve().parent / "fixtures/mcp_oauth.py"
 PLUGIN_SOURCE = Path(__file__).resolve().parent / "fixtures/omp/fixture-tui.ts"
 MCP_SERVER = "wsl-fixture"
 
@@ -87,7 +88,7 @@ fixture={shlex.quote(fixture)}
 if [ "${{1:-}}" = --mode ] && [ "${{2:-}}" = rpc-ui ]; then
     printf '%s\\n' engine-start "$@" >> "$fixture/launches"
 fi
-exec /usr/bin/env -i PATH="$PATH" HOME="$fixture/home" \\
+exec /usr/bin/env -i PATH="$fixture/bin:$PATH" HOME="$fixture/home" \\
     XDG_CONFIG_HOME="$fixture/home" XDG_CACHE_HOME="$fixture/home" \\
     XDG_DATA_HOME="$fixture/home" XDG_STATE_HOME="$fixture/home" \\
     PI_CODING_AGENT_DIR="$fixture/agent" NO_COLOR=1 PI_NO_TITLE=1 PI_NO_SPOTLIGHT=1 \\
@@ -227,7 +228,82 @@ def terminal_smoke(request, scope, repo, distro):
     print("PASS WSL terminal SGR mouse, keyboard input, canonical cwd, exit and removal", flush=True)
 
 
-def exercise(executable, scratch, env, data, linux, distro, fixture, selected, repo, port, terminal, managed, upgrade):
+def mcp_oauth(request, session, management, repo, linux, fixture, port):
+    name = "wsl-oauth-fixture"
+    origin = f"http://127.0.0.1:{port}"
+
+    def observe():
+        return json.loads(linux("/usr/bin/python3", "-c",
+            "import sys,urllib.request; print(urllib.request.urlopen(sys.argv[1],timeout=3).read().decode())",
+            origin + "/observations"))
+
+    callback = observe()["callback_port"]
+    definition = {"type": "http", "url": origin + "/mcp", "oauth": {
+        "clientId": "omp-oauth-fixture", "scope": "fixture:read",
+        "redirectUri": f"http://127.0.0.1:{callback}/omp-fixture-callback",
+    }}
+    config = {"scope": "project", "kind": "mcp", "key": name, "confirmed": True}
+    assert request(management + "/config", {**config, "value": definition}) == {"ok": True}
+    path = repo + "/.omp/mcp.json"
+    original = linux("cat", "--", path)
+    assert observe()["grants"] == 0
+    terminal = request("/v1/terminals/resume", {
+        "session_id": session["id"], "id": str(uuid.uuid4()), "cols": 160, "rows": 36,
+    })
+    route = "/v1/terminals/" + terminal["id"]
+    cursor, screen, answered = 0, bytearray(), False
+
+    def poll():
+        nonlocal cursor, answered
+        page = request(f"{route}?after={cursor}")
+        cursor = page["cursor"]
+        screen.extend(page["bytes"])
+        if not answered and b"\x1b[6n" in screen:
+            request(route + "/input", {"text": "\x1b[1;1R"})
+            answered = True
+        return page
+
+    def command(text, expected):
+        offset = len(screen)
+        request(route + "/input", {"text": text + "\r"})
+        try:
+            wait_for(lambda: poll() and expected in screen[offset:], text, timeout=20)
+        except AssertionError as error:
+            # Never include the authorization URL or its state in failure logs.
+            markers = (b"Failed to reauthorize", b"Server connection succeeded", b"not found",
+                       b"Reauthorizing", b"Waiting for authorization", b"Authorization completed",
+                       b"oauth", b"401", b"authorize", b"Reauthorized")
+            observed = [marker.decode() for marker in markers if marker in screen[offset:]]
+            raise AssertionError(f"{text} did not finish, {observe()}, output markers {observed}") from error
+
+    try:
+        wait_for(lambda: poll() and answered and ANSWER.encode() in screen,
+                 "saved OMP history in OAuth fixture terminal", timeout=20)
+        command("/mcp list", name.encode())
+        for grants in (1, 2):
+            command(f"/mcp reauth {name}", f'Reauthorized "{name}"'.encode())
+            snapshot = observe()
+            assert snapshot["grants"] == grants and snapshot["authenticated_lists"] >= grants
+            assert linux("cat", "--", path) == original
+        command(f"/mcp unauth {name}", f'Cleared auth for "{name}"'.encode())
+        lists = observe()["authenticated_lists"]
+        command(f"/mcp test {name}", b"401")
+        assert observe()["authenticated_lists"] == lists and observe()["grants"] == 2
+        assert json.loads(linux("cat", "--", path))["mcpServers"][name] == definition
+        assert linux("test", "!", "-e", fixture + "/agent/mcp.json") == ""
+        request(route + "/input", {"text": "/quit\r"})
+        assert wait_for(lambda: (page := poll())["closed"] and page, "exit OAuth terminal")["exit_code"] == 0
+    finally:
+        if not poll()["closed"]:
+            request(route + "/terminate", {"confirmed": True})
+            wait_for(lambda: poll()["closed"], "stop OAuth fixture terminal")
+        assert request(route, method="DELETE")["closed"]
+        assert request(management + "/config", {**config, "value": None}) == {"ok": True}
+    print("PASS WSL OMP OAuth authorization, PKCE exchange, credential rotation and removal", flush=True)
+
+
+def exercise(executable, scratch, env, data, linux, distro, fixture, selected, repo, port, terminal, managed, upgrade,
+             oauth_port):
     with host_process(executable, scratch, env, data) as request:
         windows = request("/v1/engine")["engine"]
         assert windows["environment"] == "windows"
@@ -500,6 +576,8 @@ def exercise(executable, scratch, env, data, linux, distro, fixture, selected, r
             f"OMP recorded working directory {header.get('cwd')!r}, expected {repo!r}")
         assert request(base + "/detach", {})["detached"]
         assert not request(base + "/events")["attached"]
+        if oauth_port:
+            mcp_oauth(request, session, management, repo, linux, fixture, oauth_port)
         plugin_edit("uninstall")
         plugin_edit("marketplace_remove", "fixture-market", "user")
         assert not installed_plugins()
@@ -603,6 +681,7 @@ def main():
                         help="start with official OMP 19.2.0 on the disposable distro's PATH")
     parser.add_argument("--windows-omp", type=Path, help="Optional independent native OMP executable")
     parser.add_argument("--terminal", action="store_true")
+    parser.add_argument("--mcp-oauth", action="store_true", help="also test MCP OAuth with a guest loopback issuer")
     parser.add_argument("--check", action="store_true", help="Validate fixture preparation locally without WSL")
     args = parser.parse_args()
     if not __debug__:
@@ -677,7 +756,18 @@ def main():
 
         model_command = guest_args(args.distro, "python3", "-u", "-c", MODEL_SERVER,
                                    fixture + "/model.py", fixture + "/model requests")
-        with model_server(model_command) as port, tempfile.TemporaryDirectory(prefix="omp-wsl-session-") as temp:
+        with ExitStack() as stack:
+            port = stack.enter_context(model_server(model_command))
+            temp = stack.enter_context(tempfile.TemporaryDirectory(prefix="omp-wsl-session-"))
+            oauth_port = None
+            if args.mcp_oauth:
+                program = fixture + "/mcp-oauth.py"
+                put(program, OAUTH_SOURCE.read_text(encoding="utf-8"))
+                oauth_port = stack.enter_context(model_server(guest_args(args.distro, "/usr/bin/python3", "-u", program)))
+                linux("mkdir", "--", fixture + "/bin")
+                put(fixture + "/bin/xdg-open",
+                    f'#!/bin/sh\nexec /usr/bin/python3 {shlex.quote(program)} http://127.0.0.1:{oauth_port} "$1"\n')
+                linux("chmod", "700", fixture + "/bin/xdg-open")
             put(fixture + "/agent/models.yml", models(port))
             scratch = Path(temp).resolve()
             home, data = scratch / "home", scratch / "app data"
@@ -693,7 +783,7 @@ def main():
                        OMP_GUI_EDITOR_RESULT=str(scratch / "editor-args.txt"))
             executable = shutil.copy2(host, scratch / "omp-host.exe")
             exercise(executable, scratch, env, data, linux, args.distro, fixture, selected, repo,
-                     port, args.terminal, args.managed, args.upgrade_from_19_2)
+                     port, args.terminal, args.managed, args.upgrade_from_19_2, oauth_port)
     finally:
         assert linux("readlink", "-f", "--", fixture).strip() == fixture
         linux("rm", "-rf", "--", fixture)
