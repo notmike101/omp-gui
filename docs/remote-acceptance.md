@@ -31,6 +31,12 @@ For the existing release build, pass `target/x86_64-pc-windows-msvc/release` in 
 
 ## Trusted Android Chrome over LAN
 
+### Packaged file references on Android
+
+Android Studio's API 37 emulator used Chrome 145.0.7632.218 with Windows x64 portable build `a32bfd22d76e209a3206f75fadb3f689e7350934`. The ZIP SHA-256 was `497a66a24c2d4f65158e6a9caae7ad76bb1812fd4c6e3cb1115a590d4b54e6ea`. Over private Ethernet HTTPS without a VPN, Chrome reported a secure connection using the disposable CA and paired with host approval of the verification code.
+
+In the synthetic session, **Files → Reference in prompt** inserted the quoted path for `Android ref Ω.txt` and focused the unsent draft. After **Send**, Chrome showed the **Referenced files** row. A real OMP 19.3.0 event contained the selected file's synthetic content, and the Android browser answered the fixture form and displayed the final reply. After detaching the engine and reloading Chrome with View-only session access, **Session history → Load saved transcript** showed the path again. The host still reported the session detached. Device revocation returned Chrome to pairing. The temporary CA, its Downloads copy, the fixture private key and the listeners were removed.
+
 ### Packaged revision f8d2303 on the Android Studio emulator
 
 Android 17 API 37 on the disposable Android Studio AVD used Chrome 145.0.7632.218 and the Windows x64 portable build from `f8d2303564d72cbf43289678a1dbbac0b657ab9c`. The ZIP SHA-256 was `231a3114b628022c787b072031cd2cc2870f9dd6e2d580574e481c2f68b0b721`. Chrome reported a secure connection to the workstation's private Ethernet address with the disposable CA installed. The browser used its normal trust checks and no VPN or debugging port. The host approved the named device using the one-time verification code shown in Chrome.
