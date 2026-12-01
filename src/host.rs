@@ -474,7 +474,7 @@ async fn hello(State(app): State<App>) -> Result<Json<Value>> {
             "terminals","providers","manage-engine","environments","detach","workspace-edit",
             "session-history","view-history","saved-history","shared-draft","image-attachments","queue-actions","file-search",
             "file-review","management","provider-check","engine-release-check","terminal-resume","provider-login",
-            "terminal-terminate","mcp-check","engine-change-status"]
+            "terminal-terminate","terminal-model","mcp-check","engine-change-status"]
     })))
 }
 
@@ -644,18 +644,24 @@ fn validate_resume(path: &str, root: &Root) -> Result<(String, String)> {
     Ok((selected, header.id))
 }
 
+fn valid_model_selector(model: &str) -> bool {
+    model.len() <= 256
+        && !model.chars().any(|c| c.is_control() || c.is_whitespace())
+        && model
+            .split_once('/')
+            .is_some_and(|(provider, id)| !provider.is_empty() && !id.is_empty())
+}
+
 async fn add_session(
     State(app): State<App>,
     Json(input): Json<NewSession>,
 ) -> Result<Json<store::Session>> {
     let name = label(&input.name)?;
-    if input.model.as_deref().is_some_and(|model| {
-        model.len() > 256
-            || model.chars().any(|c| c.is_control() || c.is_whitespace())
-            || model
-                .split_once('/')
-                .is_none_or(|(provider, id)| provider.is_empty() || id.is_empty())
-    }) {
+    if input
+        .model
+        .as_deref()
+        .is_some_and(|model| !valid_model_selector(model))
+    {
         return Err(ApiError::bad(
             "Choose a model using its provider/model selector",
         ));

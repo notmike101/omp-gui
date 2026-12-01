@@ -115,7 +115,7 @@ impl Engine {
             command.arg(format!("--model={model}"));
         }
         let fresh_config = if resume.is_none() {
-            let config = FreshConfig::new()?;
+            let config = FreshConfig::new(false)?;
             command.arg("--config").arg(config_path(&config.0)?);
             Some(config)
         } else {
@@ -293,11 +293,15 @@ impl Drop for Process {
 pub(crate) struct FreshConfig(PathBuf);
 
 impl FreshConfig {
-    pub(crate) fn new() -> io::Result<Self> {
+    pub(crate) fn new(skip_setup: bool) -> io::Result<Self> {
         let path = std::env::temp_dir().join(format!("omp-gui-{}.yml", Uuid::new_v4()));
         let mut file = File::create_new(&path)?;
         let config = Self(path);
-        let written = file.write_all(b"autoResume: false\n");
+        let written = file.write_all(if skip_setup {
+            b"autoResume: false\nstartup:\n  setupWizard: false\n"
+        } else {
+            b"autoResume: false\n"
+        });
         drop(file);
         written?;
         Ok(config)

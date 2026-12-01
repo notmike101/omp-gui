@@ -24,6 +24,7 @@ pub(super) struct Terminal {
     #[serde(default)]
     environment: Option<String>,
     shell: String,
+    model: Option<String>,
     session_id: Option<String>,
 }
 
@@ -383,7 +384,40 @@ impl Desktop {
         Ok(())
     }
 
+    fn terminal_model(&self) -> Option<String> {
+        if !self
+            .hello
+            .as_ref()?
+            .capabilities
+            .iter()
+            .any(|item| item == "terminal-model")
+        {
+            return None;
+        }
+        let id = self.local.view.session.as_deref()?;
+        let root = &self.local.view.selected;
+        let session = self.sessions.iter().find(|session| {
+            session.id == id
+                && session.workspace_id == root.workspace
+                && session.root_id == root.root
+                && !session.archived
+                && session.execution_block_message().is_none()
+        })?;
+        let model = self
+            .transcripts
+            .get(id)
+            .and_then(|item| item.model.as_ref())
+            .or(session.model.as_ref())?;
+        if let Some(selector) = model.as_str().filter(|selector| selector.contains('/')) {
+            return Some(selector.into());
+        }
+        let provider = model["provider"].as_str()?;
+        let id = model["id"].as_str()?;
+        Some(format!("{provider}/{id}"))
+    }
+
     pub(super) fn terminal_ui(&mut self, ui: &mut Ui) {
+        let model = self.terminal_model();
         let target = self
             .selected_root()
             .map(|root| (root.environment.clone(), root.path.clone()));
@@ -392,6 +426,9 @@ impl Desktop {
             .is_some_and(|(env, _)| env.starts_with("wsl:"));
         if let Some((environment, path)) = &target {
             ui.label(format!("Start in {environment} · {path}"));
+        }
+        if let Some(model) = &model {
+            ui.small(format!("New OMP terminal model · {model}"));
         }
         let selected_root = &self.local.view.selected;
         let entries = &self.terminals.entries;
@@ -429,7 +466,7 @@ impl Desktop {
             }
             if ui
                 .add_enabled(can_start, egui::Button::new("+ OMP CLI"))
-                .on_hover_text("Separate OMP session for /login and model catalog")
+                .on_hover_text("Start a separate OMP session in this workspace root")
                 .clicked()
             {
                 start = Some("omp");
@@ -475,7 +512,7 @@ impl Desktop {
         if let Some(shell) = start {
             self.terminals.starting = self.http(Reply::TerminalCreated, "/v1/terminals", None, Some(json!({
                 "id": Uuid::new_v4(), "workspace_id": self.local.view.selected.workspace, "root_id": self.local.view.selected.root,
-                "shell": shell, "cols": 80, "rows": 24,
+                "shell": shell, "cols": 80, "rows": 24, "model": if shell == "omp" { model } else { None },
             })));
         }
         let Some(id) = self.terminals.selected.clone() else {
@@ -504,6 +541,8 @@ impl Desktop {
                 ui.label("Same saved history. Exit OMP and remove this terminal before reattaching in the workbench.");
             } else if entry.shell == "omp-login" {
                 ui.label("OMP loads provider extensions for this environment and may open the workstation browser.");
+            } else if let Some(model) = &entry.model {
+                ui.small(format!("Requested model · {model}"));
             }
         }
         let screen = self.terminals.screens.entry(id.clone()).or_default();

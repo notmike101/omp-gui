@@ -82,6 +82,18 @@ def guest_args(distro, *command):
     return ["wsl.exe", "--distribution", distro, "--cd", "/", "--exec", *command]
 
 
+def cleanup_windows_fixture(directory):
+    def removed():
+        try:
+            directory.cleanup()
+            return True
+        except PermissionError:
+            return False
+
+    # A WSL or ConPTY helper can briefly retain a profile handle after the host has exited.
+    wait_for(removed, "Windows WSL fixture cleanup", timeout=15)
+
+
 def launcher(fixture, executable):
     return f"""#!/bin/sh
 set -eu
@@ -227,6 +239,46 @@ def terminal_smoke(request, scope, repo, distro):
     assert ("OMP_WSL_TERMINAL_OK:" + repo).encode() in output, bytes(output[-1000:])
     assert request(route, method="DELETE")["closed"]
     print("PASS WSL terminal SGR mouse, keyboard input, canonical cwd, exit and removal", flush=True)
+
+
+def fresh_omp_terminal(request, scope):
+    spec = {**scope, "id": str(uuid.uuid4()), "shell": "omp", "model": MODEL, "cols": 140, "rows": 32}
+    request("/v1/terminals", {**spec, "shell": "wsl"}, status=400)
+    terminal = request("/v1/terminals", spec)
+    route = "/v1/terminals/" + terminal["id"]
+    cursor, screen, answered = 0, bytearray(), False
+
+    def poll():
+        nonlocal cursor, answered
+        page = request(f"{route}?after={cursor}")
+        cursor = page["cursor"]
+        screen.extend(page["bytes"])
+        if not page["closed"] and not answered and b"\x1b[6n" in screen:
+            request(route + "/input", {"text": "\x1b[1;1R"})
+            answered = True
+        return page
+
+    try:
+        assert terminal.get("model") == MODEL and terminal["session_id"] is None, terminal
+        assert request("/v1/terminals", spec) == terminal
+        request("/v1/terminals", {**spec, "model": "fixture/another"}, status=409)
+        try:
+            wait_for(lambda: poll() and answered and (b"Fixture Model" in screen or b"fixture-model" in screen),
+                     "fresh OMP terminal model")
+        except AssertionError as error:
+            visible = re.sub(rb"\x1b\[[0-?]*[ -/]*[@-~]", b"", screen)
+            raise AssertionError(visible[-1600:].decode("utf-8", errors="replace")) from error
+        request(route + "/input", {"text": "/mcp help\r"})
+        wait_for(lambda: poll() and b"/mcp reauth" in screen, "fresh OMP terminal command")
+        assert ANSWER.encode() not in screen
+        request(route + "/input", {"text": "/quit\r"})
+        assert wait_for(lambda: (page := poll())["closed"] and page, "exit new OMP terminal")["exit_code"] == 0
+    finally:
+        if not poll()["closed"]:
+            request(route + "/terminate", {"confirmed": True})
+            wait_for(lambda: poll()["closed"], "stop fresh terminal")
+        assert request(route, method="DELETE")["closed"]
+    print("PASS new WSL OMP terminal used the selected model and accepted a command independently", flush=True)
 
 
 def mcp_oauth(request, session, management, repo, linux, fixture, port):
@@ -638,6 +690,7 @@ def exercise(executable, scratch, env, data, linux, distro, fixture, selected, r
               flush=True)
         if terminal:
             terminal_smoke(request, scope, repo, distro)
+            fresh_omp_terminal(request, scope)
         prior = next(row for row in request("/v1/workspaces") if row["id"] == workspace["id"])
         relocated = request("/v1/workspaces/" + workspace["id"], {
             "expected": prior["revision"],
@@ -771,8 +824,9 @@ def main():
         model_command = guest_args(args.distro, "python3", "-u", "-c", MODEL_SERVER,
                                    fixture + "/model.py", fixture + "/model requests")
         with ExitStack() as stack:
+            temp = tempfile.TemporaryDirectory(prefix="omp-wsl-session-")
+            stack.callback(cleanup_windows_fixture, temp)
             port = stack.enter_context(model_server(model_command))
-            temp = stack.enter_context(tempfile.TemporaryDirectory(prefix="omp-wsl-session-"))
             oauth_port = None
             if args.mcp_oauth:
                 program = fixture + "/mcp-oauth.py"
@@ -783,13 +837,13 @@ def main():
                     f'#!/bin/sh\nexec /usr/bin/python3 {shlex.quote(program)} http://127.0.0.1:{oauth_port} "$1"\n')
                 linux("chmod", "700", fixture + "/bin/xdg-open")
             put(fixture + "/agent/models.yml", models(port))
-            scratch = Path(temp).resolve()
+            scratch = Path(temp.name).resolve()
             home, data = scratch / "home", scratch / "app data"
             home.mkdir()
             baseline = {"SYSTEMROOT", "WINDIR", "PATH", "COMSPEC", "PATHEXT", "SYSTEMDRIVE"}
             env = {key: value for key, value in os.environ.items() if key.upper() in baseline}
             env.update({key: str(home) for key in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA")})
-            env.update(TEMP=temp, TMP=temp, OMP_GUI_DATA_DIR=str(data),
+            env.update(TEMP=temp.name, TMP=temp.name, OMP_GUI_DATA_DIR=str(data),
                        OMP_GUI_OMP=str(native or scratch / "unavailable Windows OMP.exe"))
             if args.upgrade_from_19_2:
                 env.update(WSLENV="PI_CODING_AGENT_DIR/u", PI_CODING_AGENT_DIR=fixture + "/agent")

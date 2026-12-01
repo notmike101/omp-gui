@@ -371,6 +371,35 @@ async function main() {
     assert((await saved.events()).attached);
     console.log("PASS Android Chrome resumed the same OMP history, controlled the native extension, and handed it back to the workbench");
 
+    await tap(page.getByRole("button", {name: "Terminal", exact: true}));
+    const picker = page.locator("#terminal-shell");
+    await picker.getByText("OMP CLI · fixture/fixture-model", {exact: true}).waitFor({state: "attached"});
+    await picker.selectOption("omp");
+    const [newTerminal] = await Promise.all([
+      page.waitForResponse(response => new URL(response.url()).pathname === "/v1/terminals" &&
+        response.request().method() === "POST"),
+      tap(page.getByRole("button", {name: "Open terminal", exact: true})),
+    ]);
+    assert.equal(newTerminal.status(), 200);
+    const independent = await newTerminal.json();
+    assert.equal(independent.model, "fixture/fixture-model");
+    assert.equal(independent.session_id, null);
+    assert.equal(independent.root_id, (await saved.row()).root_id);
+    const independentOutput = async () => Buffer.from((await (await local(
+      `/v1/terminals/${independent.id}`)).json()).bytes).toString("utf8").replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "");
+    await waitFor(async () => /fixture-model|Fixture Model/.test(await independentOutput()), "independent terminal model");
+    await send("/mcp help");
+    await waitFor(async () => (await independentOutput()).includes("PgUp/PgDn scroll"), "independent terminal command output");
+    assert((await saved.events()).attached);
+    assert(!(await independentOutput()).includes("Synthetic answer received."));
+    await tap(page.getByRole("button", {name: "Stop terminal", exact: true}));
+    const remove = page.getByRole("button", {name: "Remove terminal", exact: true});
+    await remove.waitFor();
+    await remove.click();
+    await terminalStatus.getByText(/Terminal removed/).waitFor();
+    await tap(page.getByRole("button", {name: "Session", exact: true}));
+    console.log("PASS Android Chrome opened an independent OMP terminal with the current session model");
+
     const row = await saved.row();
     const [workspace] = (await (await local("/v1/workspaces")).json()).filter(item => item.id === row.workspace_id);
     const replacement = join(scratch, "replacement-" + randomUUID());

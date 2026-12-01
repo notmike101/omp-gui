@@ -13,6 +13,8 @@ pub(super) struct Terminal {
     pub(super) cwd: PathBuf,
     environment: String,
     shell: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
     session_id: Option<String>,
     #[serde(skip)]
     pub(super) context_ids: Vec<String>,
@@ -26,6 +28,7 @@ pub(super) struct Create {
     workspace_id: String,
     root_id: String,
     shell: String,
+    model: Option<String>,
     cols: u16,
     rows: u16,
 }
@@ -94,6 +97,15 @@ pub(super) async fn start(
     if input.shell == "omp-login" {
         return Err(ApiError::bad("Use the provider sign-in action"));
     }
+    if input
+        .model
+        .as_deref()
+        .is_some_and(|model| input.shell != "omp" || !valid_model_selector(model))
+    {
+        return Err(ApiError::bad(
+            "Choose a provider/model selector for a new OMP terminal",
+        ));
+    }
     launch(app, input, None).await
 }
 
@@ -108,6 +120,7 @@ pub(super) async fn provider_login(
             workspace_id: input.workspace_id,
             root_id: input.root_id,
             shell: "omp-login".into(),
+            model: None,
             cols: input.cols,
             rows: input.rows,
         },
@@ -129,6 +142,7 @@ pub(super) async fn resume(
             workspace_id: session.workspace_id,
             root_id: session.root_id,
             shell: "omp".into(),
+            model: None,
             cols: input.cols,
             rows: input.rows,
         },
@@ -155,6 +169,7 @@ fn launch_locked(
         if terminal.workspace_id == input.workspace_id
             && terminal.root_id == input.root_id
             && terminal.shell == input.shell
+            && terminal.model == input.model
             && terminal.session_id == session_id
         {
             return Ok(Json(terminal.clone()));
@@ -236,6 +251,8 @@ fn launch_locked(
         shell,
         purpose: if input.shell == "omp-login" {
             TerminalPurpose::ProviderLogin
+        } else if let Some(model) = &input.model {
+            TerminalPurpose::FreshWithModel(model.clone())
         } else {
             resume.map_or(TerminalPurpose::Normal, TerminalPurpose::Resume)
         },
@@ -250,6 +267,7 @@ fn launch_locked(
         cwd,
         environment: selected.environment,
         shell: input.shell,
+        model: input.model,
         session_id,
         context_ids,
         internal,

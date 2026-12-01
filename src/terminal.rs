@@ -43,6 +43,7 @@ pub struct SpawnRequest {
 pub enum TerminalPurpose {
     #[default]
     Normal,
+    FreshWithModel(String),
     Resume(OmpResume),
     ProviderLogin,
 }
@@ -51,6 +52,7 @@ impl TerminalPurpose {
     fn configure(&self, command: &mut CommandBuilder) {
         match self {
             Self::Normal => {}
+            Self::FreshWithModel(model) => command.arg(format!("--model={model}")),
             Self::Resume(resume) => resume.configure(command),
             Self::ProviderLogin => command.arg("login"),
         }
@@ -135,9 +137,11 @@ impl TerminalManager {
                 "This terminal action requires OMP",
             ));
         }
-        let omp_config = (is_omp && matches!(request.purpose, TerminalPurpose::Normal))
-            .then(FreshConfig::new)
-            .transpose()?;
+        let omp_config = match &request.purpose {
+            TerminalPurpose::Normal if is_omp => Some(FreshConfig::new(false)?),
+            TerminalPurpose::FreshWithModel(_) => Some(FreshConfig::new(true)?),
+            _ => None,
+        };
         let command = shell_command(request, omp_config.as_ref())?;
         let mut sessions = self.sessions.lock().unwrap();
         if sessions.entries.len() >= MAX_SESSIONS {
@@ -533,23 +537,26 @@ mod tests {
             rows: 24,
         };
         let exe = std::env::current_exe().unwrap();
-        let config = FreshConfig::new().unwrap();
-        let omp = shell_command(
-            request(TerminalShell::Omp {
-                executable: exe.clone(),
-            }),
-            Some(&config),
-        )
-        .unwrap();
+        let config = FreshConfig::new(true).unwrap();
+        let mut with_model = request(TerminalShell::Omp {
+            executable: exe.clone(),
+        });
+        with_model.purpose = TerminalPurpose::FreshWithModel("fixture/fixture-model".into());
+        let omp = shell_command(with_model, Some(&config)).unwrap();
         assert_eq!(
             omp.get_argv(),
             &[
                 exe.into_os_string(),
                 OsStr::new("--config").into(),
-                config.path().as_os_str().into()
+                config.path().as_os_str().into(),
+                OsStr::new("--model=fixture/fixture-model").into()
             ]
         );
         assert_eq!(omp.get_cwd().unwrap(), cwd.as_os_str());
+        assert_eq!(
+            std::fs::read_to_string(config.path()).unwrap(),
+            "autoResume: false\nstartup:\n  setupWizard: false\n"
+        );
 
         let wsl = shell_command(
             request(TerminalShell::Wsl {

@@ -53,7 +53,7 @@ function terminalIdentity(record) {
   const environment = record.environment || registered?.environment || "Environment unavailable";
   const shell = record.shell === "omp-login" ? "Provider sign-in" : record.session_id ? "OMP · Saved history" :
     record.shell === "omp" ? "OMP CLI" : record.shell === "wsl" || environment.startsWith("wsl:") ? "WSL shell" : "PowerShell";
-  return `${shell} · ${environment} · ${record.cwd}`;
+  return [shell, environment, record.cwd, record.model && `Requested model ${record.model}`].filter(Boolean).join(" · ");
 }
 const usesDirectory = (session, environment, path) => {
   if (session.archived || (session.environment || "windows") !== environment) return false;

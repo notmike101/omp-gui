@@ -13,6 +13,15 @@
   const visible = () => state.view === "terminal" && has("terminal");
   const allowed = (row) => Boolean(row && (row.shell !== "omp-login" || has("admin")));
 
+  function selectedOmpModel() {
+    const active = state.active;
+    if (!supports("terminal-model") || !hasExecutionRoot(active) || active.archived ||
+        active.workspace_id !== state.workspace || active.root_id !== state.root) return undefined;
+    const model = active.model;
+    if (model?.provider && model?.id) return `${model.provider}/${model.id}`;
+    if (typeof model === "string" && model.includes("/")) return model;
+  }
+
   function loadAsset(tag, attribute, url) {
     return new Promise((resolve, reject) => {
       const element = document.createElement(tag);
@@ -76,6 +85,8 @@
       shellPicker.options[0].value = isWsl ? "wsl" : "powershell";
       shellPicker.options[0].textContent = isWsl ? "WSL shell" : "PowerShell";
     }
+    const model = selectedOmpModel();
+    shellPicker.options[1].textContent = model ? `OMP CLI · ${model}` : "OMP CLI";
     target.hidden = !shell;
     target.textContent = shell?.target || "";
     $("terminal-actions").hidden = !shell || shell.removed;
@@ -240,6 +251,7 @@
     const created = await api(base, "POST", {
       id: crypto.randomUUID(), workspace_id: state.workspace, root_id: state.root,
       shell: shellPicker.value, cols: 80, rows: 24,
+      model: shellPicker.value === "omp" ? selectedOmpModel() : undefined,
     });
     await open(created.id);
   });
