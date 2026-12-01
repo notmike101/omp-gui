@@ -5,6 +5,7 @@ import http.server
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import tempfile
 import threading
@@ -61,6 +62,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("desktop", type=Path, help="packaged omp-gui.exe beside omp-host.exe")
     parser.add_argument("omp", type=Path, help="pinned upstream Windows OMP executable")
+    parser.add_argument("--transcript", action="store_true", help="exercise transcript and shared draft disclosures")
     args = parser.parse_args()
     exe, omp = args.desktop.resolve(strict=True), args.omp.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="omp-native-provider-", ignore_cleanup_errors=True) as tmp, \
@@ -109,6 +111,27 @@ def main():
             scope = {"workspace_id": created["id"], "root_id": created["roots"][0]["id"]}
             account_query = {**scope, "action": "list", "provider": "fixture-native-account"}
             account, = host.request("/v1/providers/accounts", account_query)["accounts"]
+            if args.transcript:
+                session = host.request("/v1/sessions", {**scope, "name": "Disclosure fixture", "model": "fixture/fixture-model"})
+                route = "/v1/sessions/" + session["id"]
+                remote = host.request(route + "/draft", {"text": "Synthetic peer draft", "expected": 0}, method="PATCH")
+                assert remote["revision"] == 1
+                state = {"view": {"selected": {"workspace": scope["workspace_id"], "root": scope["root_id"]},
+                                  "session": session["id"]}, "drafts": {session["id"]: {"text": "Synthetic local draft"}}}
+                with sqlite3.connect(scratch / "gui" / "desktop.db") as db:
+                    db.execute("CREATE TABLE desktop_state (id INTEGER PRIMARY KEY, state BLOB NOT NULL)")
+                    db.execute("INSERT INTO desktop_state VALUES (1, ?)", (json.dumps(state).encode(),))
+                for action, data, event in [
+                    ("prompt", {"message": "/mcp help"}, lambda e: e.get("type") == "command_output" and "/mcp test" in e.get("text", "")),
+                    ("mcp_check", {"server": "fixture-missing"}, lambda e: e.get("command") == "mcp_check" and e.get("success")),
+                ]:
+                    action_id = str(uuid.uuid4())
+                    assert host.request(route + "/actions", {"id": action_id, "action": action, "data": data})["accepted"]
+                    def ready():
+                        events = [row["event"] for row in host.request(route + "/events")["events"]]
+                        return any(event(item) for item in events) and any(
+                            item.get("id") == action_id and item.get("type") == "response" for item in events)
+                    wait_for(ready, action)
             process, pid = launch(exe, [], name, workspace, env)
             try:
                 hwnd = wait_for(lambda: find_window(desktop, pid), "native window on inactive Win32 desktop")
@@ -117,7 +140,7 @@ def main():
                 worker, _ = launch(powershell, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                     "-File", str(script), "-Window", str(hwnd), "-BaseUrl", f"http://127.0.0.1:{model.server_port}/fixture-catalog",
                     "-AccountLabel", account["label"], "-ReviewFile", review_file.name,
-                    "-OutputFile", str(output)], name, workspace, env)
+                    "-OutputFile", str(output), *(["-TranscriptOnly"] if args.transcript else [])], name, workspace, env)
                 try:
                     assert win32event.WaitForSingleObject(worker, 120000) == win32con.WAIT_OBJECT_0, "UI Automation timed out"
                     result = output.read_text(encoding="utf-8-sig").strip()
@@ -125,7 +148,8 @@ def main():
                     print(result, flush=True)
                 finally:
                     close_process(worker)
-                assert host.request("/v1/providers/accounts", account_query) == {"accounts": []}
+                if not args.transcript:
+                    assert host.request("/v1/providers/accounts", account_query) == {"accounts": []}
                 assert review_file.read_text(encoding="utf-8") == "Modified fixture line\n"
                 assert input_desktop_name() == original_input
                 win32gui.PostMessage(hwnd, win32con.WM_CLOSE, 0, 0)

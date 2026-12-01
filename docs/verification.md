@@ -156,9 +156,12 @@ node tests/mobile_transcript_e2e.cjs
 ```powershell
 py -3 -m pip install pywin32==312
 py -3 -B tests/native_providers_e2e.py <portable-omp-gui.exe> <pinned-omp.exe>
+py -3 -B tests/native_providers_e2e.py <portable-omp-gui.exe> <pinned-omp.exe> --transcript
 ```
 
 Run under a logged-in Windows user in a session that can create desktop objects and use UI Automation. The test uses the bundled Windows PowerShell, Git for Windows and a disposable OMP profile. It compares the input desktop name before and after. On Windows 11 Pro x64 build 26300 the fixture verified the native workspace and review disclosure actions and the Stored OMP accounts toggle.
+
+The transcript run uses real OMP output from an MCP connection check and `/mcp help` in the same session. It exercises both disclosures independently, opens the peer's shared draft during a conflict, and selects the peer's version.
 
 ## Native large history
 

@@ -117,7 +117,7 @@ impl Desktop {
         }
         if let Some(result) = &transcript.mcp_result {
             egui::CollapsingHeader::new("MCP connection check")
-                .id_salt(session)
+                .id_salt((session, "mcp-check"))
                 .default_open(true)
                 .show_accessible(ui, |ui| {
                     ScrollArea::vertical()
@@ -135,7 +135,7 @@ impl Desktop {
         }
         if !transcript.command_output.is_empty() {
             egui::CollapsingHeader::new("OMP command output")
-                .id_salt(session)
+                .id_salt((session, "command-output"))
                 .default_open(true)
                 .show_accessible(ui, |ui| {
                     ScrollArea::vertical().max_height(160.0).show(ui, |ui| {

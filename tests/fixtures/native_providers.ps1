@@ -1,4 +1,4 @@
-param([long]$Window, [string]$BaseUrl, [string]$AccountLabel, [string]$ReviewFile, [string]$OutputFile)
+param([long]$Window, [string]$BaseUrl, [string]$AccountLabel, [string]$ReviewFile, [string]$OutputFile, [switch]$TranscriptOnly)
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
@@ -70,6 +70,18 @@ function Wait-Index([bool]$Staged) {
 }
 
 try {
+    if ($TranscriptOnly) {
+        Set-Disclosure 'MCP connection check' $false
+        Set-Disclosure 'OMP command output' $false
+        Set-Disclosure 'MCP connection check' $true
+        Set-Disclosure 'OMP command output' $true
+        Set-Disclosure 'View shared draft' $true
+        Find-Control 'Synthetic peer draft' Text | Out-Null
+        Set-Disclosure 'View shared draft' $false
+        Invoke-Button 'Use shared draft'
+        'PASS native MCP result, command output and conflicting shared draft disclosures' | Set-Content -Encoding UTF8 -LiteralPath $OutputFile
+        exit 0
+    }
     Find-Control 'Edit workspace' Button | Out-Null
     Set-Disclosure 'Synthetic workspace' $false
     Set-Disclosure 'Synthetic workspace' $true
@@ -103,7 +115,7 @@ try {
     Enable-Check 'Remove this credential and disconnect the provider where supported'
     Invoke-Button 'Remove selected credential'
     Find-Control 'OMP removed the stored credential. Refresh the account and model lists.' Text | Out-Null
-    'PASS native workspace and review disclosures, Git stage and unstage, provider discovery and credential removal' | Set-Content -Encoding UTF8 -LiteralPath $OutputFile
+    'PASS native workspace and review disclosures, Git stage and unstage, and provider controls' | Set-Content -Encoding UTF8 -LiteralPath $OutputFile
 } catch {
     $failure = $_ | Out-String
     $nodes = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,
