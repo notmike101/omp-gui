@@ -369,6 +369,7 @@ pub(super) fn show_message(ui: &mut Ui, message: &Message, found: bool) {
         "user" => ("You", MUTED),
         "assistant" => ("OMP", ACCENT),
         "toolResult" => ("Tool result", MUTED),
+        "fileMention" => ("Referenced files", MUTED),
         "" => ("Message", MUTED),
         other => (other, MUTED),
     };
@@ -404,6 +405,8 @@ pub(super) fn show_message(ui: &mut Ui, message: &Message, found: bool) {
         if !message.text.is_empty() {
             detail(ui, "Output", &message.text);
         }
+    } else if message.role == "fileMention" {
+        render::text(ui, &message.text);
     } else {
         render::markdown(ui, &message.text);
     }

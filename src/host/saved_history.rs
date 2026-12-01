@@ -188,6 +188,17 @@ fn saved_branch(bytes: &[u8]) -> Result<Vec<Value>> {
             value => Some(value.as_str().ok_or_else(invalid)?.to_owned()),
         };
         match entry["type"].as_str() {
+            Some("message") if entry["message"]["role"] == "fileMention" => {
+                let files: Vec<_> = entry["message"]["files"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|file| {
+                        Some(json!({"path":file["path"].as_str()?, "skippedReason":file["skippedReason"].as_str()}))
+                    })
+                    .collect();
+                messages.push(json!({"role":"fileMention","files":files}));
+            }
             Some("message")
                 if matches!(
                     entry["message"]["role"].as_str(),

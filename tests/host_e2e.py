@@ -357,6 +357,10 @@ def main():
             assert exported["filename"].endswith(".html") and b"Synthetic answer received." in base64.b64decode(payload)
             assert host.request(base + "/detach", {})["detached"]
             assert host.request(base + "/events")["attached"] is False
+            saved_page = host.request(base + "/saved-history", {"limit": 32})
+            saved_reference, = [message for message in saved_page["messages"] if message["role"] == "fileMention"]
+            assert saved_reference["files"] == [{"path": referenced["path"], "skippedReason": None}]
+            assert "Selected context root reference marker" not in json.dumps(saved_reference)
 
             # A direct OMP process can read the canonical history after GUI detach.
             path = Path(primary_session()["omp_file"])

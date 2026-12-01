@@ -143,7 +143,9 @@ impl Transcript {
             .get("content")
             .or_else(|| update["partial"].get("content"));
         let delta_index = update["contentIndex"].as_u64().unwrap_or(0);
-        if kind != "message_update"
+        if role == "fileMention" {
+            *row = Message::from_wire(message);
+        } else if kind != "message_update"
             || snapshot.is_some_and(|content| {
                 content.as_str().is_some()
                     || content.as_array().is_some_and(|blocks| !blocks.is_empty())
@@ -306,7 +308,31 @@ impl Transcript {
 
 impl Message {
     pub fn from_wire(message: &Value) -> Self {
-        let mut row = Self::from_content(field(message, "role"), &message["content"]);
+        let role = field(message, "role");
+        if role == "fileMention" {
+            let text = message["files"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|file| {
+                    let path = file["path"].as_str()?;
+                    let suffix = match file["skippedReason"].as_str() {
+                        None => "",
+                        Some("tooLarge") => " (contents omitted: too large)",
+                        Some("binary") => " (contents omitted: binary file)",
+                        Some(_) => " (contents omitted)",
+                    };
+                    Some(format!("{path}{suffix}"))
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            return Self {
+                role: role.into(),
+                text,
+                ..Self::default()
+            };
+        }
+        let mut row = Self::from_content(role, &message["content"]);
         row.set_tool_result(message);
         row
     }

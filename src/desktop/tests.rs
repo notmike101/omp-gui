@@ -1,5 +1,5 @@
 use super::api::HostFile;
-use super::transcript::Transcript;
+use super::transcript::{Message, Transcript};
 use serde_json::json;
 
 #[test]
@@ -458,4 +458,17 @@ fn shared_directories_match_the_execution_environment_and_skip_archived_sessions
     assert!(!session.uses_directory("wsl:Ubuntu", "/tmp/fixture"));
     session.archived = true;
     assert!(!session.uses_directory("wsl:Ubuntu", "/tmp/Fixture"));
+}
+#[test]
+fn file_mentions_show_path_and_omissions_from_live_and_saved_messages() {
+    let message = json!({"role":"fileMention","files":[
+        {"path":"C:/fixture/File Ω.txt","content":"already represented by the reference"},
+        {"path":"C:/fixture/large.txt","skippedReason":"tooLarge"},
+        {"path":"C:/fixture/binary.bin","skippedReason":"binary"}
+    ]});
+    let expected = "C:/fixture/File Ω.txt\nC:/fixture/large.txt (contents omitted: too large)\nC:/fixture/binary.bin (contents omitted: binary file)";
+    let mut transcript = Transcript::default();
+    transcript.apply(1, json!({"type":"message_end","message":message}));
+    assert_eq!(transcript.messages[0].text, expected);
+    assert_eq!(Message::from_wire(&message).text, expected);
 }

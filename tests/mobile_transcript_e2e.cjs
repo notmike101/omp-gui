@@ -154,8 +154,10 @@ const server = http.createServer(async (request, response) => {
     const {limit, cursor} = JSON.parse(Buffer.concat(chunks));
     const offset = Number(cursor || 0);
     const next = offset + limit;
-    return reply({source: "saved", messages: messages.slice(offset, next), totalMessages: messages.length,
-      nextCursor: next < messages.length ? String(next) : null});
+    const saved = [...messages.slice(0, 51), {role: "fileMention",
+      files: [{path: "D:/synthetic/Restored Ω.txt", skippedReason: "tooLarge"}]}, ...messages.slice(51)];
+    return reply({source: "saved", messages: saved.slice(offset, next), totalMessages: saved.length,
+      nextCursor: next < saved.length ? String(next) : null});
   }
   return reply({error: "Missing fixture route"}, 404);
 });
@@ -335,6 +337,12 @@ async function main() {
     await result.locator("summary").tap();
     assert.equal(await result.locator("pre").innerText(), "File unavailable");
     emit({type: "command_output", text: "MCP commands\n/mcp test <name>"});
+    emit({type: "message_end", messageId: "file-mention", message: {role: "fileMention",
+      files: [{path: "D:/synthetic/Referenced Ω.txt", content: "fixture-file-body"},
+        {path: "D:/synthetic/binary.bin", skippedReason: "binary"}]}});
+    await page.locator("#messages").getByText(/Referenced Ω\.txt/).waitFor();
+    assert.match(await page.locator("#messages").innerText(), /contents omitted: binary file/);
+    assert.doesNotMatch(await page.locator("#messages").innerText(), /fixture-file-body/);
     const commandText = page.locator("#command-output-text");
     await page.waitForFunction(() => document.getElementById("command-output-text").textContent.includes("/mcp test <name>"));
     await commandText.waitFor();
@@ -403,6 +411,7 @@ async function main() {
     await saved.locator("#history-transcript").getByText(/Synthetic row #49 /).waitFor();
     await saved.getByRole("button", {name: "Next page"}).tap();
     await saved.locator("#history-transcript").getByText(/Synthetic row #50 /).waitFor();
+    await saved.locator("#history-transcript").getByText(/Restored Ω\.txt \(contents omitted: too large\)/).waitFor();
     assert(await saved.locator("#composer").isHidden());
     assert.deepEqual(errors, []);
     console.log("PASS View device browsed saved transcript pages with engine detached");

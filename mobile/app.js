@@ -783,6 +783,16 @@ function contentBlocks(content) {
 
 function wireMessage(message) {
   const {role, content} = message;
+  if (role === "fileMention") {
+    const text = (Array.isArray(message.files) ? message.files : []).flatMap(file => {
+      if (typeof file?.path !== "string") return [];
+      const suffix = file.skippedReason === "tooLarge" ? " (contents omitted: too large)" :
+        file.skippedReason === "binary" ? " (contents omitted: binary file)" :
+        file.skippedReason ? " (contents omitted)" : "";
+      return [file.path + suffix];
+    }).join("\n");
+    return {role, blocks: contentBlocks(text)};
+  }
   return {
     role, blocks: contentBlocks(content),
     tools: Array.isArray(content) ? content.filter(({type}) => type === "toolCall") : [],
@@ -802,7 +812,7 @@ function messageEvent(active, event) {
   }
   const row = active.live.get(key);
   row.streaming = event.type !== "message_end";
-  if (typeof message.content === "string" || message.content?.length || role === "toolResult") {
+  if (typeof message.content === "string" || message.content?.length || role === "toolResult" || role === "fileMention") {
     Object.assign(row, wireMessage({...message, role}));
   } else {
     const index = update.contentIndex ?? 0;
@@ -1687,7 +1697,8 @@ function renderMessages(list, rows) {
     }
     const [name, failed] = row.result || [];
     const title = row.result ? [name || "Tool result", typeof failed === "boolean" ? failed ? "Failed" : "Completed" : ""].filter(Boolean).join(" · ") :
-      row.role === "assistant" ? "OMP" : row.role === "user" ? "You" : row.role || "Message";
+      row.role === "assistant" ? "OMP" : row.role === "user" ? "You" :
+      row.role === "fileMention" ? "Referenced files" : row.role || "Message";
     const [header, body, calls] = article.children;
     if (header.textContent !== title) header.textContent = title;
     body.hidden = !content;
