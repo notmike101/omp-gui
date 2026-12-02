@@ -73,6 +73,14 @@ class SyntheticModel(http.server.BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
+        if any("Android stream probe" in json.dumps(m.get("content")) for m in messages[-2:] if m["role"] == "user"):
+            import time
+            for i in range(60):
+                chunk = {"index": 0, "delta": {"content": f"Stream{i} "}, "finish_reason": None}
+                self.wfile.write(("data: " + json.dumps({"choices": [chunk]}) + "\n\n").encode())
+                self.wfile.flush()
+                time.sleep(0.3)
+            delta, reason = {}, "stop"
         for choice in (
             {"index": 0, "delta": delta, "finish_reason": None},
             {"index": 0, "delta": {}, "finish_reason": reason},

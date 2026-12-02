@@ -12,7 +12,7 @@ This is the 0.1.0 preview. See [capabilities and acceptance](docs/capabilities.m
 4. For an existing OMP profile, use its configured model or enter a `provider/model` selector. For first run, open **Host → Providers** for a custom OpenAI-compatible endpoint or choose **Host → Provider sign-in** to run upstream `omp login` in the selected environment. Credentials entered for a custom provider are saved in OMP's native user config. [Provider setup and storage](docs/providers.md)
 5. Use **Host → Shut down host** to see and confirm which sessions and terminals will stop. Use session **Detach engine** before opening that same OMP history in the CLI.
 
-Remote access is opt-in. Use [HTTPS on a private LAN](docs/remote.md#private-lan-with-caddy) to pair an Android browser without a VPN. The host binds locally and the browser needs an authorized device session. [Remote acceptance record](docs/remote-acceptance.md)
+Remote access is opt-in. Pair the [native Android client](docs/android.md) or the browser over [HTTPS on a private LAN](docs/remote.md#private-lan-with-caddy). Both use the same desktop-approved permissions. [Browser acceptance record](docs/remote-acceptance.md)
 
 This build runs OMP on Windows. Saved WSL roots and sessions appear as unavailable references. Their files and OMP histories stay on disk. The prior WSL-enabled preview is preserved on [archive/wsl](https://github.com/notmike101/omp-gui/tree/archive/wsl).
 

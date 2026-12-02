@@ -152,6 +152,10 @@ class Proxy(http.server.BaseHTTPRequestHandler):
             return
         headers = {key:self.headers[key] for key in ('Cookie','Origin','Content-Type','Accept') if key in self.headers}
         headers.update({'Host':authority,'X-Forwarded-Proto':'https'})
+        stale = root / "stale-event-epoch"
+        if "/events?" in self.path and stale.exists():
+            stale.unlink()
+            self.path = self.path.split("?")[0] + "?after=0&epoch=00000000-0000-0000-0000-000000000000"
         with closing(BufferedFixtureConnection('127.0.0.1', remote_port, timeout=12)) as conn:
             try:
                 conn.request(self.command,self.path,body=self.rfile.read(length) if length else None,headers=headers)
@@ -161,6 +165,11 @@ class Proxy(http.server.BaseHTTPRequestHandler):
                 print(f"Fixture proxy upstream error: {type(error).__name__} ({error.errno})", flush=True)
                 self.send_error(502)
                 return
+        lost_ack = root / "drop-action-ack"
+        if self.path.endswith("/actions") and res.status == 200 and lost_ack.exists():
+            lost_ack.unlink()
+            self.close_connection = True
+            return
         self.send_response(res.status)
         for key, value in res.getheaders():
             if key.lower() not in {'connection','transfer-encoding','content-length','server','date'}:
