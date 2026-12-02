@@ -1,0 +1,19 @@
+<!doctype html>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src file: 'unsafe-inline'; style-src file: 'unsafe-inline'">
+<link rel="stylesheet" href="xterm.css">
+<body style="background:black;margin:0"><div id="screen"></div>
+<script src="xterm.js"></script>
+<script>
+const term = new Terminal({cols:60, rows:18, fontSize:10, scrollback:1000, screenReaderMode:true});
+term.open(document.getElementById("screen"));
+let pending = "";
+term.onData(text => pending += text);
+function render(bytes, gap) {
+    if (gap) term.reset();
+    if (bytes.length) term.write(new Uint8Array(bytes));
+    const input = pending;
+    pending = "";
+    return input;
+}
+</script>
