@@ -292,7 +292,7 @@ fun Main.App() {
         }
     }
     Column(Modifier.safeDrawingPadding().imePadding().padding(horizontal = 14.dp)) {
-        val warning = d.network.ifEmpty { d.error }
+        val warning = if (peer == null) d.error else d.network.ifEmpty { d.error }
         if (warning.isNotEmpty())
             Text(
                 warning,
