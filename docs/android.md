@@ -40,7 +40,7 @@ To include the negative trust test, run another fixture in a separate scratch di
 
 December 2, 2026 · Android 17 emulator, API 37, x86-64, 16 KiB pages · Windows host from `2e798d1` · real OMP 19.3.0 with a synthetic OpenAI-compatible provider. The desktop-side race used the local desktop API. The harness compared canonical OMP messages across a normal Windows window close and reopen. It did not inspect rendered desktop pixels.
 
-The installed APK and local handoff copy both hash to `c3b2a9f2e00da938625168dac87975d32005aa21c3e79f0eec8bc6bf1c0bcc3a` (SHA-256). Android source revision `e72caa8`. APK v2 signature verified with the Android Debug certificate. Two local unit tests passed. Lint reported 0 errors and 11 warnings. The existing Windows LAN regression also passed. No physical handset was connected.
+The installed 0.2 APK and local handoff copy both hash to `bfb224af96723289868ae649c4777c5a8549141fe2fb5b4d44ce9ee3883df100` (SHA-256). Android source revision `e19003a`. APK v2 signature verified with the Android Debug certificate. Two local unit tests passed. Lint reported 0 errors and 11 warnings. The existing Windows LAN regression passed during the 0.1 handoff. No physical handset was connected.
 
 | Area | Exercised on Android over LAN HTTPS | Other implemented controls, awaiting integration coverage |
 | --- | --- | --- |
@@ -57,8 +57,12 @@ The installed APK and local handoff copy both hash to `c3b2a9f2e00da938625168dac
 - Session controls take explicit queue, entry and subagent identifiers. Results and management inventory use selectable structured text. Dedicated graphical history trees, automatic draft sync, subagent pagination and a separate event inspector are absent.
 - HTML forms support named text fields, selections, checkboxes, radio buttons, read-only values, required fields and numeric bounds. Browser pattern/step validation, multiple-select form fields and custom HTML layout are absent.
 - Images use the Android picker and a shared 680 KiB budget across up to four files. Oversize images convert to JPEG. Direct camera attachment and inline image previews are absent.
-- Git uses unified diffs. The terminal uses a fixed 60 × 18 grid. Split diff, dynamic PTY resize and selecting a model when starting an OMP terminal are absent.
+- Git uses unified diffs. The terminal fits its columns to the display and resizes the Windows PTY. Its display area is 246 dp high. Split diff and selecting a model when starting an OMP terminal are absent.
 - The app keeps one paired host at a time. Unsent local text and attachments do not survive process death. A device needs View for workspace selection. Approval, granting scopes and revoking other devices remain desktop operations.
+
+## Foreground review
+
+Version 0.2 was reviewed on a visible Android Studio emulator using disposable sessions. The review covered the software keyboard in both orientations, a pending reply, tool details, light and dark themes, file preview, Git review and actual PowerShell output. The terminal reported 14 rows and changed from 41 to 90 columns on rotation. The LAN harness also checks that PowerShell has more than five rows. The final run denied the website and all routes outside the v1 API at the disposable HTTPS proxy.
 
 ## Handset check
 
