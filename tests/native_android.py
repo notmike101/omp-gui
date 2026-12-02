@@ -205,7 +205,7 @@ def files():
     assert any("check.txt" in t for t, b in screen())
     switch("Chat", "Review")
     tap("check.txt")
-    tap("stage")
+    tap("Stage")
     tap("Confirm")
     w = local("workspaces")[0]
     route = "workspaces/" + w["id"] + "/roots/" + w["roots"][0]["id"] + "/review"
@@ -216,7 +216,7 @@ def files():
         tap("Changes")
         if "Android review marker" not in local(route)["staged"]:
             tap("check.txt")
-            tap("stage")
+            tap("Stage")
             tap("Confirm")
         locate("check.txt A")
     assert "Android review marker" in local(route)["staged"]
@@ -227,16 +227,16 @@ def terminal():
     switch("Review", "Terminal")
     tap("Start")
     tap("Confirm")
-    tap("Terminal input", "echo AndroidMarker")
+    tap("Terminal input", "echo ([Console]::WindowHeight -gt 5)")
     tap("Enter")
     tap("Terminal input", "exit")
     tap("Enter")
     locate("Exited 0")
     record = local("terminals")[0]
     output = bytes(local("terminals/" + record["id"])["bytes"])
-    assert b"AndroidMarker" in output
+    assert b"True" in output, "PowerShell must have room for multiple rows"
     tap("Remove terminal")
-    print("PASS PowerShell input, marker, exit and removal")
+    print("PASS PowerShell input, window height, exit and removal")
 
 
 def account():

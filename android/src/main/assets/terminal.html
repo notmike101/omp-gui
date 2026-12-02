@@ -2,11 +2,16 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src file: 'unsafe-inline'; style-src file: 'unsafe-inline'">
 <link rel="stylesheet" href="xterm.css">
-<body style="background:black;margin:0"><div id="screen"></div>
+<body style="background:#111520;margin:8px"><div id="screen" style="height:230px"></div>
 <script src="xterm.js"></script>
+<script src="addon-fit.js"></script>
 <script>
-const term = new Terminal({cols:60, rows:18, fontSize:10, scrollback:1000, screenReaderMode:true});
-term.open(document.getElementById("screen"));
+const term = new Terminal({cols:60, rows:18, fontSize:13, theme:{background:"#111520", foreground:"#eef0fa"}, scrollback:1000, screenReaderMode:true});
+const surface = document.getElementById("screen");
+const fit = new FitAddon.FitAddon();
+term.loadAddon(fit);
+term.open(surface);
+new ResizeObserver(() => fit.fit()).observe(surface);
 let pending = "";
 term.onData(text => pending += text);
 function render(bytes, gap) {
@@ -14,6 +19,6 @@ function render(bytes, gap) {
     if (bytes.length) term.write(new Uint8Array(bytes));
     const input = pending;
     pending = "";
-    return input;
+    return {input, cols:term.cols, rows:term.rows};
 }
 </script>

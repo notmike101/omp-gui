@@ -5,11 +5,16 @@ import android.webkit.WebView
 import androidx.activity.compose.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.*
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.*
@@ -24,7 +29,18 @@ fun Confirm(d: Desk, label: String, detail: String = "", task: suspend () -> Uni
             onDismissRequest = { open = false },
             title = { Text(label) },
             text = {
-                Text(d.target + "\n" + detail, Modifier.verticalScroll(rememberScrollState()))
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (detail.isNotBlank())
+                        Text(detail, style = MaterialTheme.typography.titleSmall)
+                    Text(d.api.origin)
+                    Text(d.workspace.s("project") + " · " + d.workspace.s("name"))
+                    Text(d.root.s("path"))
+                    if (d.session.has("id"))
+                        Text(d.session.s("name") + " · " + d.session.s("id").take(8))
+                }
             },
             confirmButton = {
                 Button({
@@ -115,7 +131,7 @@ fun Browse(d: Desk) {
             TextButton({ load(path.substringBeforeLast('/', "")) }) { Text("Up") }
         TextButton({ load(path) }) { Text("Reload") }
     }
-    Text(path.ifEmpty { data.s("branch") })
+    if (path.isNotEmpty() || git) Heading(path.ifEmpty { "Branch · " + data.s("branch") })
     if (data.optBoolean("truncated")) Text("Partial result")
     if (!git && path.isEmpty()) {
         Field("Search this root", query) { query = it }
@@ -125,9 +141,17 @@ fun Browse(d: Desk) {
     }
     val entries = data.rows(if (git) "files" else "entries") + data.rows("matches")
     entries.forEach { row ->
-        TextButton({ load(row.s("path")) }) {
-            Text(row.s("path") + " " + row.s("index") + row.s("worktree") + " " + row.s("text"))
-        }
+        val status = (row.s("index") + row.s("worktree")).trim()
+        val subtitle =
+            if (!git) row.s("text").ifBlank { if (row.optBoolean("directory")) "Folder" else "" }
+            else
+                when {
+                    status == "??" -> "Untracked"
+                    row.s("index").isBlank() -> "Unstaged"
+                    row.s("worktree").isBlank() -> "Staged"
+                    else -> "Index and working tree"
+                }
+        ListRow((row.s("path") + " " + status).trim(), subtitle) { load(row.s("path")) }
     }
     if (!git) {
         if (data.has("omp_mention") && d.session.has("id") && d.can("session_actions"))
@@ -141,7 +165,7 @@ fun Browse(d: Desk) {
             Confirm(d, "Open on Windows", path) {
                 d.api.call("${d.base}/editor", obj("path" to path, "line" to 1))
             }
-        Read(data.s("text"))
+        if (data.has("text")) Panel { Read(data.s("text")) }
     } else if (path.isNotEmpty()) {
         val file = data.optJSONObject("file") ?: return
         val status = file.s("index") + file.s("worktree")
@@ -171,7 +195,11 @@ fun Browse(d: Desk) {
                     )
                     .filter { it.second }
                     .forEach { (kind, _) ->
-                        Confirm(d, kind, path + " · " + labels[index]) {
+                        Confirm(
+                            d,
+                            kind.replaceFirstChar { it.uppercase() },
+                            path + " · " + labels[index],
+                        ) {
                             data =
                                 d.api.call(
                                     base,
@@ -188,7 +216,8 @@ fun Browse(d: Desk) {
                     }
             }
         }
-        Read("Working tree\n" + data.s("diff") + "\nIndex\n" + data.s("staged"))
+        Diff("Working tree", data.s("diff"))
+        Diff("Index", data.s("staged"))
     }
 }
 
@@ -221,8 +250,15 @@ fun Terminal(d: Desk) {
     var provider by remember { mutableStateOf("") }
     if (type == "provider-login") Field("Provider", provider) { provider = it }
     Bar {
-        Pick(type, types) { type = types[it] }
-        Confirm(d, "Start", type + " " + provider) {
+        fun label(type: String) =
+            when (type) {
+                "powershell" -> "PowerShell"
+                "omp" -> "OMP"
+                "resume" -> "Resume session"
+                else -> "Provider login"
+            }
+        Pick(label(type), types.map(::label)) { type = types[it] }
+        Confirm(d, "Start", label(type) + " " + provider) {
             val body = if (type == "resume") obj("session_id" to d.session.s("id")) else d.ids()
             body.put("id", id()).put("cols", 60).put("rows", 18)
             if (type == "provider-login" && provider.isNotBlank())
@@ -261,6 +297,7 @@ fun Terminal(d: Desk) {
         }
         LaunchedEffect(view) {
             var cursor = 0L
+            var size: Pair<Int, Int>? = null
             while (isActive && exit.isEmpty()) {
                 try {
                     val p = peer.call("$path?after=$cursor")
@@ -274,9 +311,20 @@ fun Terminal(d: Desk) {
                     val reply = drained.await()
                     if (reply != "null") {
                         cursor = p.getLong("cursor")
-                        val typed = JSONTokener(reply).nextValue().toString()
+                        val render = JSONObject(reply)
+                        val typed = render.s("input")
+                        val dimensions = render.getInt("cols") to render.getInt("rows")
                         if (p.optBoolean("closed")) exit = p.s("exit_code")
-                        else if (typed.isNotEmpty()) input(typed)
+                        else {
+                            if (typed.isNotEmpty()) input(typed)
+                            if (dimensions != size) {
+                                peer.call(
+                                    "$path/resize",
+                                    obj("cols" to dimensions.first, "rows" to dimensions.second),
+                                )
+                                size = dimensions
+                            }
+                        }
                     }
                 } catch (e: Exception) {
                     if (peer === d.host) d.error = d.explain(e)
@@ -321,6 +369,57 @@ fun Terminal(d: Desk) {
             }) {
                 Text("Remove terminal")
             }
+        }
+    }
+}
+
+@Composable
+private fun Panel(content: @Composable () -> Unit) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        shape = MaterialTheme.shapes.medium,
+    ) {
+        Column(Modifier.fillMaxWidth().padding(12.dp)) { content() }
+    }
+}
+
+@Composable
+private fun Diff(title: String, patch: String) {
+    if (patch.isEmpty()) return
+    Heading(title)
+    val palette = MaterialTheme.colorScheme
+    val added = if (isSystemInDarkTheme()) Color(0xff80e4c2) else Color(0xff006546)
+    var full by remember(patch) { mutableStateOf(false) }
+    val text =
+        remember(patch, palette, added, full) {
+            buildAnnotatedString {
+                for (line in patch.lineSequence()) {
+                    if (!full && line.startsWith("index ")) continue
+                    val color =
+                        when {
+                            line.startsWith("@@") -> palette.primary
+                            line.startsWith("+") -> added
+                            line.startsWith("-") -> palette.error
+                            else -> palette.onSurfaceVariant
+                        }
+                    withStyle(SpanStyle(color = color)) {
+                        append(line)
+                        append("\n")
+                    }
+                }
+            }
+        }
+    Panel {
+        if (patch.contains("\nindex "))
+            TextButton({ full = !full }) {
+                Text(if (full) "Hide object IDs" else "Show object IDs")
+            }
+        SelectionContainer {
+            Text(
+                text,
+                style = MaterialTheme.typography.bodySmall,
+                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+            )
         }
     }
 }

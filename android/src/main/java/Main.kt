@@ -3,13 +3,18 @@ package dev.omp.lan
 import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.*
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.*
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
@@ -20,10 +25,30 @@ import org.json.*
 class Main : ComponentActivity() {
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
         super.onCreate(null)
+        enableEdgeToEdge()
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         setContent {
             MaterialTheme(
-                colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()
+                colorScheme =
+                    if (isSystemInDarkTheme())
+                        darkColorScheme(
+                            primary = Color(0xffb9afff),
+                            surface = Color(0xff111520),
+                            onSurface = Color(0xffeef0fa),
+                            surfaceContainer = Color(0xff202639),
+                            primaryContainer = Color(0xff34305e),
+                            outlineVariant = Color(0xff41485e),
+                        )
+                    else
+                        lightColorScheme(
+                            primary = Color(0xff5043ad),
+                            surface = Color(0xfff4f6fc),
+                            onSurface = Color(0xff192237),
+                            surfaceContainer = Color.White,
+                            primaryContainer = Color(0xffe6e3ff),
+                            onSurfaceVariant = Color(0xff495770),
+                            outlineVariant = Color(0xffd1d7e6),
+                        )
             ) {
                 Surface(Modifier.fillMaxSize()) { App() }
             }
@@ -37,13 +62,27 @@ class Main : ComponentActivity() {
 }
 
 @Composable
-fun Field(label: String, value: String, secret: Boolean = false, change: (String) -> Unit) {
+fun Field(
+    label: String,
+    value: String,
+    secret: Boolean = false,
+    lines: Int = 6,
+    minLines: Int = 1,
+    change: (String) -> Unit,
+) {
     OutlinedTextField(
         value,
         change,
         Modifier.fillMaxWidth(),
         label = { Text(label) },
-        maxLines = 6,
+        maxLines = lines,
+        minLines = minLines,
+        shape = RoundedCornerShape(14.dp),
+        colors =
+            OutlinedTextFieldDefaults.colors(
+                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+            ),
         visualTransformation =
             if (secret) PasswordVisualTransformation() else VisualTransformation.None,
         keyboardOptions =
@@ -310,35 +349,48 @@ fun Main.App() {
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Spacer(Modifier.height(20.dp))
-                Text("Connect to OMP", style = MaterialTheme.typography.headlineMedium)
+                Text(
+                    "Connect to OMP",
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold,
+                )
                 Text(
                     "On Windows, open Host → Pair a device. Check the HTTPS address before connecting."
                 )
                 Field("Invitation or HTTPS address", link) { link = it }
-                Bar {
-                    Button({
-                        d.run {
-                            val invitation = invitation(link)
-                            val next = Host(invitation.first)
-                            next.call(
-                                "remote/pairing",
-                                obj(
-                                    "name" to android.os.Build.MODEL,
-                                    "challenge" to invitation.second,
-                                ),
-                            )
-                            d.saved = obj("origin" to next.origin, "cookie" to next.cookie)
-                            d.vault.save(d.saved)
-                            d.host = next
-                        }
-                    }) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        {
+                            d.run {
+                                val invitation = invitation(link)
+                                val next = Host(invitation.first)
+                                next.call(
+                                    "remote/pairing",
+                                    obj(
+                                        "name" to android.os.Build.MODEL,
+                                        "challenge" to invitation.second,
+                                    ),
+                                )
+                                d.saved = obj("origin" to next.origin, "cookie" to next.cookie)
+                                d.vault.save(d.saved)
+                                d.host = next
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                        enabled = link.isNotBlank() && !d.busy,
+                    ) {
                         Text("Connect")
                     }
-                    OutlinedButton({
-                        scan.launch(
-                            ScanOptions().setDesiredBarcodeFormats("QR_CODE").setBeepEnabled(false)
-                        )
-                    }) {
+                    OutlinedButton(
+                        {
+                            scan.launch(
+                                ScanOptions()
+                                    .setDesiredBarcodeFormats("QR_CODE")
+                                    .setBeepEnabled(false)
+                            )
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) {
                         Text("Scan QR")
                     }
                 }
@@ -363,16 +415,86 @@ fun Main.App() {
                         .filter { d.can(it.second) }
                         .map { it.first } + "Device"
                 if (d.tab !in tabs) d.tab = "Device"
-                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                    Pick(d.tab, tabs) { if (!d.busy) d.tab = tabs[it] }
+                val choosing = d.tab == "Chat" && !d.session.has("id")
+                val title = if (choosing) "Sessions" else d.tab
+                val palette = MaterialTheme.colorScheme
+                var details by remember { mutableStateOf(false) }
+                val typing =
+                    WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) >
+                        0
+                val compact =
+                    typing &&
+                        androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 500
+                if (compact)
                     Text(
-                        d.target,
-                        Modifier.clickable { if (!d.busy && d.can("view")) d.tab = "Sessions" }
-                            .padding(start = 8.dp),
-                        style = MaterialTheme.typography.labelSmall,
+                        d.session.s("name").ifEmpty { title } +
+                            " · " +
+                            peer.origin.removePrefix("https://") +
+                            " · " +
+                            d.workspace.s("name") +
+                            " · " +
+                            d.root.s("path"),
+                        Modifier.fillMaxWidth()
+                            .clickable { details = true }
+                            .padding(vertical = 1.dp),
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                }
-                HorizontalDivider()
+                else
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                    ) {
+                        Column(
+                            Modifier.weight(1f).clickable { details = true }.padding(end = 8.dp)
+                        ) {
+                            Text(
+                                d.session.s("name").ifEmpty {
+                                    d.workspace.s("name").ifEmpty { "OMP GUI" }
+                                },
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                peer.origin.removePrefix("https://") +
+                                    if (d.session.has("id")) " · " + d.session.s("id").take(8)
+                                    else "",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Pick(title, tabs) { if (!d.busy) d.tab = tabs[it] }
+                    }
+                if (!typing && d.root.has("id"))
+                    Text(
+                        (if (d.session.has("id")) d.workspace.s("name")
+                        else d.workspace.s("project")) + " · " + d.root.s("path"),
+                        Modifier.fillMaxWidth().clickable { details = true }.padding(bottom = 8.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                if (details)
+                    AlertDialog(
+                        onDismissRequest = { details = false },
+                        title = { Text("Current connection") },
+                        text = { Read(d.target) },
+                        confirmButton = {
+                            TextButton({
+                                details = false
+                                if (d.can("view") && !d.busy) d.tab = "Sessions"
+                            }) {
+                                Text(if (d.can("view")) "Change session" else "Close")
+                            }
+                        },
+                    )
+                HorizontalDivider(color = palette.outlineVariant)
                 BackHandler(d.tab != "Chat" && d.can("view")) { if (!d.busy) d.tab = "Chat" }
                 key(d.base, d.route) {
                     when {
@@ -403,7 +525,7 @@ fun Main.App() {
 
 @Composable
 fun WorkspaceEditor(d: Desk) {
-    val options = listOf("Workspaces", "Register paths", "Edit registration")
+    val options = listOf("Edit workspace", "Register paths", "Edit registration")
     var index by remember { mutableIntStateOf(0) }
     Pick(options[index], options) { index = it }
     if (index == 0) return
@@ -468,25 +590,29 @@ fun Sessions(d: Desk) {
             }
             TextButton({ d.run { d.refresh() } }) { Text("Refresh") }
         }
+        Heading("Sessions")
         var search by remember { mutableStateOf("") }
         if (d.sessions.size > 5) Field("Filter sessions", search) { search = it }
         d.sessions
             .filter { it.s("name").contains(search, true) }
             .sortedByDescending { it.optBoolean("pinned") }
             .filter { it.s("root_id") == d.root.s("id") }
-            .forEach {
-                TextButton({
+            .forEach { row ->
+                ListRow(
+                    row.s("name"),
+                    listOf(
+                            row.s("id").take(8),
+                            if (row.optBoolean("archived")) "Archived" else "",
+                            if (row.optBoolean("pinned")) "Pinned" else "",
+                        )
+                        .filter { it.isNotEmpty() }
+                        .joinToString(" · "),
+                    row.s("id") == d.session.s("id"),
+                ) {
                     if (!d.busy) {
-                        d.select(d.workspace, d.root, it)
+                        d.select(d.workspace, d.root, row)
                         d.tab = "Chat"
                     }
-                }) {
-                    Text(
-                        it.s("name") +
-                            " · " +
-                            it.s("id").take(8) +
-                            if (it.optBoolean("archived")) " · archived" else ""
-                    )
                 }
             }
         if (d.can("session_actions") && d.session.has("id"))
@@ -499,7 +625,6 @@ fun Sessions(d: Desk) {
                     }
                 }
             }
-        if (d.can("create_workspaces")) WorkspaceEditor(d)
         if (d.can("create_sessions") && d.root.has("id")) {
             var name by remember { mutableStateOf("") }
             var model by remember { mutableStateOf("") }
@@ -533,6 +658,7 @@ fun Sessions(d: Desk) {
                         Text("Include " + it.s("path"))
                     }
                 }
+            Heading("New session")
             Field("Session name", name) { name = it }
             Field("Provider/model (optional)", model) { model = it }
             Bar {
@@ -549,6 +675,50 @@ fun Sessions(d: Desk) {
             histories.forEach {
                 TextButton({ create(it.s("path")) }) { Text(it.s("name") + " " + it.s("path")) }
             }
+        }
+        if (d.can("create_workspaces")) {
+            Spacer(Modifier.height(16.dp))
+            WorkspaceEditor(d)
+        }
+    }
+}
+
+@Composable
+fun Heading(title: String) {
+    Text(
+        title,
+        Modifier.padding(top = 16.dp, bottom = 8.dp),
+        style = MaterialTheme.typography.titleMedium,
+        fontWeight = FontWeight.Bold,
+    )
+}
+
+@Composable
+fun ListRow(title: String, subtitle: String = "", active: Boolean = false, click: () -> Unit) {
+    val palette = MaterialTheme.colorScheme
+    Surface(
+        onClick = click,
+        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+        shape = RoundedCornerShape(14.dp),
+        color = if (active) palette.primaryContainer else palette.surfaceContainer,
+        border = BorderStroke(1.dp, palette.outlineVariant),
+    ) {
+        Row(
+            Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleSmall)
+                if (subtitle.isNotBlank())
+                    Text(
+                        subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+            }
+            Text("›", color = palette.primary, style = MaterialTheme.typography.titleLarge)
         }
     }
 }
