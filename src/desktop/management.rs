@@ -334,6 +334,11 @@ impl ManagementWindow {
                 self.snapshot = Some(value);
                 Ok(())
             }
+            (Operation::Inspect, Err(error))
+                if self.root.is_none() && error == "Host returned HTTP 404" =>
+            {
+                Err("This host needs a selected checkout to manage global settings. Select a checkout in Projects, then reopen Settings and choose Global. To configure OMP before adding a checkout, finish active work, shut down the host in Settings → Host & providers, and launch the GUI beside the updated omp-host.exe.".into())
+            }
             (Operation::Read(mut draft), Ok(value)) => {
                 serde_json::from_value::<ResourceText>(value)
                     .map(|resource| {
@@ -1015,6 +1020,29 @@ fn plugin_toggle(value: &Value) -> &'static str {
 mod tests {
     use super::*;
     use std::sync::mpsc;
+
+    #[test]
+    fn a_missing_global_route_explains_how_to_use_the_existing_host() {
+        let (worker, requests) = api::Worker::disconnected();
+        let mut window = ManagementWindow::default();
+        window.send(&worker, Operation::Inspect);
+        let Request::Http {
+            reply: Reply::Management(id),
+            ..
+        } = requests.try_recv().unwrap()
+        else {
+            panic!("expected a management inspection");
+        };
+        window.apply(&worker, id, Err("Host returned HTTP 404".into()));
+        assert!(
+            window
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("Select a checkout")
+        );
+        assert!(requests.try_recv().is_err());
+    }
 
     #[test]
     fn inventory_search_draws_metadata_and_hides_credential_values() {
