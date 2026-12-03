@@ -244,6 +244,7 @@ pub(super) struct ManagementWindow {
     target: Selection,
     root: Option<api::Root>,
     root_label: String,
+    executable: Option<std::path::PathBuf>,
     open: bool,
     tab: Tab,
     project_scope: bool,
@@ -304,20 +305,21 @@ impl ManagementWindow {
             }
         }
         self.error = None;
-        if worker
-            .send
-            .send(Request::Http {
+        let request = if self.root.is_none() {
+            Request::ProfileSettings {
+                id,
+                executable: self.executable.clone(),
+                edit: body,
+            }
+        } else {
+            Request::Http {
                 reply: Reply::Management(id),
-                path: if self.root.is_none() {
-                    "/v1/management/global".into()
-                } else {
-                    management_path(&self.target, suffix)
-                },
+                path: management_path(&self.target, suffix),
                 query,
                 body,
-            })
-            .is_ok()
-        {
+            }
+        };
+        if worker.send.send(request).is_ok() {
             self.pending = Some((id, operation));
         } else {
             self.error = Some("The host connection worker stopped.".into());
@@ -333,11 +335,6 @@ impl ManagementWindow {
             (Operation::Inspect, Ok(value)) if value.is_object() => {
                 self.snapshot = Some(value);
                 Ok(())
-            }
-            (Operation::Inspect, Err(error))
-                if self.root.is_none() && error == "Host returned HTTP 404" =>
-            {
-                Err("This host needs a selected checkout to manage global settings. Select a checkout in Projects, then reopen Settings and choose Global. To configure OMP before adding a checkout, finish active work, shut down the host in Settings → Host & providers, and launch the GUI beside the updated omp-host.exe.".into())
             }
             (Operation::Read(mut draft), Ok(value)) => {
                 serde_json::from_value::<ResourceText>(value)
@@ -371,7 +368,15 @@ impl ManagementWindow {
         let ctx = ui.ctx().clone();
         let mut next = None;
         let busy = self.pending.is_some();
-        ui.weak(&self.root_label);
+        if let Some(path) = self
+            .snapshot
+            .as_ref()
+            .and_then(|s| s["config_path"].as_str())
+        {
+            ui.weak(path);
+        } else {
+            ui.weak(&self.root_label);
+        }
         ui.horizontal_wrapped(|ui| {
             ui.add_enabled_ui(!busy && self.draft.is_none(), |ui| {
                 for tab in Tab::ALL {
@@ -511,14 +516,10 @@ impl Desktop {
     pub(super) fn open_management(&mut self) {
         self.settings = Some(super::view::SettingsPage::Omp);
         let target = &self.local.view.selected;
-        if self.hello.is_none() || self.connecting {
-            self.error = Some("Connect to the host to manage the selected root.".into());
-            return;
-        }
         if self.management.open && self.management.target == *target {
             return;
         }
-        let root = self.selected_root().cloned();
+        let root = self.connected_management_root().cloned();
         let root_label = root.as_ref().map_or_else(
             || "Windows OMP profile".to_owned(),
             |root| format!("{} · {}", root.environment, root.path),
@@ -527,20 +528,31 @@ impl Desktop {
             target: target.clone(),
             root,
             root_label,
+            executable: self.hello.as_ref().and_then(|h| {
+                (h.engine.version.as_deref() == Some(omp_gui::install::PINNED_VERSION)
+                    && h.engine.error.is_none())
+                .then(|| h.engine.path.as_ref().map(std::path::PathBuf::from))
+                .flatten()
+            }),
             open: true,
             ..ManagementWindow::default()
         };
         self.management.send(&self.worker, Operation::Inspect);
     }
 
+    fn connected_management_root(&self) -> Option<&api::Root> {
+        self.selected_root()
+            .filter(|_| self.hello.is_some() && !self.connecting)
+    }
+
     pub(super) fn validate_management_target(&mut self) {
         if !self.management.open {
             return;
         }
-        if self.hello.is_none()
-            || self.connecting
-            || self.management.target != self.local.view.selected
-            || self.selected_root().map(|r| (&r.path, &r.environment))
+        if self.management.target != self.local.view.selected
+            || self
+                .connected_management_root()
+                .map(|r| (&r.path, &r.environment))
                 != self
                     .management
                     .root
@@ -552,20 +564,10 @@ impl Desktop {
     }
 
     pub(super) fn management_page(&mut self, ui: &mut egui::Ui) {
-        if self.hello.is_none() || self.connecting {
-            ui.label("Connect to the host to view OMP configuration.");
-            if ui
-                .add_enabled(!self.connecting, egui::Button::new("Reconnect"))
-                .clicked()
-            {
-                self.connect();
-            }
-        } else {
-            if !self.management.open {
-                self.open_management();
-            }
-            self.management.show(ui, &self.worker);
+        if !self.management.open {
+            self.open_management();
         }
+        self.management.show(ui, &self.worker);
     }
 
     pub(super) fn apply_management(&mut self, id: Uuid, result: Result<Value, String>) {
@@ -1020,29 +1022,6 @@ fn plugin_toggle(value: &Value) -> &'static str {
 mod tests {
     use super::*;
     use std::sync::mpsc;
-
-    #[test]
-    fn a_missing_global_route_explains_how_to_use_the_existing_host() {
-        let (worker, requests) = api::Worker::disconnected();
-        let mut window = ManagementWindow::default();
-        window.send(&worker, Operation::Inspect);
-        let Request::Http {
-            reply: Reply::Management(id),
-            ..
-        } = requests.try_recv().unwrap()
-        else {
-            panic!("expected a management inspection");
-        };
-        window.apply(&worker, id, Err("Host returned HTTP 404".into()));
-        assert!(
-            window
-                .error
-                .as_deref()
-                .unwrap()
-                .contains("Select a checkout")
-        );
-        assert!(requests.try_recv().is_err());
-    }
 
     #[test]
     fn inventory_search_draws_metadata_and_hides_credential_values() {

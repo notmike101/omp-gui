@@ -187,6 +187,30 @@ pub struct Management {
     fixture: Option<PathBuf>,
 }
 
+/// Read or update the native user's OMP profile without a host or project cwd.
+pub fn local_profile_settings(omp: PathBuf, edit: Option<Value>) -> io::Result<Value> {
+    let cwd = Scratch(std::env::temp_dir().join(format!("omp-gui-profile-{}", Uuid::new_v4())));
+    fs::create_dir(&cwd.0)?;
+    let management = Management::new(omp, cwd.0.clone())?;
+    profile_settings(&management, edit)
+}
+
+fn profile_settings(management: &Management, edit: Option<Value>) -> io::Result<Value> {
+    if let Some(body) = edit {
+        let edit: ConfigEdit = serde_json::from_value(body).map_err(|e| invalid(&e.to_string()))?;
+        if edit.scope != Scope::User || !matches!(edit.kind, ConfigKind::Setting | ConfigKind::Role)
+        {
+            return Err(invalid("Choose a global setting or model role"));
+        }
+        management.edit_config(edit)?;
+        return Ok(json!({"ok":true}));
+    }
+    let mut inventory = management.global_settings()?;
+    let dir = management.directory(Scope::User)?;
+    inventory["config_path"] = json!(settings_path(&dir, Scope::User, false)?);
+    Ok(inventory)
+}
+
 impl Management {
     pub fn new(omp: PathBuf, cwd: PathBuf) -> io::Result<Self> {
         if !omp.is_absolute() || !omp.is_file() {
@@ -1478,4 +1502,33 @@ fn real_omp_management_fixture() {
             .unwrap()["value"],
         false
     );
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires the installed OMP executable; all configuration is isolated in a temporary profile"]
+fn native_profile_edits_without_workspace_or_host() {
+    let temp = tempfile::tempdir().unwrap();
+    let profile = temp.path().join("home");
+    fs::create_dir_all(profile.join("agent")).unwrap();
+    let config = profile.join("agent/config.yml");
+    fs::write(&config, "autoResume: false\n").unwrap();
+    let exe = std::env::var_os("OMP_GUI_MANAGEMENT_ENGINE").unwrap();
+    let mut management = Management::new(exe.into(), temp.path().into()).unwrap();
+    management.fixture = Some(profile);
+    let snapshot = profile_settings(&management, None).unwrap();
+    assert_eq!(
+        PathBuf::from(snapshot["config_path"].as_str().unwrap())
+            .canonicalize()
+            .unwrap(),
+        config.canonicalize().unwrap()
+    );
+    let write =
+        json!({"scope":"user","kind":"setting","key":"autoResume","value":true,"confirmed":true});
+    profile_settings(&management, Some(write)).unwrap();
+    assert_eq!(
+        profile_settings(&management, None).unwrap()["settings"]["user"]["autoResume"]["value"],
+        true
+    );
+    assert!(!temp.path().join(".omp").exists());
 }

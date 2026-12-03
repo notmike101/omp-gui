@@ -216,17 +216,13 @@ fn settings_opens_from_both_layouts_and_returns_to_the_draft() {
 #[test]
 fn global_configuration_is_available_without_a_checkout() {
     let (mut app, requests) = fixture(egui::Context::default(), "empty", state::Theme::Light);
+    app.hello = None;
     click(&mut app, "Settings");
     frame(&mut app, vec![]);
     let id = requests
         .try_iter()
         .find_map(|r| match r {
-            Request::Http {
-                reply: Reply::Management(id),
-                path,
-                body: None,
-                ..
-            } if path == "/v1/management/global" => Some(id),
+            Request::ProfileSettings { id, edit: None, .. } => Some(id),
             _ => None,
         })
         .unwrap();
@@ -238,12 +234,10 @@ fn global_configuration_is_available_without_a_checkout() {
     click(&mut app, "On");
     click(&mut app, "Review save");
     click(&mut app, "Confirm and apply");
-    assert!(
-        requests
-            .try_iter()
-            .any(|r| matches!(r, Request::Http {path, body:Some(body), ..}
-        if path == "/v1/management/global" && body["scope"] == "user" && body["value"] == true))
-    );
+    assert!(requests.try_iter().any(
+        |r| matches!(r, Request::ProfileSettings {edit:Some(body), ..}
+        if body["scope"] == "user" && body["value"] == true)
+    ));
 }
 
 #[test]
