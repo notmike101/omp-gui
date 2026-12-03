@@ -1,3 +1,4 @@
 <resources>
+    <color name="launcher">#B4C7FF</color>
     <style name="OmpTheme" parent="@android:style/Theme.Material.Light.NoActionBar" />
 </resources>

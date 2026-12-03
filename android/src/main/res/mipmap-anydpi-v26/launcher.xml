@@ -1,0 +1,9 @@
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/launcher" />
+    <foreground>
+        <inset android:drawable="@drawable/terminal" android:inset="23%" />
+    </foreground>
+    <monochrome>
+        <inset android:drawable="@drawable/terminal" android:inset="23%" />
+    </monochrome>
+</adaptive-icon>

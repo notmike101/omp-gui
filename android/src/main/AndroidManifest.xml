@@ -1,7 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-feature android:name="android.hardware.camera" android:required="false"/>
-    <application android:label="OMP GUI" android:allowBackup="false" android:networkSecurityConfig="@xml/network" android:theme="@style/OmpTheme">
+    <application android:icon="@mipmap/launcher" android:label="OMP GUI" android:allowBackup="false" android:networkSecurityConfig="@xml/network" android:theme="@style/OmpTheme">
         <activity android:name=".Main" android:exported="true" android:configChanges="uiMode|orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden" android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>

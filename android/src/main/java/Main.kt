@@ -664,7 +664,7 @@ fun Sessions(d: Desk) {
         if (d.can("create_sessions") && d.root.has("id"))
             ExtendedFloatingActionButton(
                 onClick = { sheet = "New session" },
-                icon = { Symbol(R.drawable.add) },
+                icon = { Symbol(R.drawable.add, "New session") },
                 text = { Text("New session") },
                 modifier = Modifier.align(Alignment.BottomEnd).padding(bottom = 16.dp),
             )
