@@ -7,7 +7,7 @@ Install the test APK with `adb install -r omp-debug.apk` or open the transferred
 1. Follow [Windows LAN HTTPS setup](remote.md) for the separate remote listener and reverse proxy. Set the origin to the Windows LAN address or DNS name and HTTPS port. The certificate SAN must cover that exact address. Keep the desktop Bearer listener on loopback.
 2. Use a system-trusted certificate or copy **only the public CA certificate** to the phone. Compare its SHA-256 fingerprint with the workstation copy over a trusted channel. In Android Settings, search for **Install a certificate**, choose **CA certificate**, and select the verified file. This adds trust for other apps that accept user CAs too. Remove disposable CAs after testing.
 3. On the same Wi-Fi, open **Host → Pair a device** on Windows. Scan the QR in OMP GUI or paste its invitation. Check the address and tap **Connect**. Compare the eight-character code and enter it on Windows. Grant View to browse, Session Actions to send, and only the additional scopes needed. Terminal allows commands under the Windows account.
-4. Choose the project/workspace and root, then the session. Touch the target at the top to change it. The menu beside it opens the other tools. **Device** shows the lease and permissions and can sign out. Approval and permission grants are desktop-only.
+4. Choose the project/workspace and root, then the session. Tap the title to review the full host, workspace, root and session. **Sessions**, **Chat** and **Files** are in the navigation bar. **More** opens the other tools. The chat overflow menu includes History, Controls and Stop during an active turn. The plus button in the composer opens attachments and turn modes. **Device** shows the lease and permissions and can sign out. Approval and permission grants are desktop-only.
 
 Android uses normal certificate and hostname checks with system and user trust anchors. It follows no redirects. Only the origin, pairing/lease cookie, selection IDs and unresolved action fingerprints/UUIDs go into AES-GCM encrypted preferences under an Android Keystore key. Transcript, attachments and unsaved text are transient. Use **Controls → Save draft** for an explicit revision-checked host copy. HTML export writes to a document you select. The terminal uses the repository's bundled xterm renderer in a network-blocked local WebView. All host calls and controls run in Kotlin.
 
@@ -40,7 +40,7 @@ To include the negative trust test, run another fixture in a separate scratch di
 
 December 2, 2026 · Android 17 emulator, API 37, x86-64, 16 KiB pages · Windows host from `2e798d1` · real OMP 19.3.0 with a synthetic OpenAI-compatible provider. The desktop-side race used the local desktop API. The harness compared canonical OMP messages across a normal Windows window close and reopen. It did not inspect rendered desktop pixels.
 
-The installed 0.2 APK and local handoff copy both hash to `bfb224af96723289868ae649c4777c5a8549141fe2fb5b4d44ce9ee3883df100` (SHA-256). Android source revision `e19003a`. APK v2 signature verified with the Android Debug certificate. Two local unit tests passed. Lint reported 0 errors and 11 warnings. The existing Windows LAN regression passed during the 0.1 handoff. No physical handset was connected.
+The installed 0.3 APK and local handoff copy both hash to `3bd1f8b91668f0d97d5011400c838ba9d21181d10f758de811ded13abd3a2e19` (SHA-256). Android source revision `983798b`. APK v2 signature verified with the Android Debug certificate. Two local unit tests passed. Lint reported 0 errors and 14 warnings. The existing Windows LAN regression passed during the 0.1 handoff. No physical handset was connected.
 
 | Area | Exercised on Android over LAN HTTPS | Other implemented controls, awaiting integration coverage |
 | --- | --- | --- |
@@ -61,6 +61,10 @@ The installed 0.2 APK and local handoff copy both hash to `bfb224af96723289868ae
 - The app keeps one paired host at a time. Unsent local text and attachments do not survive process death. A device needs View for workspace selection. Approval, granting scopes and revoking other devices remain desktop operations.
 
 ## Foreground review
+
+Version 0.3 follows the Android system light or dark theme, including the terminal. Android 12+ uses dynamic system colors. Android 9–11 uses the Material 3 light and dark palettes. At 600 dp width the navigation bar becomes a rail. Switching system themes preserves the open conversation, pending answer and draft in memory. The Android 17 foreground check included both directions of a theme change, keyboard input and the offline terminal. The LAN harness toggles system night mode on the disposable emulator and verifies both the draft and answer.
+
+The bundled Material Symbols Rounded are Android vector conversions of Google's 24 px symbols. The Apache 2.0 license is in `android/src/main/assets/material-symbols.LICENSE`. [Material 3 in Compose](https://developer.android.com/develop/ui/compose/designsystems/material3)
 
 Version 0.2 was reviewed on a visible Android Studio emulator using disposable sessions. The review covered the software keyboard in both orientations, a pending reply, tool details, light and dark themes, file preview, Git review and actual PowerShell output. The terminal reported 14 rows and changed from 41 to 90 columns on rotation. The LAN harness also checks that PowerShell has more than five rows. The final run denied the website and all routes outside the v1 API at the disposable HTTPS proxy.
 
