@@ -9,7 +9,9 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -249,14 +251,14 @@ fun Terminal(d: Desk) {
     var type by remember { mutableStateOf(types.first()) }
     var provider by remember { mutableStateOf("") }
     if (type == "provider-login") Field("Provider", provider) { provider = it }
+    fun label(type: String) =
+        when (type) {
+            "powershell" -> "PowerShell"
+            "omp" -> "OMP"
+            "resume" -> "Resume session"
+            else -> "Provider login"
+        }
     Bar {
-        fun label(type: String) =
-            when (type) {
-                "powershell" -> "PowerShell"
-                "omp" -> "OMP"
-                "resume" -> "Resume session"
-                else -> "Provider login"
-            }
         Pick(label(type), types.map(::label)) { type = types[it] }
         Confirm(d, "Start", label(type) + " " + provider) {
             val body = if (type == "resume") obj("session_id" to d.session.s("id")) else d.ids()
@@ -277,8 +279,18 @@ fun Terminal(d: Desk) {
         val peer = d.api
         val path = "terminals/" + selected.s("id")
         val context = LocalContext.current
+        val colors = MaterialTheme.colorScheme
+        val background = colors.surfaceContainerHigh.toArgb()
+        val foreground = colors.onSurface.toArgb()
+        val theme by rememberUpdatedState("window.theme && theme($background,$foreground)")
         val view = remember {
             WebView(context).apply {
+                webViewClient =
+                    object : android.webkit.WebViewClient() {
+                        override fun onPageFinished(view: WebView, url: String) {
+                            view.evaluateJavascript(theme, null)
+                        }
+                    }
                 settings.javaScriptEnabled = true
                 settings.blockNetworkLoads = true
                 settings.allowContentAccess = false
@@ -287,11 +299,26 @@ fun Terminal(d: Desk) {
                 loadUrl("file:///android_asset/terminal.html")
             }
         }
+        LaunchedEffect(view, theme) {
+            view.setBackgroundColor(background)
+            view.evaluateJavascript(theme, null)
+        }
         DisposableEffect(view) { onDispose { view.destroy() } }
         var exit by remember { mutableStateOf("") }
         var line by remember { mutableStateOf("") }
-        Text(selected.s("shell") + " · " + selected.s("id").take(8) + " · " + selected.s("cwd"))
-        AndroidView(factory = { view }, modifier = Modifier.fillMaxWidth().height(246.dp))
+        Text(
+            label(selected.s("shell")) + " · " + selected.s("id").take(8),
+            style = MaterialTheme.typography.titleSmall,
+        )
+        Text(
+            selected.s("cwd"),
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.onSurfaceVariant,
+        )
+        AndroidView(
+            factory = { view },
+            modifier = Modifier.fillMaxWidth().height(246.dp).clip(MaterialTheme.shapes.medium),
+        )
         suspend fun input(text: String) {
             peer.call("$path/input", obj("text" to text))
         }

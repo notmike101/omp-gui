@@ -14,6 +14,13 @@ term.open(surface);
 new ResizeObserver(() => fit.fit()).observe(surface);
 let pending = "";
 term.onData(text => pending += text);
+function theme(bg, fg) {
+    const css = n => "#" + (n & 0xffffff).toString(16).padStart(6, "0");
+    const background = css(bg), foreground = css(fg);
+    document.body.style.backgroundColor = background;
+    term.options.minimumContrastRatio = 4.5;
+    term.options.theme = {background, foreground, cursor:foreground, cursorAccent:background};
+}
 function render(bytes, gap) {
     if (gap) term.reset();
     if (bytes.length) term.write(new Uint8Array(bytes));

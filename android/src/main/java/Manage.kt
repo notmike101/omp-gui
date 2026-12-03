@@ -52,9 +52,14 @@ fun Manage(d: Desk) {
         when (area) {
             "Diagnostics" ->
                 Column {
-                    listOf("hello", "engine", "engine/change").forEach {
-                        TextButton({ d.run { result = api.call(it) } }) { Text(it) }
-                    }
+                    listOf(
+                            "Host capabilities" to "hello",
+                            "Installed engine" to "engine",
+                            "Latest engine change" to "engine/change",
+                        )
+                        .forEach { (label, path) ->
+                            ListRow(label) { d.run { result = api.call(path) } }
+                        }
                     if (d.can("terminal")) {
                         TextButton({ d.run { result = api.call("shutdown", obj()) } }) {
                             Text("Preview shutdown")

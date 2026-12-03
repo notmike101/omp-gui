@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+
 package dev.omp.lan
 
 import android.net.Uri
@@ -6,15 +8,17 @@ import androidx.activity.compose.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.*
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -223,129 +227,230 @@ fun Chat(d: Desk) {
         if (messages.isNotEmpty() || pending.isNotEmpty()) list.scrollToItem(0)
     }
     Column(Modifier.fillMaxSize()) {
-        if (!typing)
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                val status = page.s("status")
-                Text(
-                    if (pending.isNotEmpty()) "Needs reply"
-                    else status.replaceFirstChar { it.uppercase() },
-                    Modifier.weight(1f),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = palette.primary,
-                )
-                TextButton({ reload++ }) { Text("History") }
-                if (allowed) {
-                    TextButton({ controls = true }) { Text("Controls") }
-                    if (page.optBoolean("attached") && status == "working")
-                        TextButton({ d.run { d.action("abort") } }) {
-                            Text("Stop", color = palette.error)
-                        }
+        val status = page.s("status")
+        AppBar(d, d.session.s("name")) {
+            if (!allowed) IconButton({ reload++ }) { Symbol(R.drawable.history, "History") }
+            else
+                Box {
+                    var open by remember { mutableStateOf(false) }
+                    IconButton({ open = true }) { Symbol(R.drawable.more_vert, "Session actions") }
+                    DropdownMenu(open, { open = false }) {
+                        DropdownMenuItem(
+                            text = { Text("History") },
+                            leadingIcon = { Symbol(R.drawable.history) },
+                            onClick = {
+                                open = false
+                                reload++
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Controls") },
+                            leadingIcon = { Symbol(R.drawable.tune) },
+                            onClick = {
+                                open = false
+                                controls = true
+                            },
+                        )
+                        if (status == "working")
+                            DropdownMenuItem(
+                                text = { Text("Stop") },
+                                leadingIcon = { Symbol(R.drawable.stop) },
+                                onClick = {
+                                    open = false
+                                    d.run { d.action("abort") }
+                                },
+                            )
+                    }
                 }
-            }
+        }
+        if (status == "working" && pending.isEmpty())
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (status.isNotEmpty() && status !in listOf("working", "idle") && !typing)
+            Text(
+                status.replaceFirstChar { it.uppercase() },
+                Modifier.padding(horizontal = 16.dp),
+                color = palette.onSurfaceVariant,
+                style = MaterialTheme.typography.labelLarge,
+            )
         val reason = page.s("execution_block").ifEmpty { page.s("interruption_reason") }
         if (reason.isNotEmpty()) Text(reason.replace("_", " "), color = palette.error)
-        LazyColumn(
-            modifier = Modifier.weight(1f),
-            state = list,
-            reverseLayout = true,
-            verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Top),
-            contentPadding = PaddingValues(vertical = if (small && typing) 0.dp else 8.dp),
-        ) {
-            item(key = "pending") {
-                if (messages.isEmpty() && pending.isEmpty() && page.has("attached") && !typing) {
-                    Text("No messages yet", color = palette.onSurfaceVariant)
-                }
-                pending.forEach {
-                    key(it.s("id")) {
+        val empty =
+            messages.isEmpty() && pending.isEmpty() && result.isBlank() && page.has("attached")
+        if (empty)
+            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                if (!small || !typing)
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
                         Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = palette.surfaceContainer,
-                            border = BorderStroke(1.dp, palette.primary),
+                            shape = MaterialTheme.shapes.extraLarge,
+                            color = palette.primaryContainer,
                         ) {
-                            Column(
-                                Modifier.fillMaxWidth()
-                                    .padding(
-                                        horizontal = 14.dp,
-                                        vertical = if (small) 0.dp else 14.dp,
-                                    ),
-                                verticalArrangement =
-                                    Arrangement.spacedBy(if (small) 0.dp else 6.dp),
+                            Symbol(
+                                R.drawable.chat_bubble,
+                                modifier = Modifier.padding(16.dp).size(32.dp),
+                            )
+                        }
+                        Text(
+                            if (allowed) "Start a conversation" else "No messages yet",
+                            style = MaterialTheme.typography.headlineSmall,
+                        )
+                    }
+            }
+        else
+            LazyColumn(
+                modifier = Modifier.weight(1f).padding(horizontal = 16.dp),
+                state = list,
+                reverseLayout = true,
+                verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Top),
+                contentPadding = PaddingValues(vertical = if (small && typing) 0.dp else 8.dp),
+            ) {
+                item(key = "pending") {
+                    pending.forEach {
+                        key(it.s("id")) {
+                            Surface(
+                                shape = MaterialTheme.shapes.large,
+                                color = palette.secondaryContainer,
+                                contentColor = palette.onSecondaryContainer,
                             ) {
-                                if (!small)
-                                    Text(
-                                        "Request from OMP",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = palette.primary,
-                                    )
-                                DialogFields(d, it, allowed)
+                                Column(
+                                    Modifier.fillMaxWidth()
+                                        .padding(
+                                            horizontal = 16.dp,
+                                            vertical = if (small) 0.dp else 16.dp,
+                                        ),
+                                    verticalArrangement =
+                                        Arrangement.spacedBy(if (small) 0.dp else 8.dp),
+                                ) {
+                                    if (!small)
+                                        Text(
+                                            "Reply requested",
+                                            style = MaterialTheme.typography.titleMedium,
+                                        )
+                                    DialogFields(d, it, allowed)
+                                }
                             }
                         }
                     }
                 }
+                if (result.isNotEmpty()) item { Read(result) }
+                items(messages.asReversed()) { m -> MessageCard(m, markdown) }
             }
-            if (result.isNotEmpty()) item { Read(result) }
-            items(messages.asReversed()) { m -> MessageCard(m, markdown) }
-        }
         if (allowed && (pending.isEmpty() || !typing || composing)) {
-            val options: @Composable () -> Unit = {
-                val modes = listOf("prompt", "steer", "follow_up")
-                val names = listOf("Prompt", "Steer", "Follow up")
-                Pick(names[modes.indexOf(mode)], names) { mode = modes[it] }
-                TextButton({ if (images.isEmpty()) attach.launch("image/*") else images.clear() }) {
-                    Text(if (images.isEmpty()) "Images" else "Remove ${images.size}")
+            var options by remember { mutableStateOf(false) }
+            val modes = listOf("prompt", "steer", "follow_up")
+            val names = listOf("Prompt", "Steer", "Follow up")
+            val label = names[modes.indexOf(mode)]
+            if (images.isNotEmpty() || mode != "prompt")
+                Bar {
+                    if (images.isNotEmpty())
+                        InputChip(
+                            selected = true,
+                            onClick = { images.clear() },
+                            label = { Text("Remove ${images.size} images") },
+                            leadingIcon = { Symbol(R.drawable.attach_file) },
+                        )
+                    if (mode != "prompt")
+                        InputChip(
+                            selected = true,
+                            onClick = { options = true },
+                            label = { Text(label) },
+                        )
                 }
-            }
-            HorizontalDivider(color = palette.outlineVariant)
-            Row(
-                Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Surface(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                shape = MaterialTheme.shapes.extraLarge,
+                color = palette.surfaceContainerHigh,
             ) {
-                Column(Modifier.weight(1f).onFocusChanged { composing = it.hasFocus }) {
-                    Field(
-                        "Message",
-                        d.draft,
-                        lines = if (small) 3 else 4,
-                        minLines = if (small && typing) 3 else 1,
+                Row(Modifier.padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box {
+                        IconButton({ options = true }) { Symbol(R.drawable.add, "Message options") }
+                        DropdownMenu(options, { options = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Attach images") },
+                                leadingIcon = { Symbol(R.drawable.attach_file) },
+                                onClick = {
+                                    options = false
+                                    attach.launch("image/*")
+                                },
+                            )
+                            HorizontalDivider()
+                            modes.forEachIndexed { i, item ->
+                                DropdownMenuItem(
+                                    text = { Text(names[i]) },
+                                    trailingIcon = {
+                                        if (mode == item) Symbol(R.drawable.check_circle)
+                                    },
+                                    onClick = {
+                                        mode = item
+                                        options = false
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    BasicTextField(
+                        value = d.draft,
+                        onValueChange = { d.draft = it },
+                        modifier =
+                            Modifier.weight(1f)
+                                .onFocusChanged { composing = it.hasFocus }
+                                .semantics { contentDescription = "Message" }
+                                .padding(vertical = 12.dp),
+                        textStyle =
+                            MaterialTheme.typography.bodyLarge.copy(color = palette.onSurface),
+                        cursorBrush = SolidColor(palette.primary),
+                        maxLines = if (small) 3 else 5,
+                        decorationBox = { field ->
+                            Box {
+                                if (d.draft.isEmpty())
+                                    Text(
+                                        "Message OMP",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = palette.onSurfaceVariant,
+                                    )
+                                field()
+                            }
+                        },
+                    )
+                    FilledIconButton(
+                        {
+                            val message = d.draft
+                            if (message.isNotBlank())
+                                d.run {
+                                    val body = obj("message" to message)
+                                    if (images.isNotEmpty())
+                                        body.put("images", JSONArray(images.toList()))
+                                    keyboard?.hide()
+                                    d.action(mode, body)
+                                    if (d.draft == message) d.draft = ""
+                                    images.clear()
+                                }
+                        },
+                        enabled = !d.busy && d.draft.isNotBlank(),
                     ) {
-                        d.draft = it
+                        Symbol(R.drawable.arrow_upward, "Send")
                     }
                 }
-                if (small) options()
-                Button(
-                    {
-                        val message = d.draft
-                        if (message.isNotBlank())
-                            d.run {
-                                val body = obj("message" to message)
-                                if (images.isNotEmpty())
-                                    body.put("images", JSONArray(images.toList()))
-                                keyboard?.hide()
-                                d.action(mode, body)
-                                if (d.draft == message) d.draft = ""
-                                images.clear()
-                            }
-                    },
-                    enabled = !d.busy && d.draft.isNotBlank(),
-                ) {
-                    Text("Send")
-                }
             }
-            if (!small) Bar { options() }
         }
     }
     if (controls && allowed)
-        AlertDialog(
+        ModalBottomSheet(
             onDismissRequest = { controls = false },
-            title = { Text("Session controls") },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    Controls(d)
-                    if (result.isNotEmpty()) Read(result)
-                }
-            },
-            confirmButton = { TextButton({ controls = false }) { Text("Done") } },
-        )
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            Column(
+                Modifier.verticalScroll(rememberScrollState())
+                    .padding(start = 24.dp, end = 24.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("Session controls", style = MaterialTheme.typography.headlineSmall)
+                Controls(d)
+                if (result.isNotEmpty()) Read(result)
+            }
+        }
 }
 
 @Composable
@@ -377,50 +482,57 @@ private fun MessageCard(m: JSONObject, markdown: Markwon) {
         }
     val collapsible = tool || details.isNotEmpty()
     val summary = details.joinToString(", ") { it.s("name").ifEmpty { it.s("type") } }
-    val heading = if (summary.isBlank()) label else "$label · $summary"
+    val user = role == "user"
+    val heading = if (summary.isEmpty()) label else summary.replaceFirstChar { it.uppercase() }
     Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = if (role == "user") palette.primaryContainer else palette.surfaceContainer,
+        modifier =
+            if (user) Modifier.fillMaxWidth().padding(start = 44.dp).wrapContentWidth(Alignment.End)
+            else Modifier.fillMaxWidth(),
+        shape =
+            if (user) MaterialTheme.shapes.extraLarge
+            else androidx.compose.ui.graphics.RectangleShape,
+        color = if (user) palette.primaryContainer else palette.surface,
     ) {
-        Column(Modifier.padding(horizontal = 14.dp, vertical = if (collapsible) 0.dp else 12.dp)) {
-            Row(
-                Modifier.fillMaxWidth()
-                    .then(
-                        if (collapsible)
-                            Modifier.heightIn(min = 48.dp).clickable { expand = !expand }
-                        else Modifier
-                    ),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    heading,
-                    Modifier.weight(1f),
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = palette.primary,
-                )
-                if (collapsible)
+        Column(
+            Modifier.padding(
+                horizontal = if (user) 16.dp else 0.dp,
+                vertical = if (user) 12.dp else 0.dp,
+            )
+        ) {
+            if (collapsible)
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { expand = !expand },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Symbol(
+                        if (tool) R.drawable.check_circle else R.drawable.terminal,
+                        modifier = Modifier.size(20.dp),
+                    )
                     Text(
-                        if (expand) "Hide ▴" else "Details ▾",
-                        style = MaterialTheme.typography.labelMedium,
+                        heading,
+                        Modifier.weight(1f).padding(horizontal = 12.dp),
+                        style = MaterialTheme.typography.labelLarge,
                         color = palette.onSurfaceVariant,
                     )
-            }
+                    Symbol(
+                        if (expand) R.drawable.expand_more else R.drawable.keyboard_arrow_right,
+                        if (expand) "Hide details" else "Show details",
+                    )
+                }
             if (text.isNotEmpty() && (!tool || expand))
                 AndroidView(
-                    modifier =
-                        Modifier.fillMaxWidth()
-                            .padding(top = 4.dp, bottom = if (collapsible) 12.dp else 0.dp),
+                    modifier = Modifier.padding(vertical = if (user) 0.dp else 6.dp),
                     factory = {
                         TextView(it).apply {
                             setTextIsSelectable(true)
                             textSize = 16f
-                            setLineSpacing(0f, 1.12f)
+                            setLineSpacing(0f, 1.2f)
                         }
                     },
                     update = { view ->
-                        view.setTextColor(palette.onSurface.toArgb())
+                        view.setTextColor(
+                            (if (user) palette.onPrimaryContainer else palette.onSurface).toArgb()
+                        )
                         if (view.tag != text) {
                             view.tag = text
                             view.text =
@@ -612,7 +724,8 @@ fun DialogFields(d: Desk, p: JSONObject, allowed: Boolean) {
                 }
             }
         "form" -> {
-            Text(form.text())
+            if (form.text().isNotBlank())
+                Text(form.text(), style = MaterialTheme.typography.bodyLarge)
             fields.forEachIndexed { i, field ->
                 val name = field.attr("name")
                 val choices = field.select("option").map { it.attr("value").ifEmpty { it.text() } }
@@ -636,7 +749,14 @@ fun DialogFields(d: Desk, p: JSONObject, allowed: Boolean) {
                             )
                             Text(name + " " + field.attr("value"))
                         }
-                    choices.isEmpty() -> Field(name, current, type == "password") { values[i] = it }
+                    choices.isEmpty() ->
+                        Field(
+                            name.replaceFirstChar { it.uppercase() },
+                            current,
+                            type == "password",
+                        ) {
+                            values[i] = it
+                        }
                     else -> Pick("$name · $current", choices) { values[i] = choices[it] }
                 }
             }
@@ -646,7 +766,9 @@ fun DialogFields(d: Desk, p: JSONObject, allowed: Boolean) {
                 value = it
             }
     }
-    Bar {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        TextButton({ reply(obj("cancelled" to true)) }) { Text("Cancel") }
+        Spacer(Modifier.width(8.dp))
         Button(
             {
                 reply(
@@ -703,6 +825,5 @@ fun DialogFields(d: Desk, p: JSONObject, allowed: Boolean) {
         ) {
             Text("Reply")
         }
-        TextButton({ reply(obj("cancelled" to true)) }) { Text("Cancel") }
     }
 }

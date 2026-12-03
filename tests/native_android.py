@@ -43,15 +43,16 @@ def screen():
     if not raw.strip():
         return []
     return [
-        (e.get("text"), list(map(int, re.findall(r"\d+", e.get("bounds")))))
+        (label, list(map(int, re.findall(r"\d+", e.get("bounds")))))
         for e in ET.fromstring(raw).iter("node")
-        if e.get("text")
+        for label in (e.get("text"), e.get("content-desc"))
+        if label
     ]
 
 
 def locate(label):
     for _ in range(6):
-        for text, (x, y, right, bottom) in screen():
+        for text, (x, y, right, bottom) in sorted(screen(), key=lambda row: row[0] != label):
             if text == label or (label != "Connect" and text.startswith(label)):
                 return f"input tap {(x + right) // 2} {(y + bottom) // 2}"
     raise AssertionError(label)
@@ -99,6 +100,8 @@ def start():
     pair()
     tap("Handoff")
     tap("Message", "Show the fixture form using the ask tool, then answer.")
+    shell("cmd uimode night yes")
+    locate("Show the fixture form")
     (root / "drop-action-ack").touch()
     tap("Send")
     locate("Reply")
@@ -131,7 +134,10 @@ def handoff():
     shell("am force-stop dev.omp.lan; am start -n dev.omp.lan/.Main")
     locate("Reply")
     assert events()["pending"][0]["id"] == pending["id"]
-    tap("answer", "phone")
+    tap("Answer", "phone")
+    shell("cmd uimode night no")
+    locate("phone")
+    print("PASS system theme changes preserved draft and pending answer")
     button = locate("Reply")
     shell(button + "; " + button)
     try:
@@ -193,7 +199,10 @@ def handoff():
 
 
 def switch(current, next_tab):
-    tap(current + " ▾")
+    if current == "Diagnostics":
+        tap(current)
+    elif next_tab not in ("Chat", "Sessions", "Files"):
+        tap("More")
     tap(next_tab)
 
 
@@ -323,6 +332,7 @@ def extra(untrusted):
     print("PASS unknown CA rejected")
     shell("am force-stop dev.omp.lan; am start -n dev.omp.lan/.Main")
     pair()
+    tap("New session")
     tap("Session name", "Native")
     tap("Provider/model", "fixture/fixture-model")
     tap("Create")
