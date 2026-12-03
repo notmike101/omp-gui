@@ -325,6 +325,7 @@ pub(super) struct FileEntry {
 #[derive(Clone)]
 pub(super) enum Reply {
     Connect,
+    Disconnected,
     Workspaces,
     Sessions,
     HistoryList(String),
@@ -383,6 +384,13 @@ pub(super) struct Worker {
 }
 
 impl Worker {
+    #[cfg(all(test, windows))]
+    pub(super) fn disconnected() -> (Self, Receiver<Request>) {
+        let (send, requests) = mpsc::channel();
+        let (_, receive) = mpsc::channel();
+        (Self { send, receive }, requests)
+    }
+
     pub(super) fn start(ctx: egui::Context) -> Self {
         let (send, requests) = mpsc::channel();
         let (results, receive) = mpsc::channel();
@@ -463,6 +471,17 @@ impl Worker {
                             .as_ref()
                             .ok_or("Connect to the host first".into())
                             .and_then(|file| file.request(&agent, method, &path, &query, body));
+                        // A deleted session can fail polling while its host is still healthy.
+                        if result.is_err()
+                            && matches!(reply, Reply::Sessions | Reply::Events(_))
+                            && host.as_ref().is_some_and(|file| {
+                                file.request::<Hello>(&agent, "GET", "/v1/hello", &[], None)
+                                    .is_err()
+                            })
+                        {
+                            host = None;
+                            let _ = results.send((Reply::Disconnected, Ok(Value::Null)));
+                        }
                         (reply, result)
                     }
                 };

@@ -96,6 +96,7 @@ fn terminal_parser(rows: u16, cols: u16) -> Parser<TerminalQueries> {
 pub(super) struct Terminals {
     entries: Vec<Terminal>,
     screens: HashMap<String, Screen>,
+    input_widget: Option<egui::Id>,
     selected: Option<String>,
     starting: bool,
     resuming: Option<String>,
@@ -103,7 +104,6 @@ pub(super) struct Terminals {
     confirm_stop: Option<String>,
     screen_text: Option<ScreenText>,
     screen_text_return: Option<(egui::Id, egui::LayerId)>,
-    pub expanded: bool,
     next_poll: Option<Instant>,
     next_resize: Option<Instant>,
 }
@@ -115,6 +115,11 @@ struct ScreenText {
 }
 
 impl Terminals {
+    pub(super) fn input_focused(&self, ctx: &egui::Context) -> bool {
+        self.input_widget
+            .is_some_and(|id| ctx.memory(|m| m.has_focus(id)))
+    }
+
     pub fn holds(&self, session: &str) -> bool {
         self.resuming.as_deref() == Some(session)
             || self
@@ -435,16 +440,11 @@ impl Desktop {
     }
 
     pub(super) fn terminal_ui(&mut self, ui: &mut Ui) {
+        self.terminals.input_widget = None;
         let model = self.terminal_model();
         let target = self
             .selected_root()
             .map(|root| (root.environment.clone(), root.path.clone()));
-        if let Some((environment, path)) = &target {
-            ui.label(format!("Start in {environment} · {path}"));
-        }
-        if let Some(model) = &model {
-            ui.small(format!("New OMP terminal model · {model}"));
-        }
         let selected_root = &self.local.view.selected;
         let entries = &self.terminals.entries;
         let selected = &mut self.terminals.selected;
@@ -461,55 +461,132 @@ impl Desktop {
                 })
                 .map(|entry| entry.id.clone());
         }
+        let can_start = self.hello.is_some() && !self.terminals.starting && target.is_some();
+        let location = target
+            .as_ref()
+            .map_or_else(String::new, |(env, path)| format!("{env} · {path}"));
+        let omp_hint = format!(
+            "Start a separate OMP session in {location}\nModel: {}",
+            model.as_deref().unwrap_or("default")
+        );
         let mut start = None;
         let mut refresh = false;
+        let mut close = false;
+        let mut interrupt = false;
         ui.horizontal_wrapped(|ui| {
-            let can_start = self.hello.is_some() && !self.terminals.starting && target.is_some();
-            if ui
+            ui.visuals_mut().button_frame = false;
+            let shell_name = |entry: &Terminal| {
+                let name = match (entry.session_id.is_some(), entry.shell.as_str()) {
+                    (true, _) => "OMP · same saved history",
+                    (_, "omp-login") => "Provider sign-in",
+                    (_, "omp") => "OMP CLI",
+                    _ => "PowerShell",
+                };
+                format!("{name} · {}", entry.id.chars().take(4).collect::<String>())
+            };
+            let current = entries
+                .iter()
+                .find(|entry| Some(&entry.id) == selected.as_ref());
+            if let Some(entry) = current {
+                egui::ComboBox::from_id_salt("terminal-selector")
+                    .selected_text(shell_name(entry))
+                    .width(132.0)
+                    .truncate()
+                    .show_ui(ui, |ui| {
+                        for entry in entries.iter().filter(|entry| {
+                            entry.workspace_id == selected_root.workspace
+                                && entry.root_id == selected_root.root
+                        }) {
+                            if ui
+                                .selectable_value(
+                                    selected,
+                                    Some(entry.id.clone()),
+                                    shell_name(entry),
+                                )
+                                .on_hover_text(&entry.cwd)
+                                .clicked()
+                            {
+                                ui.close();
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text(format!("Switch terminal · {}", entry.cwd));
+                ui.add_enabled_ui(can_start, |ui| {
+                    ui.menu_button("+ New", |ui| {
+                        if ui.button("PowerShell").on_hover_text(&location).clicked() {
+                            start = Some("powershell");
+                            ui.close();
+                        }
+                        if ui.button("OMP CLI").on_hover_text(&omp_hint).clicked() {
+                            start = Some("omp");
+                            ui.close();
+                        }
+                    })
+                    .response
+                    .accessible_name("Create terminal");
+                });
+            } else if ui
                 .add_enabled(can_start, egui::Button::new("+ PowerShell"))
+                .on_hover_text(&location)
                 .clicked()
             {
                 start = Some("powershell");
             }
-            if ui
-                .add_enabled(can_start, egui::Button::new("+ OMP CLI"))
-                .on_hover_text("Start a separate OMP session in this workspace root")
-                .clicked()
-            {
-                start = Some("omp");
+            let active = selected
+                .as_ref()
+                .map(|id| self.terminals.screens.entry(id.clone()).or_default());
+            if let Some(screen) = &active {
+                let read = ui.small_button("Read screen");
+                if read.clicked() {
+                    self.terminals.screen_text = Some(ScreenText {
+                        contents: screen.parser.screen().contents(),
+                        opener: read.id,
+                        focus: true,
+                    });
+                }
             }
-            if ui
-                .button(if self.terminals.expanded {
-                    "Dock"
-                } else {
-                    "Expand"
-                })
-                .clicked()
-            {
-                self.terminals.expanded = !self.terminals.expanded;
-            }
-            refresh = ui.small_button("Refresh").clicked();
-        });
-        ui.horizontal_wrapped(|ui| {
-            for entry in entries.iter().filter(|entry| {
-                entry.workspace_id == selected_root.workspace && entry.root_id == selected_root.root
-            }) {
-                let name = if entry.session_id.is_some() {
-                    "OMP · same saved history"
-                } else if entry.shell == "omp-login" {
-                    "Provider sign-in"
-                } else if entry.shell == "omp" {
-                    "OMP CLI"
-                } else {
-                    "PowerShell"
-                };
-                ui.selectable_value(
-                    selected,
-                    Some(entry.id.clone()),
-                    format!("{name} · {}", &entry.id[..entry.id.len().min(4)]),
-                )
-                .on_hover_text(&entry.cwd);
-            }
+            ui.menu_button("More", |ui| {
+                if let Some(screen) = active {
+                    if ui.button("Copy screen").clicked() {
+                        ui.ctx().copy_text(screen.parser.screen().contents());
+                        ui.close();
+                    }
+                    if screen.ended {
+                        close = ui
+                            .add_enabled(
+                                screen.exit.is_some() && !self.terminals.closing,
+                                egui::Button::new("Remove"),
+                            )
+                            .clicked();
+                    } else if !screen.stop_requested {
+                        interrupt = ui.button("Ctrl+C").clicked();
+                        if self.hello.as_ref().is_some_and(|hello| {
+                            hello
+                                .capabilities
+                                .iter()
+                                .any(|cap| cap == "terminal-terminate")
+                        }) && ui.button("Stop terminal").clicked()
+                        {
+                            self.terminals.confirm_stop = selected.clone();
+                            ui.close();
+                        }
+                    }
+                } else if ui
+                    .add_enabled(can_start, egui::Button::new("OMP CLI"))
+                    .on_hover_text(&omp_hint)
+                    .clicked()
+                {
+                    start = Some("omp");
+                    ui.close();
+                }
+                refresh = ui.button("Refresh").clicked();
+                if close || interrupt || refresh {
+                    ui.close();
+                }
+            })
+            .response
+            .accessible_name("More terminal actions");
         });
         if refresh {
             self.http(Reply::Terminals, "/v1/terminals", None, None);
@@ -522,8 +599,11 @@ impl Desktop {
         }
         let Some(id) = self.terminals.selected.clone() else {
             ui.label(
-                RichText::new("Open a shell for this workspace root.")
-                    .color(super::render::tint(ui, MUTED)),
+                RichText::new(target.as_ref().map_or_else(
+                    || "Select a workspace to open a shell.".into(),
+                    |(environment, path)| format!("{environment} · {path}"),
+                ))
+                .color(super::render::tint(ui, MUTED)),
             );
             return;
         };
@@ -537,8 +617,8 @@ impl Desktop {
                 .environment
                 .as_deref()
                 .or_else(|| target.as_ref().map(|(env, _)| env.as_str()));
-            ui.label(format!(
-                "Terminal · {} · {}",
+            ui.small(format!(
+                "{} · {}",
                 environment.unwrap_or("Environment unavailable"),
                 entry.cwd
             ));
@@ -554,57 +634,23 @@ impl Desktop {
             }
         }
         let screen = self.terminals.screens.entry(id.clone()).or_default();
-        let can_stop = self.hello.as_ref().is_some_and(|hello| {
-            hello
-                .capabilities
-                .iter()
-                .any(|feature| feature == "terminal-terminate")
-        });
-        let mut close = false;
-        let mut interrupt = false;
-        ui.horizontal_wrapped(|ui| {
-            if ui.small_button("Copy screen").clicked() {
-                ui.ctx().copy_text(screen.parser.screen().contents());
-            }
-            let read = ui.small_button("Read screen");
-            if read.clicked() {
-                self.terminals.screen_text = Some(ScreenText {
-                    contents: screen.parser.screen().contents(),
-                    opener: read.id,
-                    focus: true,
-                });
-            }
-            if screen.ended {
-                let status = screen
-                    .exit
-                    .map_or_else(|| "Closing…".into(), |code| format!("Exited ({code})"));
-                ui.label(RichText::new(status).color(super::render::tint(ui, MUTED)));
-                close = ui
-                    .add_enabled(
-                        screen.exit.is_some() && !self.terminals.closing,
-                        egui::Button::new("Remove"),
-                    )
-                    .clicked();
-            } else if screen.stop_requested {
-                ui.label("Stopping…");
-            } else {
-                interrupt = ui.small_button("Ctrl+C").clicked();
-                if can_stop && ui.small_button("Stop terminal").clicked() {
-                    self.terminals.confirm_stop = Some(id.clone());
-                }
-                ui.label(
-                    RichText::new("Click screen to type")
-                        .small()
-                        .color(super::render::tint(ui, MUTED)),
-                );
-            }
-        });
+        if screen.ended {
+            let status = screen
+                .exit
+                .map_or_else(|| "Closing…".into(), |code| format!("Exited ({code})"));
+            ui.small(status);
+        } else if screen.stop_requested {
+            ui.small("Stopping…");
+        }
         if screen.gap {
             ui.label(
                 RichText::new("Older terminal output expired.")
                     .small()
                     .color(super::render::tint(ui, MUTED)),
             );
+        }
+        if !screen.ended {
+            self.terminals.input_widget = Some(ui.next_auto_id());
         }
         let (mut bytes, size) = draw_screen(ui, &id, screen);
         if interrupt {
@@ -708,7 +754,9 @@ fn draw_screen(ui: &mut Ui, id: &str, state: &mut Screen) -> (Vec<u8>, (u16, u16
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::Pane, !state.ended, "Terminal screen")
     });
-    let response = response.on_hover_cursor(egui::CursorIcon::Text);
+    let response = response
+        .on_hover_cursor(egui::CursorIcon::Text)
+        .on_hover_text("Click screen to type");
     if response.clicked() && !state.ended {
         response.request_focus();
     }
@@ -1203,6 +1251,103 @@ fn terminal_bytes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_selector_switches_only_between_shells_in_the_selected_root() {
+        let ctx = egui::Context::default();
+        let (worker, requests) = api::Worker::disconnected();
+        let mut app = Desktop::with_state(
+            ctx.clone(),
+            worker,
+            Default::default(),
+            None,
+            Default::default(),
+        );
+        app.local.view.selected = Selection {
+            workspace: "workspace".into(),
+            root: "root".into(),
+        };
+        app.hello = Some(
+            serde_json::from_value(json!({"version":1,"engine":{},"capabilities":[]})).unwrap(),
+        );
+        app.workspaces = serde_json::from_value(
+            json!([{"id":"workspace","project":"test","name":"Test","revision":"1",
+            "roots":[{"id":"root","path":"C:/one","environment":"windows"}]}]),
+        )
+        .unwrap();
+        let draw = |app: &mut Desktop, events| {
+            let mut frame = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(320.0, 400.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.terminal_ui(ui),
+            );
+            frame.textures_delta.clear();
+            frame
+                .shapes
+                .into_iter()
+                .filter_map(|shape| {
+                    let egui::Shape::Text(text) = shape.shape else {
+                        return None;
+                    };
+                    let pos = text.pos + text.galley.size() * 0.5;
+                    shape
+                        .clip_rect
+                        .contains(pos)
+                        .then(|| (text.galley.text().to_owned(), pos))
+                })
+                .collect::<HashMap<_, _>>()
+        };
+        let click = |app: &mut Desktop, pos| {
+            for pressed in [true, false] {
+                draw(
+                    app,
+                    vec![
+                        Event::PointerMoved(pos),
+                        Event::PointerButton {
+                            pos,
+                            pressed,
+                            button: egui::PointerButton::Primary,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+        };
+        assert!(draw(&mut app, vec![]).contains_key("+ PowerShell"));
+        app.terminals.entries = serde_json::from_value(json!([
+            {"id":"aaaa", "workspace_id":"workspace","root_id":"root","shell":"powershell","cwd":"C:/one"},
+            {"id":"bbbb", "workspace_id":"workspace","root_id":"root","shell":"omp","cwd":"C:/two"},
+            {"id":"cccc", "workspace_id":"workspace","root_id":"other","shell":"omp","cwd":"C:/other"}
+        ])).unwrap();
+        let row = draw(&mut app, vec![]);
+        for label in ["+ New", "More", "Read screen"] {
+            assert!(row.contains_key(label), "{label}");
+        }
+        assert!(!row.contains_key("Copy screen"));
+        click(&mut app, row["PowerShell · aaaa"]);
+        let shells = draw(&mut app, vec![]);
+        assert!(!shells.contains_key("OMP CLI · cccc"));
+        click(&mut app, shells["OMP CLI · bbbb"]);
+        assert_eq!(app.terminals.selected.as_deref(), Some("bbbb"));
+        let row = draw(&mut app, vec![]);
+        assert!(row.contains_key("windows · C:/two"));
+        click(&mut app, row["+ New"]);
+        let create = draw(&mut app, vec![]);
+        assert!(create.contains_key("PowerShell"));
+        click(&mut app, create["OMP CLI"]);
+        assert!(requests.try_iter().any(|request| matches!(request, api::Request::Http {
+            reply: Reply::TerminalCreated, body: Some(body), ..
+        } if body["shell"] == "omp" && body["workspace_id"] == "workspace" && body["root_id"] == "root")));
+        let row = draw(&mut app, vec![]);
+        click(&mut app, row["More"]);
+        assert!(draw(&mut app, vec![]).contains_key("Copy screen"));
+    }
 
     #[test]
     fn terminal_reports_tracked_mouse_cells_and_retains_shift_wheel() {

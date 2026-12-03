@@ -48,15 +48,22 @@ impl Desktop {
     pub(super) fn open_find(&mut self) {
         if self.local.view.session.is_some() {
             self.local.view.event_log = false;
-            if self.terminals.expanded && self.local.view.side_tab == SideTab::Terminal {
-                self.terminals.expanded = false;
+            if self.tool_fills_window() {
+                self.local.view.side_open = false;
             }
             self.transcript_view.search = Some(Find::open());
         }
     }
 
     pub(super) fn palette_shortcuts(&mut self, ctx: &egui::Context) {
-        if self.form.is_some() || self.shutdown.is_some() || self.engine_confirm.is_some() {
+        if self.form.is_some()
+            || self.shutdown.is_some()
+            || self.engine_confirm.is_some()
+            || self.discard_change.is_some()
+            || (self.local.view.side_open
+                && self.local.view.side_tab == SideTab::Terminal
+                && self.terminals.input_focused(ctx))
+        {
             return;
         }
         if ctx.input_mut(|input| input.consume_key(Modifiers::CTRL, Key::K)) {
@@ -201,6 +208,9 @@ impl Desktop {
                         }
                         draft.text.push_str(&format!("/{name} "));
                         self.drafts_dirty = true;
+                        if self.tool_fills_window() {
+                            self.local.view.side_open = false;
+                        }
                         self.focus_composer = true;
                         ctx.request_repaint();
                     }

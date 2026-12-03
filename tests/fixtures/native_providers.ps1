@@ -1,4 +1,4 @@
-param([long]$Window, [string]$BaseUrl, [string]$AccountLabel, [string]$ReviewFile, [string]$OutputFile, [switch]$TranscriptOnly)
+param([long]$Window, [string]$BaseUrl, [string]$AccountLabel, [string]$ReviewFile, [string]$OutputFile, [switch]$TranscriptOnly, [switch]$ReconnectOnly)
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
@@ -31,9 +31,19 @@ function Invoke-Button([string]$Name) {
 }
 
 function Enable-Check([string]$Name) {
-    $node = Find-Control $Name
-    $pattern = $node.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
-    if ($pattern.Current.ToggleState -ne [System.Windows.Automation.ToggleState]::On) { $pattern.Toggle() }
+    $deadline = [DateTime]::UtcNow.AddSeconds(20)
+    do {
+        try {
+            $node = Find-Control $Name
+            $pattern = $node.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+            if ($pattern.Current.ToggleState -ne [System.Windows.Automation.ToggleState]::On) { $pattern.Toggle() }
+            return
+        } catch [System.Windows.Automation.ElementNotAvailableException] {
+            # A completed Git operation can replace a row between lookup and activation.
+            Start-Sleep -Milliseconds 125
+        }
+    } while ([DateTime]::UtcNow -lt $deadline)
+    throw "The toggle '$Name' did not remain available"
 }
 
 function Write-Field([string]$Name, [string]$Value) {
@@ -70,6 +80,15 @@ function Wait-Index([bool]$Staged) {
 }
 
 try {
+    if ($ReconnectOnly) {
+        Find-Control 'Disconnected' Text | Out-Null
+        Invoke-Button 'Reconnect'
+        Invoke-Button 'Application'
+        Invoke-Button 'Host'
+        Find-Control '19.3.0' Text | Out-Null
+        'PASS reconnected the native desktop to the restarted host' | Set-Content -Encoding UTF8 -LiteralPath $OutputFile
+        exit 0
+    }
     if ($TranscriptOnly) {
         Set-Disclosure 'MCP connection check' $false
         Set-Disclosure 'OMP command output' $false
@@ -79,23 +98,30 @@ try {
         Find-Control 'Synthetic peer draft' Text | Out-Null
         Set-Disclosure 'View shared draft' $false
         Invoke-Button 'Use shared draft'
-        'PASS native MCP result, command output and conflicting shared draft disclosures' | Set-Content -Encoding UTF8 -LiteralPath $OutputFile
+        Invoke-Button 'Send'
+        Write-Field 'Fixture answer' 'Native desktop acceptance'
+        Invoke-Button 'Submit'
+        'PASS native MCP and command disclosures, shared draft resolution, prompt submission and agent form' | Set-Content -Encoding UTF8 -LiteralPath $OutputFile
         exit 0
     }
-    Find-Control 'Edit workspace' Button | Out-Null
     Set-Disclosure 'Synthetic workspace' $false
     Set-Disclosure 'Synthetic workspace' $true
-    Find-Control 'Edit workspace' Button | Out-Null
-    Set-Disclosure 'Stage or unstage a file' $true
-    Write-Field 'Repository-relative path' $ReviewFile
+    Enable-Check 'Files'
+    Find-Control 'Root' Text | Out-Null
+    Enable-Check 'Terminal'
+    Find-Control '+ PowerShell' Button | Out-Null
+    Enable-Check 'Review'
+    Enable-Check $ReviewFile
+    Invoke-Button 'File actions'
+    Invoke-Button ("Discard file changes" + [char]0x2026)
+    Find-Control 'Discard working-tree changes?' Text | Out-Null
+    Invoke-Button 'Cancel'
     Invoke-Button 'Stage file'
     Wait-Index $true
-    Find-Control 'No changes in this view.' Text | Out-Null
-    Invoke-Button 'Refresh'
-    Find-Control 'No changes in this view.' Text | Out-Null
+    Enable-Check 'Staged'
     Invoke-Button 'Unstage file'
     Wait-Index $false
-    Set-Disclosure 'Stage or unstage a file' $false
+    Invoke-Button 'Application'
     Invoke-Button 'Host'
     Invoke-Button 'Providers'
     Write-Field 'Base URL' $BaseUrl
@@ -115,7 +141,7 @@ try {
     Enable-Check 'Remove this credential and disconnect the provider where supported'
     Invoke-Button 'Remove selected credential'
     Find-Control 'OMP removed the stored credential. Refresh the account and model lists.' Text | Out-Null
-    'PASS native workspace and review disclosures, Git stage and unstage, and provider controls' | Set-Content -Encoding UTF8 -LiteralPath $OutputFile
+    'PASS native tool switching, discard cancellation, Git stage and unstage, workspace disclosure and providers' | Set-Content -Encoding UTF8 -LiteralPath $OutputFile
 } catch {
     $failure = $_ | Out-String
     $nodes = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,

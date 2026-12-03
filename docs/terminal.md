@@ -46,6 +46,12 @@ remove(&self, id: TerminalId) -> io::Result<()>
 - Forward raw terminal bytes to a VT-capable widget. Forward keystrokes and terminal replies through `write` in order. ConPTY can begin by sending the cursor-position query `ESC [ 6 n`, which the widget answers with `ESC [ row ; col R`. Use a blocking worker for writes and other PTY calls from async handlers.
 - `kill` requests process termination and preserves the session for final output. Poll until `exit_code` is available and `output_closed` is true. The exit status and end of output may arrive in either order. `remove` clears a completed entry and its scrollback, and returns `WouldBlock` while the child or reader is still active. The manager caps running and retained entries together at 16. Dropping the manager requests termination for its live children.
 
+## Desktop controls
+
+Choose **+ PowerShell** in an empty Terminal pane to start in the selected Windows root. Once a shell is open, the selector lists terminals for that root. The environment and working directory below the selector identify the active shell. **+ New** offers PowerShell and OMP CLI. To start OMP CLI as the first shell, choose **More → OMP CLI**.
+
+**More** offers refresh, copy, and the actions available for the current process. **Ctrl+C** interrupts a running process. **Stop terminal** asks for confirmation on hosts that support termination. After exit, **Remove** releases the terminal and its retained output.
+
 ## Windows verification
 
 Run `cargo test --locked --lib terminal::tests`. The synthetic Windows test opens a real ConPTY, answers the cursor query, sends PowerShell keystrokes, and verifies the literal cwd, resized console dimensions, normal exit status, forced termination, and cleanup on manager drop. Unit tests cover byte-cursor loss and the WSL and OMP launch argument structure.

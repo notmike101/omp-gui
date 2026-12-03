@@ -1,0 +1,166 @@
+use super::*;
+use egui::{Event, Key, Modifiers, PointerButton, Pos2};
+
+fn frame(app: &mut Desktop, events: Vec<Event>) -> egui::FullOutput {
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            Pos2::ZERO,
+            egui::vec2(760.0, 720.0),
+        )),
+        events,
+        ..Default::default()
+    };
+    let mut output = app.context.clone().run_ui(input, |ui| {
+        app.draw(ui);
+        app.palette_window(ui.ctx());
+    });
+    output.textures_delta.clear();
+    output
+}
+
+fn label(output: &egui::FullOutput, name: &str) -> Option<Pos2> {
+    output.shapes.iter().find_map(|shape| {
+        let egui::Shape::Text(text) = &shape.shape else {
+            return None;
+        };
+        let center = text.pos + text.galley.size() * 0.5;
+        (text.galley.text() == name && shape.clip_rect.contains(center)).then_some(center)
+    })
+}
+
+fn click(app: &mut Desktop, name: &str) {
+    let output = frame(app, vec![]);
+    let pos = label(&output, name).unwrap_or_else(|| panic!("missing visible control {name}"));
+    for pressed in [true, false] {
+        frame(
+            app,
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+    }
+}
+
+fn key(app: &mut Desktop, modifiers: Modifiers, key: Key) {
+    for pressed in [true, false] {
+        frame(
+            app,
+            vec![Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed,
+                repeat: false,
+                modifiers,
+            }],
+        );
+    }
+}
+
+#[test]
+fn compact_tools_return_to_the_focused_draft() {
+    let (mut app, _requests) = fixture(egui::Context::default(), "discussion", state::Theme::Light);
+    for (name, tab) in [
+        ("Review", SideTab::Review),
+        ("Files", SideTab::Files),
+        ("Terminal", SideTab::Terminal),
+    ] {
+        let draft = app.local.drafts[SESSION].text.clone();
+        click(&mut app, name);
+        assert!(app.tool_fills_window(), "{name}");
+        assert_eq!(app.local.view.side_tab, tab);
+        click(&mut app, "Back to conversation");
+        frame(&mut app, vec![]);
+        assert!(!app.local.view.side_open);
+        assert_eq!(app.local.drafts[SESSION].text, draft);
+        frame(&mut app, vec![Event::Text("!".into())]);
+        assert_eq!(
+            app.local.drafts[SESSION].text,
+            format!("{draft}!"),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn keyboard_shortcuts_focus_palette_and_find_without_editing_the_draft() {
+    let (mut app, _requests) = fixture(egui::Context::default(), "discussion", state::Theme::Light);
+    let draft = app.local.drafts[SESSION].text.clone();
+    frame(&mut app, vec![]);
+    key(&mut app, Modifiers::CTRL, Key::K);
+    assert!(label(&frame(&mut app, vec![]), "Search workspace files").is_some());
+    let palette = frame(&mut app, vec![Event::Text("Open Git".into())]);
+    assert!(label(&palette, "Open Git review").is_some());
+    assert!(label(&palette, "Search workspace files").is_none());
+    key(&mut app, Modifiers::NONE, Key::Escape);
+    key(&mut app, Modifiers::CTRL, Key::F);
+    frame(&mut app, vec![Event::Text("destination".into())]);
+    let find = frame(&mut app, vec![]);
+    assert!(label(&find, "1 / 2").is_some());
+    key(&mut app, Modifiers::NONE, Key::Escape);
+    assert!(app.transcript_view.search.is_none());
+    assert_eq!(app.local.drafts[SESSION].text, draft);
+}
+
+#[test]
+fn reconnect_click_preserves_the_current_session_draft() {
+    let (mut app, requests) = fixture(egui::Context::default(), "discussion", state::Theme::Light);
+    let draft = app.local.drafts[SESSION].clone();
+    app.apply_reply(Reply::Disconnected, Ok(Value::Null))
+        .unwrap();
+    assert!(label(&frame(&mut app, vec![]), "Disconnected").is_some());
+    assert!(!requests.try_iter().any(|r| matches!(r, Request::Connect)));
+
+    click(&mut app, "Reconnect");
+    assert!(app.connecting);
+    assert_eq!(
+        requests
+            .try_iter()
+            .filter(|r| matches!(r, Request::Connect))
+            .count(),
+        1
+    );
+    app.apply_reply(
+        Reply::Connect,
+        Ok(json!({"version":1,"engine":{},"capabilities":[]})),
+    )
+    .unwrap();
+    let connected = frame(&mut app, vec![]);
+    assert!(app.hello.is_some() && !app.connecting);
+    assert!(label(&connected, "Reconnect").is_none());
+    assert_eq!(app.local.view.session.as_deref(), Some(SESSION));
+    assert_eq!(app.local.drafts[SESSION], draft);
+    assert!(label(&connected, &draft.text).is_some());
+}
+
+#[test]
+fn pending_session_approval_renders_without_answering() {
+    let (mut app, _requests) = fixture(egui::Context::default(), "discussion", state::Theme::Light);
+    let transcript = app.transcripts.get_mut(SESSION).unwrap();
+    transcript.apply(
+        transcript.cursor + 1,
+        json!({
+            "type":"extension_ui_request", "id":"approval", "method":"confirm",
+            "title":"Change approval", "message":"Apply the proposed change?"
+        }),
+    );
+    frame(&mut app, vec![]);
+    let approval = frame(&mut app, vec![]);
+    for name in [
+        "Change approval",
+        "Apply the proposed change?",
+        "Confirm",
+        "Decline",
+    ] {
+        assert!(label(&approval, name).is_some(), "missing {name}");
+    }
+    assert_eq!(
+        app.transcripts[SESSION].dialogs.front().unwrap()["id"],
+        "approval"
+    );
+}

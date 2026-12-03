@@ -32,9 +32,9 @@ Use the workstation’s address on a private Ethernet or Wi-Fi network. Replace 
    & 'C:\path\to\omp-gui.exe'
    ```
 
-4. On Android, open the configured origin in Chrome and use **Host → Pair a device** in the Windows window to issue and approve an invitation. Chrome should load with a verified certificate before you pair. For Android Studio, enter the same LAN address in the emulator. The certificate must cover the address typed into Chrome. [Android Emulator networking](https://developer.android.com/studio/run/emulator-networking)
+4. On Android, open the configured origin in Chrome and use **Application → Host → Pair a device** in the Windows window to issue and approve an invitation. Chrome should load with a verified certificate before you pair. For Android Studio, enter the same LAN address in the emulator. The certificate must cover the address typed into Chrome. [Android Emulator networking](https://developer.android.com/studio/run/emulator-networking)
 
-5. To disable LAN access, stop Caddy and revoke devices in **Host → Pair a device**. Remove `OMP_REMOTE_ORIGIN` and `OMP_REMOTE_PORT` and restart the host to remove its secondary listener. Remove the LAN CA from Android if it is no longer needed.
+5. To disable LAN access, stop Caddy and revoke devices in **Application → Host → Pair a device**. Remove `OMP_REMOTE_ORIGIN` and `OMP_REMOTE_PORT` and restart the host to remove its secondary listener. Remove the LAN CA from Android if it is no longer needed.
 
 ## Existing Tailscale VPN
 

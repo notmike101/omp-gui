@@ -34,3 +34,7 @@ tower = { version = "0.5", features = ["util"] }
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_StationsAndDesktops"] }
+winit = { version = "0.30", default-features = false }

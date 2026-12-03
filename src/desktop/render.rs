@@ -1,13 +1,18 @@
 use eframe::egui::{self, Color32, FontId, Label, RichText, TextFormat, Ui, text::LayoutJob};
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+mod icons;
+pub(super) use icons::{WorkbenchIcon, glyph};
 
-pub const BASE: Color32 = Color32::from_rgb(23, 23, 27);
-pub const SIDEBAR: Color32 = Color32::from_rgb(28, 28, 34);
-pub const CARD: Color32 = Color32::from_rgb(36, 36, 43);
-pub const LINE: Color32 = Color32::from_rgb(48, 48, 58);
-pub const TEXT: Color32 = Color32::from_rgb(231, 230, 238);
-pub const MUTED: Color32 = Color32::from_rgb(161, 159, 176);
-pub const ACCENT: Color32 = Color32::from_rgb(185, 175, 255);
+// About 90 average-width characters at the conversation font size.
+pub(super) const PROSE_WIDTH: f32 = 660.0;
+
+pub const BASE: Color32 = Color32::from_rgb(23, 23, 23);
+pub const SIDEBAR: Color32 = Color32::from_rgb(28, 28, 28);
+pub const CARD: Color32 = Color32::from_rgb(38, 38, 38);
+pub const LINE: Color32 = Color32::from_rgb(136, 136, 136);
+pub const TEXT: Color32 = Color32::from_rgb(234, 234, 234);
+pub const MUTED: Color32 = Color32::from_rgb(169, 169, 169);
+pub const ACCENT: Color32 = Color32::from_rgb(148, 187, 243);
 pub const GREEN: Color32 = Color32::from_rgb(149, 219, 178);
 pub const RED: Color32 = Color32::from_rgb(255, 155, 163);
 
@@ -58,13 +63,13 @@ impl AccessibleDisclosure for egui::CollapsingHeader {
 
 fn light(color: Color32) -> Color32 {
     match color {
-        BASE => Color32::from_rgb(250, 249, 252),
-        SIDEBAR => Color32::from_rgb(242, 241, 247),
-        CARD => Color32::from_rgb(235, 233, 244),
-        LINE => Color32::from_rgb(210, 207, 222),
-        TEXT => Color32::from_rgb(29, 28, 38),
-        MUTED => Color32::from_rgb(88, 83, 108),
-        ACCENT => Color32::from_rgb(83, 58, 155),
+        BASE => Color32::from_rgb(255, 255, 255),
+        SIDEBAR => Color32::from_rgb(248, 248, 248),
+        CARD => Color32::from_rgb(242, 242, 242),
+        LINE => Color32::from_rgb(119, 119, 119),
+        TEXT => Color32::from_rgb(35, 35, 35),
+        MUTED => Color32::from_rgb(96, 96, 96),
+        ACCENT => Color32::from_rgb(40, 82, 151),
         GREEN => Color32::from_rgb(20, 104, 66),
         RED => Color32::from_rgb(151, 34, 55),
         _ => color,
@@ -164,10 +169,20 @@ pub(super) fn frame(ui: &Ui, color: Color32, margin: i8) -> egui::Frame {
         .inner_margin(margin)
 }
 
-pub(super) fn card(ui: &Ui, color: Color32, margin: i8) -> egui::Frame {
-    frame(ui, color, margin)
-        .corner_radius(8)
-        .stroke(egui::Stroke::new(1.0, tint(ui, LINE)))
+fn has_semibold(ui: &Ui) -> bool {
+    ui.ctx().data(|data| {
+        data.get_temp::<bool>(egui::Id::unique("semibold-font"))
+            .unwrap_or(false)
+    })
+}
+
+pub(super) fn heading(ui: &Ui, title: impl Into<String>, size: f32) -> RichText {
+    let text = RichText::new(title).size(size);
+    if has_semibold(ui) {
+        text.family(egui::FontFamily::Name("Interface Semibold".into()))
+    } else {
+        text.strong()
+    }
 }
 
 pub(super) fn desktop_style(
@@ -182,7 +197,15 @@ pub(super) fn desktop_style(
     let mut style = egui::Style::default();
     style.spacing.item_spacing = egui::vec2(8.0, 8.0);
     style.spacing.button_padding = egui::vec2(9.0, 5.0);
-    style.spacing.interact_size.y = 26.0;
+    style.spacing.interact_size.y = 28.0;
+    for (role, font) in [
+        (egui::TextStyle::Body, FontId::proportional(15.0)),
+        (egui::TextStyle::Button, FontId::proportional(14.0)),
+        (egui::TextStyle::Small, FontId::proportional(13.0)),
+        (egui::TextStyle::Monospace, FontId::monospace(14.0)),
+    ] {
+        style.text_styles.insert(role, font);
+    }
     style.spacing.scroll.bar_width = if high_contrast { 10.0 } else { 6.0 };
     let palette = |color| {
         if let Some(system) = system {
@@ -202,46 +225,52 @@ pub(super) fn desktop_style(
         egui::Visuals::light()
     };
     v.override_text_color = Some(palette(TEXT));
+    v.weak_text_color = Some(palette(MUTED));
     v.panel_fill = palette(BASE);
     v.extreme_bg_color = palette(BASE);
-    v.window_fill = palette(SIDEBAR);
+    v.window_fill = if dark || high_contrast {
+        palette(CARD)
+    } else {
+        palette(BASE)
+    };
     v.faint_bg_color = palette(CARD);
     v.hyperlink_color = palette(ACCENT);
-    v.widgets.noninteractive.bg_stroke.color = palette(LINE);
+    let divider = if high_contrast {
+        palette(LINE)
+    } else {
+        palette(BASE).lerp_to_gamma(palette(TEXT), 0.08)
+    };
+    v.widgets.noninteractive.bg_stroke.color = divider;
+    v.window_stroke = egui::Stroke::new(1.0, divider);
+    v.menu_corner_radius = egui::CornerRadius::same(7);
     v.selection.bg_fill = if let Some(system) = system {
         system.selection()
     } else {
         match (dark, high_contrast) {
             (true, true) => Color32::from_rgb(64, 53, 0),
             (false, true) => Color32::from_rgb(204, 219, 255),
-            (true, false) => Color32::from_rgb(71, 61, 113),
-            (false, false) => Color32::from_rgb(220, 208, 251),
+            (true, false) => Color32::from_rgb(53, 53, 53),
+            (false, false) => Color32::from_rgb(231, 231, 231),
         }
     };
-    if dark || high_contrast {
-        v.widgets.inactive.bg_fill = palette(CARD);
-        v.widgets.inactive.weak_bg_fill = palette(CARD);
-        v.widgets.inactive.bg_stroke.color = palette(LINE);
-        v.widgets.hovered.bg_fill = if high_contrast {
-            palette(CARD)
-        } else {
-            Color32::from_rgb(54, 52, 65)
-        };
-        v.widgets.hovered.weak_bg_fill = v.widgets.hovered.bg_fill;
-        v.widgets.active.bg_fill = if high_contrast {
-            v.selection.bg_fill
-        } else {
-            Color32::from_rgb(66, 61, 88)
-        };
-        v.widgets.active.weak_bg_fill = v.widgets.active.bg_fill;
-        v.widgets.open.bg_fill = palette(CARD);
-        v.widgets.open.weak_bg_fill = palette(CARD);
-    }
+    v.widgets.inactive.bg_fill = palette(CARD);
+    v.widgets.inactive.weak_bg_fill = palette(CARD);
+    v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, palette(LINE));
+    v.widgets.hovered.bg_fill = if high_contrast {
+        palette(CARD)
+    } else {
+        palette(SIDEBAR).lerp_to_gamma(palette(TEXT), 0.08)
+    };
+    v.widgets.hovered.weak_bg_fill = v.widgets.hovered.bg_fill;
+    v.widgets.active.bg_fill = v.selection.bg_fill;
+    v.widgets.active.weak_bg_fill = v.widgets.active.bg_fill;
+    v.widgets.open.bg_fill = palette(CARD);
+    v.widgets.open.weak_bg_fill = palette(CARD);
+    let focus = egui::Stroke::new(2.0, palette(ACCENT));
+    v.selection.stroke = focus;
+    v.widgets.hovered.bg_stroke = focus;
+    v.widgets.active.bg_stroke = focus;
     if high_contrast {
-        let focus = egui::Stroke::new(2.0, palette(ACCENT));
-        v.selection.stroke = focus;
-        v.widgets.hovered.bg_stroke = focus;
-        v.widgets.active.bg_stroke = focus;
         v.widgets.open.bg_stroke.color = palette(LINE);
         v.widgets.noninteractive.fg_stroke.color = palette(TEXT);
         v.widgets.inactive.fg_stroke.color = palette(TEXT);
@@ -300,6 +329,22 @@ pub(super) fn install(ctx: &egui::Context) {
                     .insert(0, name.to_owned());
             }
         }
+        if let Ok(data) = std::fs::read(path.join("seguisb.ttf")) {
+            let family = "Interface Semibold";
+            fonts
+                .font_data
+                .insert(family.into(), egui::FontData::from_owned(data).into());
+            let mut faces = vec![family.into()];
+            faces.extend(
+                fonts.families[&egui::FontFamily::Proportional]
+                    .iter()
+                    .cloned(),
+            );
+            fonts
+                .families
+                .insert(egui::FontFamily::Name(family.into()), faces);
+            ctx.data_mut(|data| data.insert_temp(egui::Id::unique("semibold-font"), true));
+        }
         for (name, file) in [
             ("MS Gothic", "msgothic.ttc"),
             ("Malgun Gothic", "malgun.ttf"),
@@ -336,7 +381,7 @@ pub(super) fn code(ui: &mut Ui, body: &str, diff: bool) {
             line,
             0.0,
             TextFormat {
-                font_id: FontId::monospace(13.0),
+                font_id: FontId::monospace(14.0),
                 color: tint(ui, color),
                 background: if high_contrast(ui.ctx()) {
                     Color32::TRANSPARENT
@@ -348,7 +393,7 @@ pub(super) fn code(ui: &mut Ui, body: &str, diff: bool) {
             },
         );
     }
-    selectable(ui, Label::new(job).extend());
+    selectable_lines(ui, Label::new(job).extend(), diff);
 }
 
 pub(super) fn markdown(ui: &mut Ui, body: &str) {
@@ -383,20 +428,47 @@ pub(super) fn markdown(ui: &mut Ui, body: &str) {
             }
             Event::End(TagEnd::CodeBlock) => {
                 if let Some((language, content)) = code_block.take() {
-                    card(ui, SIDEBAR, 10).show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(language).small().color(tint(ui, MUTED)));
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui.small_button("Copy").clicked() {
-                                        ui.ctx().copy_text(content.clone());
-                                    }
-                                },
-                            );
+                    let diff = matches!(language.as_str(), "diff" | "patch");
+                    frame(ui, SIDEBAR, 0)
+                        .inner_margin(egui::Margin::symmetric(9, 6))
+                        .corner_radius(6)
+                        .show(ui, |ui| {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                                let copy = ui
+                                    .add(
+                                        egui::Button::new("")
+                                            .frame_when_inactive(false)
+                                            .min_size(egui::Vec2::splat(22.0)),
+                                    )
+                                    .accessible_name("Copy code")
+                                    .on_hover_text(format!("Copy {language} code"));
+                                glyph(
+                                    ui,
+                                    copy.rect.shrink(5.0),
+                                    WorkbenchIcon::Copy,
+                                    tint(ui, MUTED),
+                                );
+                                if copy.clicked() {
+                                    ui.ctx().copy_text(content.clone());
+                                }
+                                ui.scope_builder(
+                                    egui::UiBuilder::new()
+                                        .layout(egui::Layout::top_down(egui::Align::Min))
+                                        .accessibility_label(format!("{language} code")),
+                                    |ui| {
+                                        egui::ScrollArea::horizontal()
+                                            .min_scrolled_width(0.0)
+                                            .show(ui, |ui| {
+                                                code(
+                                                    ui,
+                                                    content.strip_suffix('\n').unwrap_or(&content),
+                                                    diff,
+                                                )
+                                            });
+                                    },
+                                );
+                            });
                         });
-                        egui::ScrollArea::horizontal().show(ui, |ui| code(ui, &content, false));
-                    });
                 }
             }
             Event::Start(Tag::Heading { .. }) => heading = true,
@@ -431,7 +503,7 @@ pub(super) fn markdown(ui: &mut Ui, body: &str) {
                 job.append(
                     &format!("{}{marker}", "  ".repeat(lists.len().saturating_sub(1))),
                     0.0,
-                    format_text(14.0, tint(ui, MUTED)),
+                    format_text(15.0, tint(ui, MUTED)),
                 );
             }
             Event::End(TagEnd::Paragraph | TagEnd::Item) => {
@@ -441,19 +513,19 @@ pub(super) fn markdown(ui: &mut Ui, body: &str) {
                 }
             }
             Event::Text(value) | Event::Html(value) | Event::InlineHtml(value) => {
-                let color = if heading || strong > 0 {
-                    ACCENT
-                } else if quotes > 0 {
-                    MUTED
-                } else {
-                    TEXT
-                };
+                let size = if heading { 19.0 } else { 15.0 };
+                let color = if quotes > 0 { MUTED } else { TEXT };
                 job.append(
                     &value,
                     0.0,
                     TextFormat {
                         italics: emphasis > 0,
-                        ..format_text(if heading { 19.0 } else { 14.0 }, tint(ui, color))
+                        font_id: if (heading || strong > 0) && has_semibold(ui) {
+                            FontId::new(size, egui::FontFamily::Name("Interface Semibold".into()))
+                        } else {
+                            FontId::proportional(size)
+                        },
+                        ..format_text(size, tint(ui, color))
                     },
                 );
             }
@@ -461,13 +533,13 @@ pub(super) fn markdown(ui: &mut Ui, body: &str) {
                 &value,
                 0.0,
                 TextFormat {
-                    font_id: FontId::monospace(13.0),
-                    background: tint(ui, CARD),
-                    ..format_text(14.0, tint(ui, ACCENT))
+                    font_id: FontId::monospace(14.0),
+                    background: tint(ui, SIDEBAR),
+                    ..format_text(15.0, tint(ui, TEXT))
                 },
             ),
-            Event::SoftBreak => job.append(" ", 0.0, format_text(14.0, tint(ui, TEXT))),
-            Event::HardBreak => job.append("\n", 0.0, format_text(14.0, tint(ui, TEXT))),
+            Event::SoftBreak => job.append(" ", 0.0, format_text(15.0, tint(ui, TEXT))),
+            Event::HardBreak => job.append("\n", 0.0, format_text(15.0, tint(ui, TEXT))),
             Event::Rule => {
                 flush(ui, &mut job);
                 ui.separator();
@@ -476,7 +548,7 @@ pub(super) fn markdown(ui: &mut Ui, body: &str) {
                 job.append(
                     if checked { "☑ " } else { "☐ " },
                     0.0,
-                    format_text(14.0, tint(ui, ACCENT)),
+                    format_text(15.0, tint(ui, ACCENT)),
                 );
             }
             _ => {}
@@ -496,13 +568,48 @@ fn format_text(size: f32, color: Color32) -> TextFormat {
 
 fn flush(ui: &mut Ui, job: &mut LayoutJob) {
     if !job.text.is_empty() {
-        selectable(ui, Label::new(std::mem::take(job)).wrap());
+        ui.scope(|ui| {
+            ui.set_max_width(ui.available_width().min(PROSE_WIDTH));
+            selectable(ui, Label::new(std::mem::take(job)).wrap());
+        });
     }
 }
 
 /// The virtual transcript keeps the selected rows alive even outside the clip.
 fn selectable(ui: &mut Ui, label: Label) {
+    selectable_lines(ui, label, false);
+}
+
+fn selectable_lines(ui: &mut Ui, label: Label, fill_rows: bool) {
+    let right = ui.max_rect().right().min(ui.clip_rect().right());
     let (pos, galley, response) = label.selectable(true).layout_in_ui(ui);
+    if fill_rows {
+        // LayoutJob coalesces adjacent lines with identical formatting.
+        let mut sections = galley.job.sections.iter().peekable();
+        let mut offset = 0;
+        for (row, line) in galley
+            .rows
+            .iter()
+            .zip(galley.job.text.split_inclusive('\n'))
+        {
+            while sections
+                .peek()
+                .is_some_and(|s| s.byte_range.end.0 <= offset)
+            {
+                sections.next();
+            }
+            offset += line.len();
+            if let Some(section) = sections.peek()
+                && section.format.background != Color32::TRANSPARENT
+            {
+                let mut rect = row.rect().translate(pos.to_vec2());
+                rect.set_right(right);
+                if ui.is_rect_visible(rect) {
+                    ui.painter().rect_filled(rect, 0, section.format.background);
+                }
+            }
+        }
+    }
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), galley.text())
     });
@@ -648,7 +755,7 @@ pub(super) fn split_diff(ui: &mut Ui, rows: &[DiffRow<'_>]) {
                             &text,
                             0.0,
                             TextFormat {
-                                font_id: FontId::monospace(13.0),
+                                font_id: FontId::monospace(14.0),
                                 color: tint(ui, color),
                                 background: if high_contrast(ui.ctx()) {
                                     Color32::TRANSPARENT
@@ -660,7 +767,7 @@ pub(super) fn split_diff(ui: &mut Ui, rows: &[DiffRow<'_>]) {
                             },
                         );
                     }
-                    selectable(ui, Label::new(job).extend());
+                    selectable_lines(ui, Label::new(job).extend(), true);
                 });
         }
     });
@@ -685,5 +792,88 @@ fn diff_colors(marker: char, dark: bool) -> (Color32, Color32) {
             },
         ),
         _ => (TEXT, Color32::TRANSPARENT),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changed_row_backgrounds_follow_the_text_after_identical_context_lines() {
+        let body = "first\nsecond\nthird\n- before\n+ after";
+        let ctx = egui::Context::default();
+        let mut frame = ctx.run_ui(Default::default(), |ui| code(ui, body, true));
+        frame.textures_delta.clear();
+        let text = frame
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == body => Some(text),
+                _ => None,
+            })
+            .unwrap();
+        for (index, marker) in [(3, '-'), (4, '+')] {
+            let y = text.pos.y + text.galley.rows[index].rect().center().y;
+            let fill = diff_colors(marker, ctx.theme() == egui::Theme::Dark).1;
+            assert!(frame.shapes.iter().any(|shape| matches!(&shape.shape,
+                egui::Shape::Rect(rect) if rect.fill == fill && rect.rect.contains(egui::pos2(text.pos.x + 150.0, y)))));
+        }
+    }
+
+    #[test]
+    fn wide_transcripts_wrap_prose_but_leave_code_its_full_width() {
+        let prose = "Readable paragraphs wrap at a comfortable width. ".repeat(9);
+        let source = "sample_identifier ".repeat(10);
+        let body = format!("{prose}\n\n```rust\n{source}\n```");
+        let ctx = egui::Context::default();
+        let mut frame = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_max_width(1280.0);
+            markdown(ui, &body);
+        });
+        frame.textures_delta.clear();
+        let width = |prefix: &str| {
+            frame
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::epaint::Shape::Text(text) if text.galley.text().starts_with(prefix) => {
+                        Some(text.galley.size().x)
+                    }
+                    _ => None,
+                })
+                .expect("text should be visible")
+        };
+        assert!(width("Readable paragraphs") <= PROSE_WIDTH + 1.0);
+        assert!(width("sample_identifier") > PROSE_WIDTH);
+    }
+
+    #[test]
+    fn standard_themes_keep_text_controls_and_diff_markers_readable() {
+        for theme in [egui::Theme::Light, egui::Theme::Dark] {
+            let dark = theme == egui::Theme::Dark;
+            let palette = |color| if dark { color } else { light(color) };
+            let visuals = desktop_style(theme, false, false, None).visuals;
+            for surface in [
+                palette(BASE),
+                palette(SIDEBAR),
+                palette(CARD),
+                visuals.selection.bg_fill,
+            ] {
+                for ink in [TEXT, MUTED, ACCENT] {
+                    assert!(
+                        contrast_ratio(palette(ink), surface) >= 4.5,
+                        "{theme:?} {ink:?} on {surface:?}"
+                    );
+                }
+                for stroke in [visuals.selection.stroke, visuals.widgets.inactive.bg_stroke] {
+                    assert!(stroke.width >= 1.0 && contrast_ratio(stroke.color, surface) >= 3.0);
+                }
+            }
+            for marker in ['+', '-'] {
+                let (ink, fill) = diff_colors(marker, dark);
+                assert!(contrast_ratio(palette(ink), fill) >= 4.5);
+            }
+        }
     }
 }

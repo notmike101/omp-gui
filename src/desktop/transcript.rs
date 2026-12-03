@@ -473,6 +473,10 @@ impl RowHeights {
         self.top(row + 1) - self.top(row)
     }
 
+    pub fn is_measured(&self, row: usize) -> bool {
+        self.measured[row].is_some()
+    }
+
     pub fn row_at(&self, offset: f32) -> usize {
         self.tops
             .partition_point(|top| *top <= offset)

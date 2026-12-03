@@ -90,6 +90,56 @@ fn desktop_state_survives_reopening_without_sharing_drafts_between_sessions() {
 }
 
 #[test]
+fn restart_restores_offset_inside_a_wrapped_virtual_row() {
+    use super::{state::Position, transcript_view::TranscriptView};
+    use eframe::egui;
+    use std::collections::HashMap;
+
+    let saved = Position {
+        row: 2399,
+        within: 653.3906,
+    };
+    let mut positions = HashMap::from([(String::from("session"), saved)]);
+    let mut transcript = Transcript::default();
+    let mut rows: Vec<_> = (0..=saved.row).map(|_| Message::default()).collect();
+    rows[saved.row] = Message::from_wire(&json!({
+        "role": "assistant", "content": "Long wrapped message. ".repeat(500)
+    }));
+    transcript.replace_messages(rows);
+    let ctx = egui::Context::default();
+    let mut view = TranscriptView::default();
+    for width in [420.0, 300.0] {
+        let mut viewport_offset = 0.0;
+        for _ in 0..4 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 240.0),
+                )),
+                ..Default::default()
+            };
+            let mut frame = ctx.run_ui(input, |ui| {
+                let output = view.show_rows(
+                    ui,
+                    egui::ScrollArea::vertical().id_salt("transcript"),
+                    "session",
+                    &mut transcript,
+                    &mut positions,
+                    None,
+                );
+                viewport_offset = output.state.clamped_offset().y;
+            });
+            frame.textures_delta.clear();
+        }
+        let actual = positions.get("session").expect("restored above the bottom");
+        assert_eq!(actual.row, saved.row);
+        assert!((actual.within - saved.within).abs() < 0.1, "{actual:?}");
+        let expected = transcript.heights.top(saved.row) + saved.within;
+        assert!((viewport_offset - expected).abs() < 0.1);
+    }
+}
+
+#[test]
 fn transcript_index_locates_variable_height_rows_after_measurement() {
     use super::transcript::RowHeights;
     let mut heights = RowHeights::default();
@@ -364,6 +414,24 @@ fn context_usage_requires_both_upstream_values() {
             if seq == 1 { Some((123, 32768)) } else { None }
         );
     }
+}
+
+#[test]
+fn fresh_desktop_opens_conversation_and_upgrades_keep_explicit_pane_choices() {
+    use super::{SideTab, state::ViewState};
+
+    let fresh = ViewState::default();
+    assert!(fresh.navigator_open);
+    assert!(!fresh.side_open);
+    assert!(!fresh.split_diff);
+
+    let saved: ViewState = serde_json::from_value(json!({
+        "navigator_open": false, "side_open": true, "side_tab": "Review", "split_diff": true
+    }))
+    .unwrap();
+    assert!(!saved.navigator_open);
+    assert!(saved.side_open && saved.split_diff);
+    assert_eq!(saved.side_tab, SideTab::Review);
 }
 
 #[test]

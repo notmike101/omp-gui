@@ -83,6 +83,7 @@ def main():
         env.update({key: str(agent.parent) for key in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA")})
         env.update(PI_CODING_AGENT_DIR=str(agent), OMP_GUI_DATA_DIR=str(scratch / "gui"), OMP_GUI_OMP=str(omp))
         env["GIT_CONFIG_NOSYSTEM"] = "1"
+        env["PSModuleAnalysisCachePath"] = str(scratch / "ps-module-cache")
         powershell = Path(env["SYSTEMROOT"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
         review_file = workspace / "review fixture.txt"
         review_file.write_text("Original fixture line\n", encoding="utf-8")
@@ -121,11 +122,13 @@ def main():
                 with sqlite3.connect(scratch / "gui" / "desktop.db") as db:
                     db.execute("CREATE TABLE desktop_state (id INTEGER PRIMARY KEY, state BLOB NOT NULL)")
                     db.execute("INSERT INTO desktop_state VALUES (1, ?)", (json.dumps(state).encode(),))
+                setup_ids = set()
                 for action, data, event in [
                     ("prompt", {"message": "/mcp help"}, lambda e: e.get("type") == "command_output" and "/mcp test" in e.get("text", "")),
                     ("mcp_check", {"server": "fixture-missing"}, lambda e: e.get("command") == "mcp_check" and e.get("success")),
                 ]:
                     action_id = str(uuid.uuid4())
+                    setup_ids.add(action_id)
                     assert host.request(route + "/actions", {"id": action_id, "action": action, "data": data})["accepted"]
                     def ready():
                         events = [row["event"] for row in host.request(route + "/events")["events"]]
@@ -137,18 +140,35 @@ def main():
                 hwnd = wait_for(lambda: find_window(desktop, pid), "native window on inactive Win32 desktop")
                 output = scratch / "uia-result.txt"
                 script = Path(__file__).resolve().parent / "fixtures/native_providers.ps1"
-                worker, _ = launch(powershell, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                    "-File", str(script), "-Window", str(hwnd), "-BaseUrl", f"http://127.0.0.1:{model.server_port}/fixture-catalog",
-                    "-AccountLabel", account["label"], "-ReviewFile", review_file.name,
-                    "-OutputFile", str(output), *(["-TranscriptOnly"] if args.transcript else [])], name, workspace, env)
-                try:
-                    assert win32event.WaitForSingleObject(worker, 120000) == win32con.WAIT_OBJECT_0, "UI Automation timed out"
-                    result = output.read_text(encoding="utf-8-sig").strip()
-                    assert win32process.GetExitCodeProcess(worker) == 0, result
-                    print(result, flush=True)
-                finally:
-                    close_process(worker)
-                if not args.transcript:
+                def drive(*flags):
+                    output.unlink(missing_ok=True)
+                    worker, _ = launch(powershell, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                        "-File", str(script), "-Window", str(hwnd), "-BaseUrl", f"http://127.0.0.1:{model.server_port}/fixture-catalog",
+                        "-AccountLabel", account["label"], "-ReviewFile", review_file.name,
+                        "-OutputFile", str(output), *flags], name, workspace, env)
+                    try:
+                        assert win32event.WaitForSingleObject(worker, 120000) == win32con.WAIT_OBJECT_0, "UI Automation timed out"
+                        result = output.read_text(encoding="utf-8-sig").strip()
+                        assert win32process.GetExitCodeProcess(worker) == 0, result
+                        print(result, flush=True)
+                    finally:
+                        close_process(worker)
+
+                drive(*(["-TranscriptOnly"] if args.transcript else []))
+                if args.transcript:
+                    def completed():
+                        page = host.request(route + "/events")
+                        return page["status"] == "idle" and not page["pending"] and any(
+                            row["event"].get("type") == "prompt_result"
+                            and row["event"].get("status") == "completed"
+                            for row in page["events"]
+                            if row["event"].get("id") not in setup_ids
+                        )
+                    wait_for(completed, "desktop-submitted prompt and agent form to settle")
+                    host.close()
+                    host = Host(exe.with_name("omp-host.exe"), env, workspace)
+                    drive("-ReconnectOnly")
+                else:
                     assert host.request("/v1/providers/accounts", account_query) == {"accounts": []}
                 assert review_file.read_text(encoding="utf-8") == "Modified fixture line\n"
                 assert input_desktop_name() == original_input

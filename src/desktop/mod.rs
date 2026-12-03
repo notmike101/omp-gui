@@ -20,6 +20,9 @@ mod worktrees;
 #[cfg(test)]
 mod tests;
 
+#[cfg(all(test, windows))]
+mod visual_fixture;
+
 use std::{
     collections::{HashMap, HashSet},
     time::{Duration, Instant},
@@ -125,7 +128,7 @@ struct Desktop {
     file_review: Option<api::FileReview>,
     review_file_path: Option<String>,
     file_search: file_search::FileSearch,
-    review_path: String,
+    discard_change: Option<Value>,
     files: Option<Files>,
     file_path: String,
     editor_line: u32,
@@ -168,8 +171,21 @@ impl Desktop {
                 Some(format!("Desktop state: {error}")),
             ),
         };
+        let worker = api::Worker::start(ctx.clone());
+        let mut app = Self::with_state(ctx, worker, local, store, native::system_accessibility());
+        app.connect();
+        app.error = state_error;
+        app
+    }
+
+    fn with_state(
+        ctx: egui::Context,
+        worker: api::Worker,
+        local: ClientState,
+        store: Option<StateStore>,
+        system_accessibility: native::SystemAccessibility,
+    ) -> Self {
         ctx.set_theme(local.view.theme.preference());
-        let system_accessibility = native::system_accessibility();
         render::apply_accessibility(&ctx, local.view.accessibility, system_accessibility);
         let root_view = local
             .view
@@ -177,8 +193,8 @@ impl Desktop {
             .get(&local.view.selected.root)
             .cloned()
             .unwrap_or_default();
-        let mut app = Self {
-            worker: api::Worker::start(ctx.clone()),
+        Self {
+            worker,
             context: ctx,
             native: Default::default(),
             export_saved: None,
@@ -215,7 +231,7 @@ impl Desktop {
             file_review: None,
             review_file_path: root_view.review_file,
             file_search: Default::default(),
-            review_path: String::new(),
+            discard_change: None,
             files: None,
             file_path: root_view.file_path,
             editor_line: root_view.editor_line.max(1),
@@ -242,10 +258,7 @@ impl Desktop {
             management: Default::default(),
             dialog_value: (String::new(), String::new()),
             dialog_form: dialogs::DialogForm::default(),
-        };
-        app.connect();
-        app.error = state_error;
-        app
+        }
     }
 
     fn save_local(&mut self, force: bool) {
@@ -450,13 +463,12 @@ impl Desktop {
         self.local.view.split_diff = saved.split_diff;
         self.file_path = saved.file_path;
         self.editor_line = saved.editor_line.max(1);
-        self.review_path.clear();
+        self.discard_change = None;
         self.review = None;
         self.file_review = None;
         self.review_file_path = saved.review_file;
         self.file_search = Default::default();
         self.files = None;
-        self.terminals.expanded = false;
         self.refresh_side();
     }
 
@@ -550,8 +562,10 @@ impl Desktop {
 
     fn apply_reply(&mut self, reply: Reply, result: Result<Value, String>) -> Result<(), String> {
         match reply {
+            Reply::Disconnected => self.hello = None,
             Reply::Connect => {
                 self.connecting = false;
+                self.hello = None;
                 self.hello = Some(Self::decode(result)?);
                 self.transcripts.clear();
                 self.transcript_view.reset_scroll();
@@ -871,8 +885,16 @@ impl Desktop {
             | Reply::TerminalClosed(_)) => self.terminal_reply(reply, result)?,
             Reply::Review(number) if number == self.request_number => {
                 self.loading_side = false;
-                match Self::decode(result) {
+                match Self::decode::<Review>(result) {
                     Ok(review) => {
+                        if !review
+                            .files
+                            .iter()
+                            .any(|file| Some(&file.path) == self.review_file_path.as_ref())
+                        {
+                            self.review_file_path = None;
+                            self.file_review = None;
+                        }
                         self.review = Some(review);
                         if let Some(path) = self.review_file_path.clone() {
                             self.load_review_file(Some(path));

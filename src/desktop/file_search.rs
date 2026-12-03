@@ -2,7 +2,7 @@ use eframe::egui::{self, Button, Key, ScrollArea, TextEdit, Ui};
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{Desktop, Selection, api::Reply};
+use super::{Desktop, Selection, api::Reply, render};
 
 #[derive(Default)]
 pub(super) struct FileSearch {
@@ -40,25 +40,52 @@ impl Desktop {
 
     pub(super) fn file_search(&mut self, ui: &mut Ui) -> Option<(String, u32)> {
         let mut run = false;
-        ui.horizontal(|ui| {
-            let response = ui.add(
-                TextEdit::singleline(&mut self.file_search.query)
-                    .desired_width((ui.available_width() - 90.0).max(80.0))
-                    .char_limit(200)
-                    .hint_text("Search workspace files"),
-            );
-            if std::mem::take(&mut self.file_search.focus) {
-                response.request_focus();
-            }
-            if response.changed() {
-                self.file_search.result = None;
-                self.file_search.pending = None;
-            }
-            let enabled =
-                !self.file_search.query.trim().is_empty() && self.file_search.pending.is_none();
-            run = enabled
-                && (ui.add(Button::new("Search")).clicked()
-                    || (response.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter))));
+        let search_id = ui.make_persistent_id("file-search-input");
+        let focused = ui.memory(|mem| mem.has_focus(search_id));
+        let mut field = render::frame(ui, render::CARD, 0)
+            .corner_radius(8)
+            .inner_margin(egui::Margin::symmetric(8, 2));
+        if focused || render::high_contrast(ui.ctx()) {
+            field = field.stroke(ui.visuals().selection.stroke);
+        }
+        field.show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let response = ui.add(
+                    TextEdit::singleline(&mut self.file_search.query)
+                        .id(search_id)
+                        .frame(egui::Frame::NONE)
+                        .desired_width((ui.available_width() - 38.0).max(40.0))
+                        .char_limit(200)
+                        .hint_text("Search workspace files"),
+                );
+                if std::mem::take(&mut self.file_search.focus) {
+                    response.request_focus();
+                }
+                if response.changed() {
+                    self.file_search.result = None;
+                    self.file_search.pending = None;
+                }
+                let enabled =
+                    !self.file_search.query.trim().is_empty() && self.file_search.pending.is_none();
+                let icon = egui::Atom::paint(egui::Vec2::splat(15.0), |ui, args| {
+                    render::glyph(
+                        ui,
+                        args.rect,
+                        render::WorkbenchIcon::Search,
+                        args.fallback_text_color,
+                    )
+                });
+                let search = ui
+                    .add_enabled(enabled, Button::new(icon).frame_when_inactive(false))
+                    .on_hover_text("Search (Enter)");
+                search.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, enabled, "Search")
+                });
+                run = search.clicked()
+                    || (enabled
+                        && response.lost_focus()
+                        && ui.input(|input| input.key_pressed(Key::Enter)));
+            })
         });
         if run {
             let request = uuid::Uuid::new_v4().to_string();
@@ -99,6 +126,7 @@ impl Desktop {
                                 if ui
                                     .add(
                                         Button::new(format!("{}:{}", result.path, result.line))
+                                            .frame_when_inactive(false)
                                             .truncate(),
                                     )
                                     .on_hover_text(&result.text)

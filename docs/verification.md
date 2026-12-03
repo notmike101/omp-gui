@@ -1,5 +1,9 @@
 # Verification record
 
+## Desktop layout and interaction
+
+The [offline desktop fixture](visual-acceptance.md) renders the native workbench against in-memory data on an inactive Windows desktop. Use it to check the layout, keyboard workflow and visual changes without connecting to a host.
+
 ## Run without foreground interaction
 
 These checks use background processes and a headless browser. `--no-desktop` covers the host and real OMP workflow without creating an OMP GUI window. Native window-close and keyboard interaction require the interactive fixture or a separate Windows desktop environment.
@@ -110,7 +114,7 @@ The workbench keeps `interrupted` as the turn status and records a durable reaso
 
 Windows 11 Pro x64 build 26300 was running a disposable portable desktop profile with a real PowerShell ConPTY. Windows contrast changed to the active system palette with a black window background, white text and a purple link color. The workbench followed those colors without restarting, and the **Theme** menu showed **High contrast (Windows)** and **Reduce motion (Windows)** as checked and controlled by Windows. A synthetic line printed with black text on a black background became readable in the live terminal. The original Windows settings were restored, and the running app returned to its normal palette, ANSI colors and editable local controls. [Win32 preference API](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-systemparametersinfow)
 
-To reproduce, open the packaged desktop with a disposable project and show **Theme** and a synthetic terminal. Toggle a Windows contrast theme and animation effects in Windows Settings. Observe the active system colors and the Windows-controlled checkboxes in **Theme**. Restore the previous Windows settings and check that both the app palette and the local controls return without a restart.
+To reproduce, open the packaged desktop with a disposable project and open **Application → Appearance** and a synthetic terminal. Toggle a Windows contrast theme and animation effects in Windows Settings. Observe the active system colors and the Windows-controlled checkboxes in **Appearance**. Restore the previous Windows settings and check that both the app palette and the local controls return without a restart.
 
 ### Live Windows Narrator terminal check
 
@@ -151,7 +155,7 @@ node tests/mobile_transcript_e2e.cjs
 
 ## Native UI Automation on an inactive desktop
 
-`tests/native_providers_e2e.py` starts the packaged workbench on a new inactive Win32 desktop and operates it through Windows UI Automation. The harness leaves the current input desktop selected. It collapses and expands the workspace navigator entry, expands the review action, and stages and unstages one changed file. It refreshes the displayed review between operations, checks the Git index after each operation, and verifies that the worktree content stayed intact. It then opens **Providers**, discovers a model with no fallback, checks that model through OMP, and removes a synthetic stored credential. [Windows desktop objects](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-createdesktopw)
+`tests/native_providers_e2e.py` starts the packaged workbench on a new inactive Win32 desktop and operates it through Windows UI Automation. The harness leaves the current input desktop selected. It collapses and expands the workspace entry and opens Files, Terminal and Review from the header. It cancels a discard, stages and unstages the selected file, checks the Git index after each operation, and verifies the original working-tree edit survived. It then opens **Providers**, discovers a model with no fallback, checks that model through OMP, and removes a synthetic stored credential. [Windows desktop objects](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-createdesktopw)
 
 ```powershell
 py -3 -m pip install pywin32==312
@@ -161,7 +165,7 @@ py -3 -B tests/native_providers_e2e.py <portable-omp-gui.exe> <pinned-omp.exe> -
 
 Run under a logged-in Windows user in a session that can create desktop objects and use UI Automation. The test uses the bundled Windows PowerShell, Git for Windows and a disposable OMP profile. It compares the input desktop name before and after. On Windows 11 Pro x64 build 26300 the fixture verified the native workspace and review disclosure actions and the Stored OMP accounts toggle.
 
-The transcript run uses real OMP output from an MCP connection check and `/mcp help` in the same session. It exercises both disclosures independently, opens the peer's shared draft during a conflict, and selects the peer's version.
+The transcript run uses real OMP output from an MCP connection check and `/mcp help` in the same session. It exercises both disclosures independently, opens the peer's shared draft during a conflict, submits the peer's version from the composer, answers the agent's form, and reconnects the desktop after a host restart.
 
 ## Native large history
 
