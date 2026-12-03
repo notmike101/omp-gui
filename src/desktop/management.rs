@@ -109,6 +109,7 @@ struct Draft {
     key: String,
     value: String,
     detail: String,
+    boolean_setting: bool,
     revision: Option<String>,
 }
 
@@ -121,6 +122,7 @@ impl Draft {
             key: key.into(),
             value: String::new(),
             detail: String::new(),
+            boolean_setting: false,
             revision: None,
         }
     }
@@ -354,96 +356,97 @@ impl ManagementWindow {
         }
     }
 
-    fn show(&mut self, ctx: &egui::Context, worker: &api::Worker) {
-        let mut open = self.open;
+    fn show(&mut self, ui: &mut egui::Ui, worker: &api::Worker) {
+        let ctx = ui.ctx().clone();
         let mut next = None;
         let busy = self.pending.is_some();
-        egui::Window::new("OMP Management")
-            .open(&mut open)
-            .collapsible(false)
-            .default_width(660.0)
-            .show(ctx, |ui| {
-                ui.label(&self.root_label);
-                ui.horizontal_wrapped(|ui| {
-                    ui.add_enabled_ui(!busy && self.draft.is_none(), |ui| {
-                        for tab in Tab::ALL {
-                            ui.selectable_value(&mut self.tab, tab, tab.label());
-                        }
-                        if ui.button("Refresh").clicked() {
-                            self.notice = None;
-                            next = Some(Operation::Inspect);
-                        }
-                    });
-                });
-                if busy {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label(match self.pending.as_ref().map(|(_, op)| op) {
-                            Some(Operation::Write(_)) => "Applying change…",
-                            Some(Operation::Read(_)) => "Reading resource…",
-                            _ => "Loading OMP inventory…",
-                        });
-                    });
-                } else if let Some(notice) = self.notice {
-                    ui.label(notice);
+        ui.weak(&self.root_label);
+        ui.horizontal_wrapped(|ui| {
+            ui.add_enabled_ui(!busy && self.draft.is_none(), |ui| {
+                for tab in Tab::ALL {
+                    if super::view::inline_tab(
+                        ui,
+                        egui::Button::new(tab.label()),
+                        tab.label(),
+                        self.tab == tab,
+                    )
+                    .clicked()
+                    {
+                        self.tab = tab;
+                    }
                 }
-                if let Some(error) = &self.error {
-                    ui.colored_label(ui.visuals().error_fg_color, error);
+                if ui
+                    .add(egui::Button::new("Refresh").frame_when_inactive(false))
+                    .clicked()
+                {
+                    self.notice = None;
+                    next = Some(Operation::Inspect);
                 }
-                ui.separator();
-                ScrollArea::vertical()
-                    .max_height((ctx.content_rect().height() - 190.0).max(160.0))
-                    .id_salt((self.tab.label(), self.draft.is_some()))
-                    .show(ui, |ui| {
-                        ui.add_enabled_ui(!busy, |ui| {
-                            if let Some(draft) = &mut self.draft {
-                                match edit(ui, draft) {
-                                    Some(Edit::Review(remove)) => match draft.review(remove) {
-                                        Ok(write) => {
-                                            self.error = None;
-                                            self.confirmation = Some(write);
-                                        }
-                                        Err(error) => self.error = Some(error.into()),
-                                    },
-                                    Some(Edit::Cancel) => {
-                                        self.draft = None;
-                                        self.error = None;
-                                    }
-                                    None => {}
-                                }
-                            } else if let Some(snapshot) = &self.snapshot {
-                                ui.add(
-                                    TextEdit::singleline(&mut self.search)
-                                        .desired_width(f32::INFINITY)
-                                        .hint_text("Search this section"),
-                                );
-                                for warning in
-                                    items(&snapshot["warnings"]).filter_map(Value::as_str)
-                                {
-                                    ui.label(warning);
-                                }
-                                if let Some((draft, read)) =
-                                    inventory(ui, snapshot, self.tab, &self.search)
-                                {
-                                    self.notice = None;
-                                    self.error = None;
-                                    if read {
-                                        next = Some(Operation::Read(draft));
-                                    } else {
-                                        self.draft = Some(draft);
-                                    }
-                                }
-                            }
-                        });
-                    });
             });
-        if !open {
-            *self = Self::default();
-            return;
+        });
+        if busy {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(match self.pending.as_ref().map(|(_, op)| op) {
+                    Some(Operation::Write(_)) => "Applying change…",
+                    Some(Operation::Read(_)) => "Reading resource…",
+                    _ => "Loading OMP inventory…",
+                });
+            });
+        } else if let Some(notice) = self.notice {
+            ui.label(notice);
         }
+        if let Some(error) = &self.error {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        }
+        ui.separator();
+        if self.snapshot.is_some() && self.draft.is_none() {
+            ui.add(
+                TextEdit::singleline(&mut self.search)
+                    .desired_width(ui.available_width())
+                    .hint_text(format!("Search {}", self.tab.label().to_lowercase())),
+            );
+        }
+        ScrollArea::vertical()
+            .max_height(ui.available_height())
+            .id_salt((self.tab.label(), self.draft.is_some()))
+            .show(ui, |ui| {
+                ui.add_enabled_ui(!busy, |ui| {
+                    if let Some(draft) = &mut self.draft {
+                        match edit(ui, draft) {
+                            Some(Edit::Review(remove)) => match draft.review(remove) {
+                                Ok(write) => {
+                                    self.error = None;
+                                    self.confirmation = Some(write);
+                                }
+                                Err(error) => self.error = Some(error.into()),
+                            },
+                            Some(Edit::Cancel) => {
+                                self.draft = None;
+                                self.error = None;
+                            }
+                            None => {}
+                        }
+                    } else if let Some(snapshot) = &self.snapshot {
+                        for warning in items(&snapshot["warnings"]).filter_map(Value::as_str) {
+                            ui.label(warning);
+                        }
+                        if let Some((draft, read)) = inventory(ui, snapshot, self.tab, &self.search)
+                        {
+                            self.notice = None;
+                            self.error = None;
+                            if read {
+                                next = Some(Operation::Read(draft));
+                            } else {
+                                self.draft = Some(draft);
+                            }
+                        }
+                    }
+                });
+            });
         if let Some(write) = &self.confirmation {
             let modal =
-                egui::Modal::new(egui::Id::unique("omp-management-confirm")).show(ctx, |ui| {
+                egui::Modal::new(egui::Id::unique("omp-management-confirm")).show(&ctx, |ui| {
                     ui.set_width(440.0_f32.min(ctx.content_rect().width() - 40.0));
                     ui.heading("Confirm OMP change");
                     ui.label(&write.summary);
@@ -472,6 +475,7 @@ impl ManagementWindow {
 
 impl Desktop {
     pub(super) fn open_management(&mut self) {
+        self.settings = Some(super::view::SettingsPage::Omp);
         let target = &self.local.view.selected;
         let Some(workspace) = self
             .workspaces
@@ -502,7 +506,7 @@ impl Desktop {
         self.management.send(&self.worker, Operation::Inspect);
     }
 
-    pub(super) fn management_window(&mut self, ctx: &egui::Context) {
+    pub(super) fn validate_management_target(&mut self) {
         if !self.management.open {
             return;
         }
@@ -517,9 +521,26 @@ impl Desktop {
                 })
         {
             self.management = ManagementWindow::default();
-            return;
         }
-        self.management.show(ctx, &self.worker);
+    }
+
+    pub(super) fn management_page(&mut self, ui: &mut egui::Ui) {
+        if self.hello.is_none() || self.connecting {
+            ui.label("Connect to the host to view OMP configuration.");
+            if ui
+                .add_enabled(!self.connecting, egui::Button::new("Reconnect"))
+                .clicked()
+            {
+                self.connect();
+            }
+        } else if self.selected_root().is_none() {
+            ui.label("Choose a checkout in Projects to view its OMP configuration.");
+        } else {
+            if !self.management.open {
+                self.open_management();
+            }
+            self.management.show(ui, &self.worker);
+        }
     }
 
     pub(super) fn apply_management(&mut self, id: Uuid, result: Result<Value, String>) {
@@ -601,7 +622,7 @@ fn edit(ui: &mut egui::Ui, draft: &mut Draft) -> Option<Edit> {
         Tab::Plugins => "Target",
     };
     ui.label(key_label);
-    if existing_resource {
+    if existing_resource || draft.boolean_setting {
         ui.monospace(&draft.key);
     } else {
         ui.add(TextEdit::singleline(&mut draft.key).desired_width(f32::INFINITY));
@@ -611,6 +632,16 @@ fn edit(ui: &mut egui::Ui, draft: &mut Draft) -> Option<Edit> {
     }
     let policy = matches!(draft.kind.as_str(), "mcp_enabled" | "mcp_disabled");
     match draft.tab {
+        Tab::Settings if draft.boolean_setting => {
+            ui.label("New value");
+            ui.horizontal(|ui| {
+                for (value, label) in [("true", "On"), ("false", "Off")] {
+                    if ui.radio(draft.value == value, label).clicked() {
+                        draft.value = value.into();
+                    }
+                }
+            });
+        }
         Tab::Settings => {
             ui.label("New JSON value");
             ui.add(
@@ -743,7 +774,7 @@ fn inventory(ui: &mut egui::Ui, data: &Value, tab: Tab, search: &str) -> Option<
             }
         });
         if !detail.is_empty() {
-            ui.label(detail);
+            ui.weak(detail);
         }
     };
     match tab {
@@ -753,7 +784,18 @@ fn inventory(ui: &mut egui::Ui, data: &Value, tab: Tab, search: &str) -> Option<
                 entries(&settings["effective"]).filter(|(key, _)| key.as_str() != "modelRoles")
             {
                 let mut draft = Draft::new(tab, "project", kind, key);
-                draft.detail = format!("{} · {}", field(meta, "type"), field(meta, "description"));
+                draft.boolean_setting = field(meta, "type") == "boolean";
+                draft.detail = if draft.boolean_setting
+                    && let Some(enabled) = meta["value"].as_bool()
+                {
+                    format!(
+                        "{} · Currently {}",
+                        field(meta, "description"),
+                        if enabled { "on" } else { "off" }
+                    )
+                } else {
+                    format!("{} · {}", field(meta, "type"), field(meta, "description"))
+                };
                 let scopes = [("Project", "project"), ("User", "user")]
                     .into_iter()
                     .filter_map(|(label, scope)| settings[scope].get(key).map(|_| label))

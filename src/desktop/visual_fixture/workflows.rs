@@ -164,3 +164,44 @@ fn pending_session_approval_renders_without_answering() {
         "approval"
     );
 }
+
+#[test]
+fn settings_opens_from_both_layouts_and_returns_to_the_draft() {
+    for sidebar in [true, false] {
+        let (mut app, requests) =
+            fixture(egui::Context::default(), "discussion", state::Theme::Light);
+        app.local.view.navigator_open = sidebar;
+        let draft = app.local.drafts[SESSION].text.clone();
+        click(&mut app, "Settings");
+        frame(&mut app, vec![]);
+        let inspect = requests
+            .try_iter()
+            .find_map(|request| match request {
+                Request::Http {
+                    reply: Reply::Management(id),
+                    ..
+                } => Some(id),
+                _ => None,
+            })
+            .unwrap();
+        app.apply_management(inspect, Ok(json!({"settings":{"effective":{"autoResume":{"type":"boolean","description":"Resume last session"}}}})));
+        assert!(label(&frame(&mut app, vec![]), "autoResume").is_some());
+        click(&mut app, "Manage");
+        click(&mut app, "On");
+        click(&mut app, "Review save");
+        assert!(label(&frame(&mut app, vec![]), "Confirm OMP change").is_some());
+        click(&mut app, "Confirm and apply");
+        assert!(requests.try_iter().any(|request| matches!(request,
+            Request::Http {body: Some(body), ..} if body["key"] == "autoResume" && body["value"] == true && body["scope"] == "project")));
+        click(&mut app, "Appearance");
+        click(&mut app, "Dark");
+        assert!(matches!(app.local.view.theme, state::Theme::Dark));
+        click(&mut app, "Host & providers");
+        assert!(label(&frame(&mut app, vec![]), "Providers").is_some());
+        click(&mut app, "OMP configuration");
+        click(&mut app, "Back to workbench");
+        assert!(app.settings.is_none());
+        assert_eq!(app.local.drafts[SESSION].text, draft);
+        assert_eq!(app.local.view.navigator_open, sidebar);
+    }
+}

@@ -1,8 +1,10 @@
 # Desktop OMP management
 
-Select the execution root, then open **Application → Host → OMP configuration…**. The window shows searchable settings, model roles, MCP declarations, resources, and packages. Project scope edits the selected root’s OMP configuration. User scope follows the selected environment’s OMP profile and can affect other workspaces. Changing roots closes the window and clears its drafts. A confirmed request already accepted by the host can still finish.
+Select the execution root, then click **Settings** at the bottom of Projects. With Projects hidden, **Settings** is in the header. **OMP configuration** opens in a dedicated settings area and shows searchable settings, model roles, MCP declarations, resources, and packages. Project scope edits the selected root’s OMP configuration. User scope follows the selected environment’s OMP profile and can affect other workspaces. Choose **Back to workbench** to return to the conversation. Returning to Settings keeps unfinished configuration edits for the same connected checkout. Changing the checkout or disconnecting clears them. A confirmed request already accepted by the host can still finish.
 
-Each change shows its exact target and scope before confirmation. Settings, role and MCP replacement fields start blank. MCP inventory shows names, scopes, transport and enablement. Existing command, URL, argument, environment and header values stay in their config. Open ordinary resources explicitly to load their text. If a resource changes before save, reopen it to resolve the revision conflict.
+![Dedicated Settings area showing synthetic OMP options](images/desktop-settings.png)
+
+Each change shows its exact target and scope before confirmation. Boolean settings offer **On** and **Off**. Other setting values, role assignments, and MCP replacement fields start blank. MCP inventory shows names, scopes, transport and enablement. Existing command, URL, argument, environment and header values stay in their config. Open ordinary resources explicitly to load their text. If a resource changes before save, reopen it to resolve the revision conflict.
 
 Plugin and marketplace operations delegate to OMP. Inspect the package source before accepting a change that can load executable code. After a timeout, refresh inventory before retrying. [Host management contract](management.md)
 

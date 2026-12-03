@@ -12,8 +12,100 @@ use super::{
     transcript::{field, model_name},
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SettingsPage {
+    Omp,
+    Appearance,
+    Host,
+}
+
 impl Desktop {
     pub(super) fn draw(&mut self, ui: &mut Ui) {
+        self.validate_management_target();
+        if let Some(page) = self.settings {
+            self.settings_area(ui, page);
+        } else {
+            self.workbench(ui);
+        }
+        if let Some(id) = self.local.view.session.clone() {
+            self.extension_dialog(ui.ctx(), &id);
+        }
+        self.forms(ui.ctx());
+        self.host_windows(ui.ctx());
+        self.provider_window(ui.ctx());
+        self.terminal_stop_confirmation(ui.ctx());
+        self.terminals.show_screen_text(ui.ctx());
+    }
+
+    fn settings_button(&mut self, ui: &mut Ui) {
+        if ui
+            .add(
+                Button::new((glyph_atom(render::WorkbenchIcon::Sliders), "Settings"))
+                    .frame_when_inactive(false),
+            )
+            .clicked()
+        {
+            self.settings = Some(SettingsPage::Omp);
+        }
+    }
+
+    fn settings_area(&mut self, ui: &mut Ui, page: SettingsPage) {
+        Panel::left("settings-navigation")
+            .exact_size(180.0)
+            .resizable(false)
+            .frame(render::frame(ui, SIDEBAR, 12))
+            .show(ui, |ui| {
+                if ui
+                    .add(Button::new("Back to workbench").frame_when_inactive(false))
+                    .clicked()
+                {
+                    self.settings = None;
+                    self.focus_composer = true;
+                }
+                ui.add_space(20.0);
+                ui.label(render::heading(ui, "Settings", 20.0));
+                ui.add_space(10.0);
+                for (section, name) in [
+                    (SettingsPage::Omp, "OMP configuration"),
+                    (SettingsPage::Appearance, "Appearance"),
+                    (SettingsPage::Host, "Host & providers"),
+                ] {
+                    if flat_row(ui, page == section, name).clicked() {
+                        self.settings = Some(section);
+                    }
+                }
+            });
+        let Some(page) = self.settings else { return };
+        egui::CentralPanel::default()
+            .frame(render::frame(ui, BASE, 20))
+            .show(ui, |ui| {
+                ui.set_max_width(ui.available_width().min(900.0));
+                if let Some(error) = &self.error {
+                    ui.colored_label(ui.visuals().error_fg_color, error);
+                    if ui.small_button("Dismiss").clicked() {
+                        self.error = None;
+                    }
+                }
+                let title = match page {
+                    SettingsPage::Omp => "OMP configuration",
+                    SettingsPage::Appearance => "Appearance",
+                    SettingsPage::Host => "Host & providers",
+                };
+                ui.label(render::heading(ui, title, 24.0));
+                ui.add_space(12.0);
+                match page {
+                    SettingsPage::Omp => self.management_page(ui),
+                    SettingsPage::Appearance => {
+                        self.appearance_menu(ui);
+                    }
+                    SettingsPage::Host => {
+                        egui::ScrollArea::vertical().show(ui, |ui| self.host_menu(ui));
+                    }
+                }
+            });
+    }
+
+    fn workbench(&mut self, ui: &mut Ui) {
         self.palette_shortcuts(ui.ctx());
         let compact = ui.available_width() < 980.0;
         let navigator_visible = self.local.view.navigator_open && !self.tool_fills_window();
@@ -56,6 +148,7 @@ impl Desktop {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if !navigator_visible {
                             self.application_overflow(ui, true);
+                            self.settings_button(ui);
                         }
                         for (tab, label, icon) in [
                             (SideTab::Terminal, "Terminal", Icon::Terminal),
@@ -237,34 +330,42 @@ impl Desktop {
                     self.conversation(ui);
                 }
             });
-        if let Some(id) = self.local.view.session.clone() {
-            self.extension_dialog(ui.ctx(), &id);
-        }
-        self.forms(ui.ctx());
-        self.host_windows(ui.ctx());
-        self.provider_window(ui.ctx());
-        self.terminal_stop_confirmation(ui.ctx());
-        self.terminals.show_screen_text(ui.ctx());
     }
 
     fn appearance_menu(&mut self, ui: &mut Ui) {
-        for (label, theme) in [
-            ("System", super::state::Theme::System),
-            ("Light", super::state::Theme::Light),
-            ("Dark", super::state::Theme::Dark),
-        ] {
-            if ui
-                .selectable_label(self.local.view.theme == theme, label)
-                .clicked()
-            {
-                self.local.view.theme = theme;
-                ui.ctx().set_theme(theme.preference());
-                ui.close();
+        let on_page = self.settings == Some(SettingsPage::Appearance);
+        let mut theme_options = |ui: &mut Ui| {
+            for (label, theme) in [
+                ("System", super::state::Theme::System),
+                ("Light", super::state::Theme::Light),
+                ("Dark", super::state::Theme::Dark),
+            ] {
+                if ui
+                    .selectable_label(self.local.view.theme == theme, label)
+                    .clicked()
+                {
+                    self.local.view.theme = theme;
+                    ui.ctx().set_theme(theme.preference());
+                    if !on_page {
+                        ui.close();
+                    }
+                }
             }
+        };
+        if on_page {
+            ui.label(render::heading(ui, "Theme", 16.0));
+            ui.horizontal_wrapped(|ui| theme_options(ui));
+            ui.add_space(12.0);
+            ui.label(render::heading(ui, "Zoom", 16.0));
+            ui.horizontal_wrapped(egui::gui_zoom::zoom_menu_buttons);
+            ui.add_space(12.0);
+            ui.label(render::heading(ui, "Accessibility", 16.0));
+        } else {
+            theme_options(ui);
+            ui.separator();
+            egui::gui_zoom::zoom_menu_buttons(ui);
+            ui.separator();
         }
-        ui.separator();
-        egui::gui_zoom::zoom_menu_buttons(ui);
-        ui.separator();
         let system = self.system_accessibility;
         let preference = &mut self.local.view.accessibility;
         let system_contrast = system.contrast.is_some();
@@ -598,9 +699,10 @@ impl Desktop {
         use render::WorkbenchIcon as Icon;
         Panel::bottom("navigator-footer")
             .show_separator_line(false)
-            .exact_size(32.0)
+            .exact_size(66.0)
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {
+                self.settings_button(ui);
                 ui.horizontal_centered(|ui| {
                     let commands = Button::new((glyph_atom(Icon::Search), "Commands"))
                         .frame_when_inactive(false);
@@ -2563,7 +2665,12 @@ fn glyph_atom(icon: render::WorkbenchIcon) -> egui::Atom<'static> {
     })
 }
 
-fn inline_tab(ui: &mut Ui, button: Button<'_>, label: &str, selected: bool) -> egui::Response {
+pub(super) fn inline_tab(
+    ui: &mut Ui,
+    button: Button<'_>,
+    label: &str,
+    selected: bool,
+) -> egui::Response {
     let response = ui.add(button.frame_when_inactive(false));
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::Button, response.enabled(), selected, label)

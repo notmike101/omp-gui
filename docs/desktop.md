@@ -13,7 +13,7 @@ The native window uses eframe 0.37 with Glow, AccessKit, Windows clipboard integ
 
 ## Desktop workflow
 
-The first session opens with Projects and the conversation visible. The **Application** menu (•••) is at the foot of Projects beside **Commands**. It moves to the header when Projects is hidden. The project rail runs the full height of the window. The header above the conversation identifies the checkout and session. Focus or hover over the title for the full path, or activate it to copy the path. Select **Review**, **Files**, or **Terminal** in the header to open that tool. Select the active tool again to return to the conversation.
+The first session opens with Projects and the conversation visible. **Settings** at the bottom of Projects opens a separate area for OMP configuration, appearance, and host and provider controls. When Projects is hidden, choose **Settings** from the header. **Back to workbench** returns to the same session and draft. The **Application** menu (•••) is at the foot of Projects beside **Commands**. It moves to the header when Projects is hidden. The project rail runs the full height of the window. The header above the conversation identifies the checkout and session. Focus or hover over the title for the full path, or activate it to copy the path. Select **Review**, **Files**, or **Terminal** in the header to open that tool. Select the active tool again to return to the conversation.
 
 At 980 logical pixels and above, drag the divider to size a docked tool, or choose **Expand** to use the window. At narrower widths the tool uses the main area automatically. **Back to conversation** returns to the draft. Existing saved pane and theme choices take precedence over fresh-install defaults.
 

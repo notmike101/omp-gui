@@ -27,7 +27,7 @@ def cases():
                 yield width, height, theme, "discussion", scale
             yield width, height, theme, "review", 100
             yield width, height, theme, "empty", 100
-    for scene in ("files", "terminal"):
+    for scene in ("files", "terminal", "settings"):
         yield 820, 700, "light", scene, 100
         yield 1280, 800, "dark", scene, 100
     yield 1280, 800, "dark", "contrast", 100

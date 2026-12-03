@@ -152,6 +152,7 @@ struct Desktop {
     providers: Option<providers::ProviderWindow>,
     pairing: pairing::PairingPanel,
     worktrees: Option<worktrees::WorktreeWindow>,
+    settings: Option<view::SettingsPage>,
     management: management::ManagementWindow,
     dialog_value: (String, String),
     dialog_form: dialogs::DialogForm,
@@ -255,6 +256,7 @@ impl Desktop {
             providers: None,
             pairing: pairing::PairingPanel::default(),
             worktrees: None,
+            settings: None,
             management: Default::default(),
             dialog_value: (String::new(), String::new()),
             dialog_form: dialogs::DialogForm::default(),
@@ -1028,7 +1030,6 @@ impl eframe::App for Desktop {
         self.draw(ui);
         self.pairing.show(ui.ctx(), &self.worker);
         self.worktree_window(ui.ctx());
-        self.management_window(ui.ctx());
         self.history_windows(ui.ctx());
         self.subagent_window(ui.ctx());
         self.palette_window(ui.ctx());

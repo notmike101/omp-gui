@@ -21,6 +21,7 @@ The capture app calls the real workbench draw method with a synthetic client sta
 | Review with selected file, stage actions and unified diff | All three | Light and dark | 100% | 6 |
 | Empty workbench | All three | Light and dark | 100% | 6 |
 | File browser and terminal with synthetic PowerShell output | 820 × 700 light, 1280 × 800 dark | Light and dark | 100% | 4 |
+| Dedicated Settings with synthetic OMP options | 820 × 700 light, 1280 × 800 dark | Light and dark | 100% | 2 |
 | High-contrast discussion | 1280 × 800 | Dark | 100% | 1 |
 
 The filename records the logical viewport and percentage. For example, `discussion-light-1280x800-125.png` contains 1600 × 1000 native pixels. The fixture normalizes pixels per point for deterministic scale coverage across Windows display settings. Font and OpenGL driver versions can affect rasterization.
