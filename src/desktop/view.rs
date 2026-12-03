@@ -65,8 +65,9 @@ impl Desktop {
                 ui.add_space(20.0);
                 ui.label(render::heading(ui, "Settings", 20.0));
                 ui.add_space(10.0);
+                self.settings_navigation(ui);
+                ui.separator();
                 for (section, name) in [
-                    (SettingsPage::Omp, "OMP configuration"),
                     (SettingsPage::Appearance, "Appearance"),
                     (SettingsPage::Host, "Host & providers"),
                 ] {
@@ -87,7 +88,7 @@ impl Desktop {
                     }
                 }
                 let title = match page {
-                    SettingsPage::Omp => "OMP configuration",
+                    SettingsPage::Omp => self.management_title(),
                     SettingsPage::Appearance => "Appearance",
                     SettingsPage::Host => "Host & providers",
                 };
@@ -2689,7 +2690,11 @@ fn icon_menu(ui: &mut Ui, icon: render::WorkbenchIcon, name: &str, contents: imp
     named_icon(response, name);
 }
 
-fn flat_row(ui: &mut Ui, selected: bool, label: impl Into<egui::WidgetText>) -> egui::Response {
+pub(super) fn flat_row(
+    ui: &mut Ui,
+    selected: bool,
+    label: impl Into<egui::WidgetText>,
+) -> egui::Response {
     let button = Button::new((label.into(), egui::Atom::grow()))
         .selected(selected)
         .frame_when_inactive(selected)

@@ -373,6 +373,7 @@ pub(super) enum Request {
     ProfileSettings {
         id: uuid::Uuid,
         executable: Option<std::path::PathBuf>,
+        route: &'static str,
         edit: Option<Value>,
     },
     Http {
@@ -423,6 +424,7 @@ impl Worker {
                     Request::ProfileSettings {
                         id,
                         executable,
+                        route,
                         edit,
                     } => {
                         let results = results.clone();
@@ -435,7 +437,7 @@ impl Worker {
                                         .into_iter().find(|exe| omp_gui::install::probe_engine(exe).is_ok())
                                         .ok_or_else(|| "Could not find the supported OMP executable for profile settings.".to_owned())?,
                                 };
-                                omp_gui::local_profile_settings(exe, edit)
+                                omp_gui::local_profile_settings(exe, route, edit)
                                     .map_err(|e| e.to_string())
                             })();
                             let _ = results.send((Reply::Management(id), result));

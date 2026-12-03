@@ -80,7 +80,9 @@ fn fixture(
             .expect("in-memory configuration request");
         app.apply_management(id, Ok(json!({"settings":{"effective":{
             "autoResume":{"type":"boolean","description":"Resume the last session when opening OMP.","value":false},
-            "defaultThinkingLevel":{"type":"string","description":"Default reasoning effort for new sessions."}
+            "defaultThinkingLevel":{"type":"enum","description":"Default reasoning effort for new sessions.","value":"high"},
+            "temperature":{"type":"number","description":"Sampling temperature for new requests.","value":0.7},
+            "enabledModels":{"type":"array","description":"Model selectors available in the picker."}
         },"user":{"autoResume":{"value":true}},"project":{"autoResume":{"value":false}}}})));
     }
     if scene == "review" {

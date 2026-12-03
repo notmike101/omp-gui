@@ -29,9 +29,18 @@ const MCP_KINDS: &[(&str, &str)] = &[
     ("mcp_enabled", "User allow list"),
     ("mcp_disabled", "User deny list"),
 ];
+const SKILL_ACTIONS: &[(&str, &str)] = &[
+    ("skill_install", "Install"),
+    ("skill_update", "Update"),
+    ("skill_uninstall", "Uninstall"),
+];
 const PLUGIN_ACTIONS: &[(&str, &str)] = &[
     ("install", "Install"),
     ("link", "Link"),
+    ("config_set", "Set plugin option"),
+    ("config_delete", "Reset plugin option"),
+    ("feature_enable", "Enable feature"),
+    ("feature_disable", "Disable feature"),
     ("upgrade", "Upgrade"),
     ("enable", "Enable"),
     ("disable", "Disable"),
@@ -64,14 +73,18 @@ enum Tab {
     Settings,
     Roles,
     Mcp,
+    Skills,
     Resources,
+    Providers,
     Plugins,
 }
 
 impl Tab {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 7] = [
         Self::Settings,
         Self::Roles,
+        Self::Providers,
+        Self::Skills,
         Self::Mcp,
         Self::Resources,
         Self::Plugins,
@@ -82,6 +95,8 @@ impl Tab {
             Self::Settings => "Settings",
             Self::Roles => "Model roles",
             Self::Mcp => "MCP",
+            Self::Providers => "Providers",
+            Self::Skills => "Skills",
             Self::Resources => "Resources",
             Self::Plugins => "Plugins",
         }
@@ -89,8 +104,8 @@ impl Tab {
 
     fn route(self) -> &'static str {
         match self {
-            Self::Settings | Self::Roles | Self::Mcp => "config",
-            Self::Resources => "resource",
+            Self::Settings | Self::Roles | Self::Mcp | Self::Providers => "config",
+            Self::Skills | Self::Resources => "resource",
             Self::Plugins => "plugin",
         }
     }
@@ -108,8 +123,8 @@ struct Draft {
     kind: String,
     key: String,
     value: String,
-    detail: String,
-    boolean_setting: bool,
+    provider_fields: [String; 3],
+    plugin_option: String,
     revision: Option<String>,
 }
 
@@ -121,8 +136,8 @@ impl Draft {
             kind: kind.into(),
             key: key.into(),
             value: String::new(),
-            detail: String::new(),
-            boolean_setting: false,
+            provider_fields: Default::default(),
+            plugin_option: String::new(),
             revision: None,
         }
     }
@@ -133,7 +148,11 @@ impl Draft {
             return Err("Enter a name or target.");
         }
         let (verb, body) = match self.tab {
-            Tab::Resources => {
+            Tab::Skills if self.kind.starts_with("skill_") => (
+                label(SKILL_ACTIONS, &self.kind),
+                json!({"action":self.kind,"target":key}),
+            ),
+            Tab::Resources | Tab::Skills => {
                 if !remove
                     && (self.value.is_empty()
                         || self.value.len() > 1024 * 1024
@@ -159,10 +178,17 @@ impl Draft {
                         "Project plugin actions require name@marketplace. Use User scope for links and marketplaces.",
                     );
                 }
-                (
-                    label(PLUGIN_ACTIONS, &self.kind),
-                    json!({"action":self.kind,"target":key}),
-                )
+                let mut body = json!({"action":self.kind,"target":key});
+                if self.kind.starts_with("feature_") || self.kind.starts_with("config_") {
+                    if self.scope != "user" || self.plugin_option.trim().is_empty() {
+                        return Err("Enter the option or feature name in global scope.");
+                    }
+                    body["option"] = json!(self.plugin_option.trim());
+                    if self.kind == "config_set" {
+                        body["value"] = json!(self.value);
+                    }
+                }
+                (label(PLUGIN_ACTIONS, &self.kind), body)
             }
             _ => {
                 let policy = matches!(self.kind.as_str(), "mcp_enabled" | "mcp_disabled");
@@ -170,6 +196,26 @@ impl Draft {
                     Value::Bool(!remove)
                 } else if remove {
                     Value::Null
+                } else if self.tab == Tab::Providers {
+                    let mut fields: serde_json::Map<String, Value> = if self.value.trim().is_empty()
+                    {
+                        Default::default()
+                    } else {
+                        serde_json::from_str(&self.value)
+                            .map_err(|_| "Enter additional fields as a JSON object.")?
+                    };
+                    for (key, text) in ["baseUrl", "api", "apiKey"]
+                        .into_iter()
+                        .zip(&self.provider_fields)
+                    {
+                        if !text.trim().is_empty() {
+                            fields.insert(key.into(), json!(text.trim()));
+                        }
+                    }
+                    if fields.is_empty() {
+                        return Err("Enter at least one provider field.");
+                    }
+                    Value::Object(fields)
                 } else if self.tab == Tab::Roles {
                     let selector = self.value.trim();
                     if selector.is_empty() || selector.chars().any(char::is_whitespace) {
@@ -183,7 +229,7 @@ impl Draft {
                         return Err("Use Remove to clear this entry.");
                     }
                     if self.tab == Tab::Mcp && value.as_object().is_none_or(|map| map.is_empty()) {
-                        return Err("Enter a JSON object with at least one MCP field.");
+                        return Err("Enter a JSON object with at least one configuration field.");
                     }
                     value
                 };
@@ -202,19 +248,26 @@ impl Draft {
         let mut body = body;
         body["scope"] = json!(self.scope);
         let kind = match self.tab {
-            Tab::Resources => label(RESOURCE_KINDS, &self.kind),
+            Tab::Skills | Tab::Resources => label(RESOURCE_KINDS, &self.kind),
             Tab::Mcp => label(MCP_KINDS, &self.kind),
             _ => self.tab.label(),
         };
         Ok(Write {
-            route: self.tab.route(),
+            route: if self.tab == Tab::Skills && self.kind.starts_with("skill_") {
+                "plugin"
+            } else {
+                self.tab.route()
+            },
             summary: format!("{verb} · {} · {kind} · {key}", label(SCOPES, &self.scope)),
             trust: match self.tab {
                 Tab::Settings | Tab::Roles => "This changes native OMP configuration.",
+                Tab::Providers => {
+                    "OMP loads these provider definitions to validate the model catalog. Credentials and command-backed fields use OMP's native behavior."
+                }
                 Tab::Mcp => {
                     "MCP configuration can start local programs or connect to remote servers. Continue only for commands and servers you trust."
                 }
-                Tab::Resources => {
+                Tab::Resources | Tab::Skills => {
                     "OMP can load these files as instructions or executable code. Continue only if you trust the contents."
                 }
                 Tab::Plugins => {
@@ -249,6 +302,8 @@ pub(super) struct ManagementWindow {
     tab: Tab,
     project_scope: bool,
     search: String,
+    category: String,
+    inputs: std::collections::HashMap<(bool, String), String>,
     snapshot: Option<Value>,
     pending: Option<(Uuid, Operation)>,
     draft: Option<Draft>,
@@ -301,12 +356,17 @@ impl ManagementWindow {
                         ("root_environment", root.environment.clone()),
                     ]);
                 }
-                body = Some(std::mem::take(&mut write.body));
+                body = Some(write.body.clone());
             }
         }
         self.error = None;
         let request = if self.root.is_none() {
+            if let Operation::Read(draft) = &operation {
+                suffix = Some("read");
+                body = Some(json!({"scope":draft.scope,"kind":draft.kind,"name":draft.key}));
+            }
             Request::ProfileSettings {
+                route: suffix.unwrap_or("inspect"),
                 id,
                 executable: self.executable.clone(),
                 edit: body,
@@ -345,7 +405,11 @@ impl ManagementWindow {
                     })
                     .map_err(|_| "The host returned an invalid resource.".into())
             }
-            (Operation::Write(_), Ok(value)) if value["ok"] == true => {
+            (Operation::Write(write), Ok(value)) if value["ok"] == true => {
+                if let Some(key) = write.body["key"].as_str() {
+                    self.inputs
+                        .remove(&(write.body["scope"] == "project", key.to_owned()));
+                }
                 self.draft = None;
                 self.notice = Some("Saved. Refreshing OMP inventory…");
                 self.send(worker, Operation::Inspect);
@@ -379,21 +443,6 @@ impl ManagementWindow {
         }
         ui.horizontal_wrapped(|ui| {
             ui.add_enabled_ui(!busy && self.draft.is_none(), |ui| {
-                for tab in Tab::ALL {
-                    if self.root.is_none() && !matches!(tab, Tab::Settings | Tab::Roles) {
-                        continue;
-                    }
-                    if super::view::inline_tab(
-                        ui,
-                        egui::Button::new(tab.label()),
-                        tab.label(),
-                        self.tab == tab,
-                    )
-                    .clicked()
-                    {
-                        self.tab = tab;
-                    }
-                }
                 if ui
                     .add(egui::Button::new("Refresh").frame_when_inactive(false))
                     .clicked()
@@ -451,7 +500,7 @@ impl ManagementWindow {
             .show(ui, |ui| {
                 ui.add_enabled_ui(!busy, |ui| {
                     if let Some(draft) = &mut self.draft {
-                        match edit(ui, draft) {
+                        match edit(ui, draft, self.root.is_some()) {
                             Some(Edit::Review(remove)) => match draft.review(remove) {
                                 Ok(write) => {
                                     self.error = None;
@@ -469,11 +518,28 @@ impl ManagementWindow {
                         for warning in items(&snapshot["warnings"]).filter_map(Value::as_str) {
                             ui.label(warning);
                         }
-                        if let Some((draft, read)) =
+                        if self.tab == Tab::Settings {
+                            match settings_fields(
+                                ui,
+                                snapshot,
+                                &self.search,
+                                self.project_scope,
+                                &mut self.inputs,
+                                &mut self.category,
+                            ) {
+                                Ok(Some(write)) => self.confirmation = Some(write),
+                                Err(error) => self.error = Some(error.into()),
+                                _ => {}
+                            }
+                        } else if let Some((draft, read)) =
                             inventory(ui, snapshot, self.tab, &self.search, self.project_scope)
                         {
                             self.notice = None;
                             self.error = None;
+                            let mut draft = draft;
+                            if self.root.is_none() {
+                                draft.scope = "user".into();
+                            }
                             if read {
                                 next = Some(Operation::Read(draft));
                             } else {
@@ -563,9 +629,50 @@ impl Desktop {
         }
     }
 
+    pub(super) fn settings_navigation(&mut self, ui: &mut egui::Ui) {
+        let active = self.settings == Some(super::view::SettingsPage::Omp);
+        for tab in Tab::ALL {
+            let name = if tab == Tab::Settings {
+                "OMP configuration"
+            } else {
+                tab.label()
+            };
+            ui.add_enabled_ui(
+                self.management.draft.is_none() || self.management.tab == tab,
+                |ui| {
+                    if super::view::flat_row(ui, active && self.management.tab == tab, name)
+                        .clicked()
+                    {
+                        self.open_management();
+                        if self.management.tab != tab {
+                            self.management.search.clear();
+                        }
+                        self.management.tab = tab;
+                    }
+                },
+            );
+        }
+    }
+
+    pub(super) fn management_title(&self) -> &str {
+        if self.management.tab == Tab::Settings {
+            "OMP configuration"
+        } else {
+            self.management.tab.label()
+        }
+    }
+
     pub(super) fn management_page(&mut self, ui: &mut egui::Ui) {
         if !self.management.open {
             self.open_management();
+        }
+        if self.management.tab == Tab::Providers
+            && self.connected_management_root().is_some()
+            && ui
+                .button("Provider accounts and model catalog...")
+                .clicked()
+        {
+            self.open_providers();
         }
         self.management.show(ui, &self.worker);
     }
@@ -609,22 +716,30 @@ enum Edit {
     Cancel,
 }
 
-fn edit(ui: &mut egui::Ui, draft: &mut Draft) -> Option<Edit> {
+fn edit(ui: &mut egui::Ui, draft: &mut Draft, has_project: bool) -> Option<Edit> {
     let existing_resource = draft.revision.is_some();
     ui.heading(draft.tab.label());
     let policy = matches!(draft.kind.as_str(), "mcp_enabled" | "mcp_disabled");
     ui.horizontal_wrapped(|ui| {
         ui.label("Scope");
-        if existing_resource || policy || matches!(draft.tab, Tab::Settings | Tab::Roles) {
+        if !has_project
+            || draft.tab == Tab::Providers
+            || existing_resource
+            || policy
+            || matches!(draft.tab, Tab::Settings | Tab::Roles)
+        {
             ui.label(label(SCOPES, &draft.scope));
         } else {
             select(ui, "omp-scope", &mut draft.scope, SCOPES);
         }
         match draft.tab {
+            Tab::Skills if draft.kind.starts_with("skill_") => {
+                select(ui, "skill-action", &mut draft.kind, SKILL_ACTIONS)
+            }
             Tab::Resources if !existing_resource => {
                 select(ui, "omp-resource-kind", &mut draft.kind, RESOURCE_KINDS);
             }
-            Tab::Resources => {
+            Tab::Resources | Tab::Skills => {
                 ui.label(label(RESOURCE_KINDS, &draft.kind));
             }
             Tab::Plugins => select(ui, "omp-plugin-action", &mut draft.kind, PLUGIN_ACTIONS),
@@ -645,46 +760,55 @@ fn edit(ui: &mut egui::Ui, draft: &mut Draft) -> Option<Edit> {
         Tab::Settings => "Setting key",
         Tab::Roles => "Role name",
         Tab::Mcp => "Server name",
-        Tab::Resources => "Resource name",
+        Tab::Skills if draft.kind.starts_with("skill_") => "Package",
+        Tab::Skills | Tab::Resources => "Resource name",
+        Tab::Providers => "Provider ID",
         Tab::Plugins => "Target",
     };
     ui.label(key_label);
-    if existing_resource || draft.boolean_setting {
+    if existing_resource {
         ui.monospace(&draft.key);
     } else {
         ui.add(TextEdit::singleline(&mut draft.key).desired_width(f32::INFINITY));
     }
-    if !draft.detail.is_empty() {
-        ui.label(&draft.detail);
-    }
     let policy = matches!(draft.kind.as_str(), "mcp_enabled" | "mcp_disabled");
     match draft.tab {
-        Tab::Settings if draft.boolean_setting => {
-            ui.label("New value");
-            ui.horizontal(|ui| {
-                for (value, label) in [("true", "On"), ("false", "Off")] {
-                    if ui.radio(draft.value == value, label).clicked() {
-                        draft.value = value.into();
-                    }
-                }
-            });
-        }
-        Tab::Settings => {
-            ui.label("New JSON value");
-            ui.add(
-                TextEdit::multiline(&mut draft.value)
-                    .desired_rows(3)
-                    .desired_width(f32::INFINITY)
-                    .code_editor()
-                    .hint_text("false, 42, \"text\", [\"item\"], or {\"key\": \"value\"}"),
-            );
-        }
+        Tab::Settings => unreachable!("settings use inline fields"),
         Tab::Roles => {
             ui.label("New model selector");
             ui.add(
                 TextEdit::singleline(&mut draft.value)
                     .desired_width(f32::INFINITY)
                     .hint_text("provider/model, provider/model:high, or @role"),
+            );
+        }
+        Tab::Providers => {
+            for ((label, hint), field) in [
+                ("Base URL", "https://example.com/v1"),
+                ("API protocol", "openai-completions"),
+                ("API key or environment variable", "MY_API_KEY"),
+            ]
+            .into_iter()
+            .zip(&mut draft.provider_fields)
+            {
+                ui.label(label);
+                ui.add(
+                    TextEdit::singleline(field)
+                        .desired_width(f32::INFINITY)
+                        .password(label.starts_with("API key"))
+                        .hint_text(hint),
+                );
+            }
+            ui.label("Additional fields (JSON)");
+            ui.add(
+                TextEdit::multiline(&mut draft.value)
+                    .code_editor()
+                    .desired_rows(4)
+                    .desired_width(f32::INFINITY)
+                    .hint_text(r#"{"models":[{"id":"model-id","name":"Model"}]}"#),
+            );
+            ui.weak(
+                "Leave fields blank to keep them. Use null in the JSON object to clear a field.",
             );
         }
         Tab::Mcp if !policy => {
@@ -705,7 +829,10 @@ fn edit(ui: &mut egui::Ui, draft: &mut Draft) -> Option<Edit> {
                 "The user deny list suppresses this server across discovery sources."
             });
         }
-        Tab::Resources => {
+        Tab::Skills if draft.kind.starts_with("skill_") => {
+            ui.weak("Enter a registry package such as @owner/skill or a versioned spec.");
+        }
+        Tab::Resources | Tab::Skills => {
             if !existing_resource {
                 ui.label(match draft.kind.as_str() {
                     "skill" => "Use a directory name. OMP stores it as SKILL.md with name and description frontmatter.",
@@ -727,6 +854,19 @@ fn edit(ui: &mut egui::Ui, draft: &mut Draft) -> Option<Edit> {
             );
         }
         Tab::Plugins => {
+            if draft.kind.starts_with("feature_") || draft.kind.starts_with("config_") {
+                draft.scope = "user".into();
+                ui.label(if draft.kind.starts_with("feature_") {
+                    "Feature"
+                } else {
+                    "Option key"
+                });
+                ui.text_edit_singleline(&mut draft.plugin_option);
+                if draft.kind == "config_set" {
+                    ui.label("Value");
+                    ui.add(TextEdit::singleline(&mut draft.value).password(true));
+                }
+            }
             ui.label(match draft.kind.as_str() {
                 "link" => "Enter a local plugin path. Links use User scope.",
                 "marketplace_add" => "Enter a marketplace source or local path. Marketplaces use User scope.",
@@ -743,7 +883,8 @@ fn edit(ui: &mut egui::Ui, draft: &mut Draft) -> Option<Edit> {
                 "Review save"
             })
             .clicked();
-        let remove = (existing_resource || !matches!(draft.tab, Tab::Resources | Tab::Plugins))
+        let remove = (existing_resource
+            || !matches!(draft.tab, Tab::Skills | Tab::Resources | Tab::Plugins))
             && ui
                 .button(
                     if matches!(draft.tab, Tab::Settings | Tab::Roles) && draft.scope == "project" {
@@ -767,6 +908,183 @@ fn edit(ui: &mut egui::Ui, draft: &mut Draft) -> Option<Edit> {
     .inner
 }
 
+fn settings_fields(
+    ui: &mut egui::Ui,
+    data: &Value,
+    search: &str,
+    project: bool,
+    inputs: &mut std::collections::HashMap<(bool, String), String>,
+    category: &mut String,
+) -> Result<Option<Write>, &'static str> {
+    static ENUMS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+        serde_json::from_str(include_str!("omp-enums.json")).expect("pinned OMP enum catalog")
+    });
+    let settings = &data["settings"];
+    let scope = if project { "project" } else { "user" };
+    let terms = search.to_lowercase();
+    let group = |key: &str| {
+        key.split_once('.')
+            .map_or("General".to_owned(), |(name, _)| name.to_owned())
+    };
+    if search.trim().is_empty() {
+        let categories = entries(&settings["effective"])
+            .map(|(key, _)| group(key))
+            .collect::<std::collections::BTreeSet<_>>();
+        egui::ComboBox::from_id_salt("settings-category")
+            .selected_text(if category.is_empty() {
+                "All categories"
+            } else {
+                category.as_str()
+            })
+            .show_ui(ui, |ui| {
+                ui.selectable_value(category, String::new(), "All categories");
+                for name in categories {
+                    ui.selectable_value(category, name.clone(), name);
+                }
+            });
+    }
+    let rows: Vec<_> = entries(&settings["effective"])
+        .filter(|(key, meta)| {
+            if *key == "modelRoles"
+                || (search.trim().is_empty() && !category.is_empty() && group(key) != *category)
+            {
+                return false;
+            }
+            let text = format!("{} {}", key, field(meta, "description")).to_lowercase();
+            terms.split_whitespace().all(|term| text.contains(term))
+        })
+        .collect();
+    ui.weak(format!("{} settings", rows.len()));
+    let mut result = Ok(None);
+    for (key, meta) in rows {
+        ui.push_id((scope, key), |ui| {
+            let layer = settings[scope].get(key);
+            let inherited = project && layer.is_none();
+            let effective = if !project && settings["project"].get(key).is_some() {
+                layer
+            } else {
+                layer.or(Some(meta))
+            };
+            let value = effective
+                .filter(|v| v["redacted"] != true)
+                .and_then(|v| v.get("value"));
+            let mut action = None;
+            ui.separator();
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(key);
+                let ty = field(meta, "type");
+                match ty {
+                    "boolean" => {
+                        for (on, name) in [(true, "On"), (false, "Off")] {
+                            if ui
+                                .radio(value.and_then(Value::as_bool) == Some(on), name)
+                                .clicked()
+                            {
+                                action = Some(Some(json!(on)));
+                            }
+                        }
+                    }
+                    "enum" if ENUMS[key].is_array() => {
+                        egui::ComboBox::from_id_salt("value")
+                            .selected_text(value.and_then(Value::as_str).unwrap_or("Select..."))
+                            .show_ui(ui, |ui| {
+                                for option in items(&ENUMS[key]).filter_map(Value::as_str) {
+                                    if ui
+                                        .selectable_label(
+                                            value.and_then(Value::as_str) == Some(option),
+                                            option,
+                                        )
+                                        .clicked()
+                                    {
+                                        action = Some(Some(json!(option)));
+                                    }
+                                }
+                            });
+                    }
+                    _ => {
+                        let id = (project, key.clone());
+                        if !inputs.contains_key(&id)
+                            && let Some(existing) =
+                                value.filter(|v| v.is_string() || v.is_array() || v.is_object())
+                            && ui
+                                .small_button("Load value")
+                                .on_hover_text("Display the current value in the field")
+                                .clicked()
+                        {
+                            inputs.insert(
+                                id.clone(),
+                                existing
+                                    .as_str()
+                                    .map(str::to_owned)
+                                    .unwrap_or_else(|| existing.to_string()),
+                            );
+                        }
+                        let initial = value
+                            .filter(|v| v.is_number())
+                            .map(Value::to_string)
+                            .unwrap_or_default();
+                        let mut text = inputs.get(&id).cloned().unwrap_or(initial);
+                        let structured = matches!(ty, "record" | "array");
+                        let widget = if structured {
+                            TextEdit::multiline(&mut text).desired_rows(1)
+                        } else {
+                            TextEdit::singleline(&mut text)
+                        };
+                        if ui
+                            .add(widget.desired_width(200.0).hint_text(if structured {
+                                "JSON value"
+                            } else {
+                                ty
+                            }))
+                            .changed()
+                        {
+                            inputs.insert(id.clone(), text.clone());
+                        }
+                        if ui
+                            .add_enabled(inputs.contains_key(&id), egui::Button::new("Save"))
+                            .clicked()
+                        {
+                            match ty {
+                                "enum" | "string" => action = Some(Some(json!(text))),
+                                _ => match serde_json::from_str(&text) {
+                                    Ok(v) if v != Value::Null => action = Some(Some(v)),
+                                    _ => result = Err("Enter a valid non-null JSON value."),
+                                },
+                            }
+                        }
+                    }
+                }
+                if layer.is_some()
+                    && ui
+                        .small_button(if project {
+                            "Remove project override"
+                        } else {
+                            "Reset"
+                        })
+                        .clicked()
+                {
+                    action = Some(None);
+                }
+                if inherited {
+                    ui.weak("Inherited");
+                }
+            });
+            if !field(meta, "description").is_empty() {
+                ui.weak(field(meta, "description"));
+            }
+            if let Some(value) = action {
+                let mut draft = Draft::new(Tab::Settings, scope, "setting", key);
+                let remove = value.is_none();
+                if let Some(value) = value {
+                    draft.value = value.to_string();
+                }
+                result = draft.review(remove).map(Some);
+            }
+        });
+    }
+    result
+}
+
 fn inventory(
     ui: &mut egui::Ui,
     data: &Value,
@@ -779,21 +1097,26 @@ fn inventory(
     let mut matched = 0;
     let mut chosen = None;
     let (button, kind) = match tab {
-        Tab::Settings => ("Edit by key", "setting"),
+        Tab::Settings => unreachable!("settings use inline fields"),
         Tab::Roles => ("Set role", "role"),
         Tab::Mcp => ("Configure MCP", "mcp"),
-        Tab::Resources => ("New resource", "skill"),
+        Tab::Skills => ("New skill", "skill"),
+        Tab::Providers => ("Add provider", "provider"),
+        Tab::Resources => ("New resource", "agent"),
         Tab::Plugins => ("Plugin or marketplace action", "install"),
     };
     if ui.button(button).clicked() {
         let scope = if matches!(tab, Tab::Settings | Tab::Roles) {
             edit_scope
-        } else if tab == Tab::Plugins {
+        } else if matches!(tab, Tab::Providers | Tab::Plugins) {
             "user"
         } else {
             "project"
         };
         chosen = Some((Draft::new(tab, scope, kind, ""), false));
+    }
+    if tab == Tab::Skills && ui.button("Registry package...").clicked() {
+        chosen = Some((Draft::new(tab, edit_scope, "skill_install", ""), false));
     }
     let mut row = |name: &str, detail: &str, draft: Option<Draft>| {
         let searchable = format!("{name} {detail}").to_lowercase();
@@ -808,9 +1131,13 @@ fn inventory(
         ui.horizontal_wrapped(|ui| {
             ui.strong(name);
             if let Some(draft) = draft {
-                let read = draft.tab == Tab::Resources;
+                let read = matches!(draft.tab, Tab::Skills | Tab::Resources);
                 if ui
-                    .small_button(if read { "Edit" } else { "Manage" })
+                    .small_button(if tab == Tab::Plugins {
+                        label(PLUGIN_ACTIONS, &draft.kind)
+                    } else {
+                        "Edit"
+                    })
                     .clicked()
                 {
                     chosen = Some((draft, read));
@@ -822,41 +1149,14 @@ fn inventory(
         }
     };
     match tab {
-        Tab::Settings => {
-            let settings = &data["settings"];
-            for (key, meta) in
-                entries(&settings["effective"]).filter(|(key, _)| key.as_str() != "modelRoles")
-            {
-                let mut draft = Draft::new(tab, edit_scope, kind, key);
-                draft.boolean_setting = field(meta, "type") == "boolean";
-                let global = settings["user"].get(key);
-                let project = settings["project"].get(key);
-                let provenance = match (project_scope, project.is_some(), global.is_some()) {
-                    (true, true, _) => "Project override",
-                    (true, false, true) => "Inherited from global",
-                    (true, false, false) => "No project override",
-                    (false, true, true) => "Set globally · Overridden in this project",
-                    (false, true, false) => "No global value · Set in this project",
-                    (false, false, true) => "Set globally",
-                    (false, false, false) => "No global value",
-                };
-                draft.detail = format!("{} · {provenance}", field(meta, "description"));
-                // Free-form values can contain credentials. Only display typed scalar values.
-                for (name, layer) in [
-                    ("Global", global),
-                    ("Project", project),
-                    ("Effective", Some(meta)),
-                ] {
-                    if let Some(value) = layer
-                        .filter(|v| v["redacted"] != true)
-                        .and_then(|v| v.get("value"))
-                        && (value.is_boolean() || value.is_number())
-                    {
-                        draft.detail.push_str(&format!(" · {name} {value}"));
-                    }
-                }
-                let detail = draft.detail.clone();
-                row(key, &detail, Some(draft));
+        Tab::Settings => unreachable!("settings render their own controls"),
+        Tab::Providers => {
+            for name in items(&data["providers"]).filter_map(Value::as_str) {
+                row(
+                    name,
+                    "Global provider definition",
+                    Some(Draft::new(tab, "user", kind, name)),
+                );
             }
         }
         Tab::Roles => {
@@ -922,10 +1222,13 @@ fn inventory(
                 }
             }
         }
-        Tab::Resources => {
+        Tab::Resources | Tab::Skills => {
             for resource in items(&data["resources"]) {
                 let scope = field(resource, "scope");
                 let kind = field(resource, "kind");
+                if (tab == Tab::Skills) != (kind == "skill") {
+                    continue;
+                }
                 let name = field(resource, "name");
                 let detail = format!(
                     "{} · {} · {}",
@@ -939,7 +1242,7 @@ fn inventory(
                     (resource["editable"] == true).then(|| Draft::new(tab, scope, kind, name)),
                 );
             }
-            for skill in items(&data["skills"]["skills"]) {
+            for skill in items(&data["skills"]["skills"]).filter(|_| tab == Tab::Skills) {
                 let name = field(skill, "name");
                 let path = field(skill, "path");
                 if !name.is_empty()
@@ -1054,7 +1357,19 @@ mod tests {
             ),
         ] {
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                inventory(ui, &snapshot, tab, query, false);
+                if tab == Tab::Settings {
+                    settings_fields(
+                        ui,
+                        &snapshot,
+                        query,
+                        false,
+                        &mut Default::default(),
+                        &mut String::new(),
+                    )
+                    .unwrap();
+                } else {
+                    inventory(ui, &snapshot, tab, query, false);
+                }
             });
             output.textures_delta.clear();
             let text = output

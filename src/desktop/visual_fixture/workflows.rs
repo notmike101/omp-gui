@@ -193,9 +193,7 @@ fn settings_opens_from_both_layouts_and_returns_to_the_draft() {
         if sidebar {
             click(&mut app, "Project");
         }
-        click(&mut app, "Manage");
         click(&mut app, "On");
-        click(&mut app, "Review save");
         assert!(label(&frame(&mut app, vec![]), "Confirm OMP change").is_some());
         click(&mut app, "Confirm and apply");
         assert!(requests.try_iter().any(|request| matches!(request,
@@ -230,9 +228,17 @@ fn global_configuration_is_available_without_a_checkout() {
         id,
         Ok(json!({"settings":{"effective":{"autoResume":{"type":"boolean"}}}})),
     );
-    click(&mut app, "Manage");
+    for (tab, action) in [
+        ("Skills", "New skill"),
+        ("Plugins", "Plugin or marketplace action"),
+        ("Providers", "Add provider"),
+        ("MCP", "Configure MCP"),
+    ] {
+        click(&mut app, tab);
+        assert!(label(&frame(&mut app, vec![]), action).is_some());
+    }
+    click(&mut app, "OMP configuration");
     click(&mut app, "On");
-    click(&mut app, "Review save");
     click(&mut app, "Confirm and apply");
     assert!(requests.try_iter().any(
         |r| matches!(r, Request::ProfileSettings {edit:Some(body), ..}
@@ -279,7 +285,6 @@ fn footer_rows_accept_clicks_at_the_far_edge_of_the_narrowest_sidebar() {
 fn removing_a_project_override_sends_only_a_project_reset() {
     let (mut app, requests) = fixture(egui::Context::default(), "settings", state::Theme::Light);
     click(&mut app, "Project");
-    click(&mut app, "Manage");
     click(&mut app, "Remove project override");
     click(&mut app, "Confirm and apply");
     assert!(requests.try_iter().any(|r| matches!(r, Request::Http {body:Some(body), ..}
