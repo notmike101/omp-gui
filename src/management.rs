@@ -281,6 +281,12 @@ impl Management {
         Ok(path)
     }
 
+    pub fn global_settings(&self) -> io::Result<Value> {
+        let effective = self.json(&["config", "list", "--json"])?;
+        let global = self.json(&["config", "list", "--scope", "global", "--json"])?;
+        Ok(json!({"settings":{"effective":effective,"user":global}}))
+    }
+
     pub fn inspect(&self) -> io::Result<Value> {
         let mut warnings = Vec::new();
         let mut query = |label: &str, args: &[&str], fallback: Value| {

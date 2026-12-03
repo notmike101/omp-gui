@@ -1,6 +1,8 @@
 # Desktop OMP management
 
-Select the execution root, then click **Settings** at the bottom of Projects. With Projects hidden, **Settings** is in the header. **OMP configuration** opens in a dedicated settings area and shows searchable settings, model roles, MCP declarations, resources, and packages. Project scope edits the selected root’s OMP configuration. User scope follows the selected environment’s OMP profile and can affect other workspaces. Choose **Back to workbench** to return to the conversation. Returning to Settings keeps unfinished configuration edits for the same connected checkout. Changing the checkout or disconnecting clears them. A confirmed request already accepted by the host can still finish.
+Open **Settings → OMP configuration**. **Global** edits defaults in the Windows OMP profile and works before you register a checkout. Choose a checkout in Projects and switch to **Project** to override a setting or model role for that checkout. Removing a project override leaves the global configuration intact. The inventory shows which scopes define a key. For boolean and numeric values it shows the stored values and the value OMP reports in effect. Runtime flags and environment settings can also affect the result. [OMP settings and precedence](https://omp.sh/docs/settings)
+
+**Back to workbench** returns to the conversation. Unfinished edits are kept for the same connected target. Changing the checkout or disconnecting clears them. A confirmed request already accepted by the host can still finish.
 
 ![Dedicated Settings area showing synthetic OMP options](images/desktop-settings.png)
 

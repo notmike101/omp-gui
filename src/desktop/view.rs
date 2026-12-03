@@ -147,7 +147,11 @@ impl Desktop {
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if !navigator_visible {
-                            self.application_overflow(ui, true);
+                            let commands =
+                                named_icon(ui.add(icon_button(Icon::Search)), "Commands… Ctrl+K");
+                            if commands.clicked() {
+                                self.open_palette();
+                            }
                             self.settings_button(ui);
                         }
                         for (tab, label, icon) in [
@@ -333,8 +337,8 @@ impl Desktop {
     }
 
     fn appearance_menu(&mut self, ui: &mut Ui) {
-        let on_page = self.settings == Some(SettingsPage::Appearance);
-        let mut theme_options = |ui: &mut Ui| {
+        ui.label(render::heading(ui, "Theme", 16.0));
+        ui.horizontal_wrapped(|ui| {
             for (label, theme) in [
                 ("System", super::state::Theme::System),
                 ("Light", super::state::Theme::Light),
@@ -346,26 +350,14 @@ impl Desktop {
                 {
                     self.local.view.theme = theme;
                     ui.ctx().set_theme(theme.preference());
-                    if !on_page {
-                        ui.close();
-                    }
                 }
             }
-        };
-        if on_page {
-            ui.label(render::heading(ui, "Theme", 16.0));
-            ui.horizontal_wrapped(|ui| theme_options(ui));
-            ui.add_space(12.0);
-            ui.label(render::heading(ui, "Zoom", 16.0));
-            ui.horizontal_wrapped(egui::gui_zoom::zoom_menu_buttons);
-            ui.add_space(12.0);
-            ui.label(render::heading(ui, "Accessibility", 16.0));
-        } else {
-            theme_options(ui);
-            ui.separator();
-            egui::gui_zoom::zoom_menu_buttons(ui);
-            ui.separator();
-        }
+        });
+        ui.add_space(12.0);
+        ui.label(render::heading(ui, "Zoom", 16.0));
+        ui.horizontal_wrapped(egui::gui_zoom::zoom_menu_buttons);
+        ui.add_space(12.0);
+        ui.label(render::heading(ui, "Accessibility", 16.0));
         let system = self.system_accessibility;
         let preference = &mut self.local.view.accessibility;
         let system_contrast = system.contrast.is_some();
@@ -411,14 +403,12 @@ impl Desktop {
     fn host_menu(&mut self, ui: &mut Ui) {
         if ui.button("Reconnect").clicked() {
             self.connect();
-            ui.close();
         }
         if ui
             .add_enabled(self.hello.is_some(), Button::new("Pair a device"))
             .clicked()
         {
             self.pairing.open = true;
-            ui.close();
         }
         if ui
             .add_enabled(
@@ -428,7 +418,6 @@ impl Desktop {
             .clicked()
         {
             self.open_providers();
-            ui.close();
         }
         if let Some(root) = self.selected_root() {
             let details = format!(
@@ -444,7 +433,6 @@ impl Desktop {
                 .clicked()
             {
                 self.provider_login();
-                ui.close();
             }
         }
         if ui
@@ -455,14 +443,12 @@ impl Desktop {
             .clicked()
         {
             self.open_management();
-            ui.close();
         }
         if ui
             .add_enabled(self.hello.is_some(), Button::new("Manage OMP"))
             .clicked()
         {
             self.open_engine();
-            ui.close();
         }
         if ui
             .add_enabled(
@@ -472,7 +458,6 @@ impl Desktop {
             .clicked()
         {
             self.open_worktrees();
-            ui.close();
         }
         if ui
             .add_enabled(self.hello.is_some(), Button::new("Shut down host…"))
@@ -484,7 +469,6 @@ impl Desktop {
                 None,
                 Some(json!({"confirmed": false})),
             );
-            ui.close();
         }
         if let Some(hello) = &self.hello {
             let healthy = hello.engine.error.is_none();
@@ -684,36 +668,28 @@ impl Desktop {
         }
     }
 
-    fn application_overflow(&mut self, ui: &mut Ui, include_commands: bool) {
-        icon_menu(ui, render::WorkbenchIcon::More, "Application", |ui| {
-            if include_commands && ui.button("Commands… Ctrl+K").clicked() {
-                self.open_palette();
-                ui.close();
-            }
-            ui.menu_button("Appearance", |ui| self.appearance_menu(ui));
-            ui.menu_button("Host", |ui| self.host_menu(ui));
-        });
-    }
-
     fn navigator(&mut self, ui: &mut Ui) {
         use render::WorkbenchIcon as Icon;
         Panel::bottom("navigator-footer")
             .show_separator_line(false)
-            .exact_size(66.0)
-            .frame(egui::Frame::NONE)
+            .exact_size(72.0)
+            .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(2, 4)))
             .show(ui, |ui| {
-                self.settings_button(ui);
-                ui.horizontal_centered(|ui| {
-                    let commands = Button::new((glyph_atom(Icon::Search), "Commands"))
-                        .frame_when_inactive(false);
-                    let response = ui.add(commands);
-                    if named_icon(response, "Commands… Ctrl+K").clicked() {
-                        self.open_palette();
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        self.application_overflow(ui, false)
-                    });
-                });
+                ui.spacing_mut().item_spacing.y = 4.0;
+                let row = |ui: &mut Ui, icon, label: &'static str| {
+                    ui.add(
+                        Button::new((glyph_atom(icon), label, egui::Atom::grow()))
+                            .frame_when_inactive(false)
+                            .min_size(egui::vec2(ui.available_width(), 30.0)),
+                    )
+                };
+                if row(ui, Icon::Sliders, "Settings").clicked() {
+                    self.settings = Some(SettingsPage::Omp);
+                }
+                let commands = row(ui, Icon::Search, "Commands");
+                if named_icon(commands, "Commands… Ctrl+K").clicked() {
+                    self.open_palette();
+                }
             });
         let create = Button::new((
             glyph_atom(Icon::Plus),
@@ -2056,7 +2032,7 @@ impl Desktop {
                         if let Some(root) = selected {
                             ui.label(format!("{} · {}", root.environment, root.path));
                             if self.sessions.iter().any(|session| session.uses_directory(&root.environment, &root.path)) {
-                                ui.label("Other sessions use this working directory. Use Application → Host → Worktrees to isolate a Git checkout.");
+                                ui.label("Other sessions use this working directory. Use Settings → Host & providers → Worktrees to isolate a Git checkout.");
                             }
                             ui.label("Starting OMP can load executable extensions, hooks, and project configuration. Use a root you trust.");
                         }

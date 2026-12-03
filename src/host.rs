@@ -242,6 +242,10 @@ fn api() -> Router<App> {
             get(operations::review_file),
         )
         .route(
+            "/v1/management/global",
+            get(management::inspect_global).post(management::edit_global),
+        )
+        .route(
             "/v1/workspaces/{workspace}/roots/{root}/management",
             get(management::inspect),
         )

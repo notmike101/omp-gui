@@ -8,7 +8,7 @@ use super::{
     api::{self, Reply, Request},
 };
 
-const SCOPES: &[(&str, &str)] = &[("project", "Project"), ("user", "User")];
+const SCOPES: &[(&str, &str)] = &[("project", "Project"), ("user", "Global")];
 const RESOURCE_KINDS: &[(&str, &str)] = &[
     ("skill", "Skill"),
     ("extension", "Extension"),
@@ -246,6 +246,7 @@ pub(super) struct ManagementWindow {
     root_label: String,
     open: bool,
     tab: Tab,
+    project_scope: bool,
     search: String,
     snapshot: Option<Value>,
     pending: Option<(Uuid, Operation)>,
@@ -293,11 +294,12 @@ impl ManagementWindow {
                 if write.body["confirmed"] != true {
                     return;
                 }
-                let Some(root) = &self.root else { return };
-                query.extend([
-                    ("root_path", root.path.clone()),
-                    ("root_environment", root.environment.clone()),
-                ]);
+                if let Some(root) = &self.root {
+                    query.extend([
+                        ("root_path", root.path.clone()),
+                        ("root_environment", root.environment.clone()),
+                    ]);
+                }
                 body = Some(std::mem::take(&mut write.body));
             }
         }
@@ -306,7 +308,11 @@ impl ManagementWindow {
             .send
             .send(Request::Http {
                 reply: Reply::Management(id),
-                path: management_path(&self.target, suffix),
+                path: if self.root.is_none() {
+                    "/v1/management/global".into()
+                } else {
+                    management_path(&self.target, suffix)
+                },
                 query,
                 body,
             })
@@ -364,6 +370,9 @@ impl ManagementWindow {
         ui.horizontal_wrapped(|ui| {
             ui.add_enabled_ui(!busy && self.draft.is_none(), |ui| {
                 for tab in Tab::ALL {
+                    if self.root.is_none() && !matches!(tab, Tab::Settings | Tab::Roles) {
+                        continue;
+                    }
                     if super::view::inline_tab(
                         ui,
                         egui::Button::new(tab.label()),
@@ -400,6 +409,25 @@ impl ManagementWindow {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }
         ui.separator();
+        let scoped = matches!(self.tab, Tab::Settings | Tab::Roles);
+        if scoped && self.draft.is_none() {
+            ui.add_enabled_ui(!busy, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Edit scope");
+                    ui.selectable_value(&mut self.project_scope, false, "Global");
+                    ui.add_enabled_ui(self.root.is_some(), |ui| {
+                        ui.selectable_value(&mut self.project_scope, true, "Project")
+                    })
+                    .response
+                    .on_disabled_hover_text("Select a checkout to configure project overrides");
+                })
+            });
+            ui.weak(if self.project_scope {
+                "Overrides for this checkout. Remove an override to inherit again."
+            } else {
+                "Defaults for this OMP profile across projects."
+            });
+        }
         if self.snapshot.is_some() && self.draft.is_none() {
             ui.add(
                 TextEdit::singleline(&mut self.search)
@@ -431,7 +459,8 @@ impl ManagementWindow {
                         for warning in items(&snapshot["warnings"]).filter_map(Value::as_str) {
                             ui.label(warning);
                         }
-                        if let Some((draft, read)) = inventory(ui, snapshot, self.tab, &self.search)
+                        if let Some((draft, read)) =
+                            inventory(ui, snapshot, self.tab, &self.search, self.project_scope)
                         {
                             self.notice = None;
                             self.error = None;
@@ -477,18 +506,6 @@ impl Desktop {
     pub(super) fn open_management(&mut self) {
         self.settings = Some(super::view::SettingsPage::Omp);
         let target = &self.local.view.selected;
-        let Some(workspace) = self
-            .workspaces
-            .iter()
-            .find(|workspace| workspace.id == target.workspace)
-        else {
-            self.error = Some("Select a workspace root to manage OMP.".into());
-            return;
-        };
-        let Some(root) = self.selected_root() else {
-            self.error = Some("Select a workspace root to manage OMP.".into());
-            return;
-        };
         if self.hello.is_none() || self.connecting {
             self.error = Some("Connect to the host to manage the selected root.".into());
             return;
@@ -496,10 +513,15 @@ impl Desktop {
         if self.management.open && self.management.target == *target {
             return;
         }
+        let root = self.selected_root().cloned();
+        let root_label = root.as_ref().map_or_else(
+            || "Windows OMP profile".to_owned(),
+            |root| format!("{} · {}", root.environment, root.path),
+        );
         self.management = ManagementWindow {
             target: target.clone(),
-            root: Some(root.clone()),
-            root_label: format!("{} · {} · {}", workspace.name, root.environment, root.path),
+            root,
+            root_label,
             open: true,
             ..ManagementWindow::default()
         };
@@ -513,12 +535,12 @@ impl Desktop {
         if self.hello.is_none()
             || self.connecting
             || self.management.target != self.local.view.selected
-            || !self
-                .selected_root()
-                .zip(self.management.root.as_ref())
-                .is_some_and(|(current, shown)| {
-                    current.path == shown.path && current.environment == shown.environment
-                })
+            || self.selected_root().map(|r| (&r.path, &r.environment))
+                != self
+                    .management
+                    .root
+                    .as_ref()
+                    .map(|r| (&r.path, &r.environment))
         {
             self.management = ManagementWindow::default();
         }
@@ -533,8 +555,6 @@ impl Desktop {
             {
                 self.connect();
             }
-        } else if self.selected_root().is_none() {
-            ui.label("Choose a checkout in Projects to view its OMP configuration.");
         } else {
             if !self.management.open {
                 self.open_management();
@@ -588,7 +608,7 @@ fn edit(ui: &mut egui::Ui, draft: &mut Draft) -> Option<Edit> {
     let policy = matches!(draft.kind.as_str(), "mcp_enabled" | "mcp_disabled");
     ui.horizontal_wrapped(|ui| {
         ui.label("Scope");
-        if existing_resource || policy {
+        if existing_resource || policy || matches!(draft.tab, Tab::Settings | Tab::Roles) {
             ui.label(label(SCOPES, &draft.scope));
         } else {
             select(ui, "omp-scope", &mut draft.scope, SCOPES);
@@ -717,7 +737,15 @@ fn edit(ui: &mut egui::Ui, draft: &mut Draft) -> Option<Edit> {
             })
             .clicked();
         let remove = (existing_resource || !matches!(draft.tab, Tab::Resources | Tab::Plugins))
-            && ui.button("Review removal").clicked();
+            && ui
+                .button(
+                    if matches!(draft.tab, Tab::Settings | Tab::Roles) && draft.scope == "project" {
+                        "Remove project override"
+                    } else {
+                        "Review removal"
+                    },
+                )
+                .clicked();
         let cancel = ui.button("Cancel").clicked();
         if save {
             Some(Edit::Review(false))
@@ -732,7 +760,14 @@ fn edit(ui: &mut egui::Ui, draft: &mut Draft) -> Option<Edit> {
     .inner
 }
 
-fn inventory(ui: &mut egui::Ui, data: &Value, tab: Tab, search: &str) -> Option<(Draft, bool)> {
+fn inventory(
+    ui: &mut egui::Ui,
+    data: &Value,
+    tab: Tab,
+    search: &str,
+    project_scope: bool,
+) -> Option<(Draft, bool)> {
+    let edit_scope = if project_scope { "project" } else { "user" };
     let terms = search.to_lowercase();
     let mut matched = 0;
     let mut chosen = None;
@@ -744,7 +779,9 @@ fn inventory(ui: &mut egui::Ui, data: &Value, tab: Tab, search: &str) -> Option<
         Tab::Plugins => ("Plugin or marketplace action", "install"),
     };
     if ui.button(button).clicked() {
-        let scope = if tab == Tab::Plugins {
+        let scope = if matches!(tab, Tab::Settings | Tab::Roles) {
+            edit_scope
+        } else if tab == Tab::Plugins {
             "user"
         } else {
             "project"
@@ -783,28 +820,35 @@ fn inventory(ui: &mut egui::Ui, data: &Value, tab: Tab, search: &str) -> Option<
             for (key, meta) in
                 entries(&settings["effective"]).filter(|(key, _)| key.as_str() != "modelRoles")
             {
-                let mut draft = Draft::new(tab, "project", kind, key);
+                let mut draft = Draft::new(tab, edit_scope, kind, key);
                 draft.boolean_setting = field(meta, "type") == "boolean";
-                draft.detail = if draft.boolean_setting
-                    && let Some(enabled) = meta["value"].as_bool()
-                {
-                    format!(
-                        "{} · Currently {}",
-                        field(meta, "description"),
-                        if enabled { "on" } else { "off" }
-                    )
-                } else {
-                    format!("{} · {}", field(meta, "type"), field(meta, "description"))
+                let global = settings["user"].get(key);
+                let project = settings["project"].get(key);
+                let provenance = match (project_scope, project.is_some(), global.is_some()) {
+                    (true, true, _) => "Project override",
+                    (true, false, true) => "Inherited from global",
+                    (true, false, false) => "No project override",
+                    (false, true, true) => "Set globally · Overridden in this project",
+                    (false, true, false) => "No global value · Set in this project",
+                    (false, false, true) => "Set globally",
+                    (false, false, false) => "No global value",
                 };
-                let scopes = [("Project", "project"), ("User", "user")]
-                    .into_iter()
-                    .filter_map(|(label, scope)| settings[scope].get(key).map(|_| label))
-                    .collect::<Vec<_>>();
-                let detail = if scopes.is_empty() {
-                    draft.detail.clone()
-                } else {
-                    format!("{} · Configured in {}", draft.detail, scopes.join(", "))
-                };
+                draft.detail = format!("{} · {provenance}", field(meta, "description"));
+                // Free-form values can contain credentials. Only display typed scalar values.
+                for (name, layer) in [
+                    ("Global", global),
+                    ("Project", project),
+                    ("Effective", Some(meta)),
+                ] {
+                    if let Some(value) = layer
+                        .filter(|v| v["redacted"] != true)
+                        .and_then(|v| v.get("value"))
+                        && (value.is_boolean() || value.is_number())
+                    {
+                        draft.detail.push_str(&format!(" · {name} {value}"));
+                    }
+                }
+                let detail = draft.detail.clone();
                 row(key, &detail, Some(draft));
             }
         }
@@ -815,7 +859,7 @@ fn inventory(ui: &mut egui::Ui, data: &Value, tab: Tab, search: &str) -> Option<
                 names.extend(entries(roles(scope)).map(|(key, _)| key.as_str()));
             }
             for name in names {
-                let scopes = [("project", "Project"), ("user", "User")]
+                let scopes = [("project", "Project"), ("user", "Global")]
                     .into_iter()
                     .filter_map(|(scope, label)| roles(scope).get(name).map(|_| label))
                     .collect::<Vec<_>>();
@@ -828,7 +872,7 @@ fn inventory(ui: &mut egui::Ui, data: &Value, tab: Tab, search: &str) -> Option<
                 } else {
                     format!("Configured in {}", scopes.join(", "))
                 };
-                row(name, &detail, Some(Draft::new(tab, "project", kind, name)));
+                row(name, &detail, Some(Draft::new(tab, edit_scope, kind, name)));
             }
         }
         Tab::Mcp => {
@@ -1003,7 +1047,7 @@ mod tests {
             ),
         ] {
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                inventory(ui, &snapshot, tab, query);
+                inventory(ui, &snapshot, tab, query, false);
             });
             output.textures_delta.clear();
             let text = output

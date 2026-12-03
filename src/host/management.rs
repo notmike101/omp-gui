@@ -1,5 +1,7 @@
 use super::*;
-use crate::management::{ConfigEdit, Management, PluginEdit, ResourceEdit, ResourceKind, Scope};
+use crate::management::{
+    ConfigEdit, ConfigKind, Management, PluginEdit, ResourceEdit, ResourceKind, Scope,
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -54,6 +56,10 @@ fn selected(
     if root.environment != "windows" {
         return Err(ApiError::bad("Unsupported workspace environment"));
     }
+    native_management(native_engine, root.path)
+}
+
+fn native_management(native_engine: engines::EngineInfo, cwd: PathBuf) -> Result<Management> {
     if native_engine.version.as_deref() != Some(crate::install::PINNED_VERSION)
         || native_engine.error.is_some()
     {
@@ -62,7 +68,7 @@ fn selected(
     let path = native_engine
         .path
         .ok_or_else(|| ApiError::conflict("Select the pinned native OMP engine"))?;
-    Management::new(path, root.path).map_err(management_error)
+    Management::new(path, cwd).map_err(management_error)
 }
 
 fn management_error(error: io::Error) -> ApiError {
@@ -88,6 +94,51 @@ async fn run(
     })
     .await
     .map_err(|_| ApiError::internal("OMP management did not finish"))?
+}
+
+async fn global_operation(app: App, edit: Option<ConfigEdit>) -> Result<Json<Value>> {
+    if let Some(edit) = &edit
+        && (!edit.confirmed
+            || edit.scope != Scope::User
+            || !matches!(edit.kind, ConfigKind::Setting | ConfigKind::Role))
+    {
+        return Err(ApiError::bad(
+            "Expected a confirmed global setting or model role change",
+        ));
+    }
+    tokio::task::spawn_blocking(move || {
+        let engine = {
+            let host = app.lock()?;
+            if host.stopping {
+                return Err(ApiError::conflict("Host is shutting down"));
+            }
+            host.require_omp_available("windows")?;
+            host.engine.clone()
+        };
+        let management = native_management(engine, app.root)?;
+        if let Some(edit) = edit {
+            management.edit_config(edit).map_err(management_error)?;
+            Ok(Json(json!({"ok":true})))
+        } else {
+            management
+                .global_settings()
+                .map(Json)
+                .map_err(management_error)
+        }
+    })
+    .await
+    .map_err(|_| ApiError::internal("Global settings operation did not finish"))?
+}
+
+pub(super) async fn inspect_global(State(app): State<App>) -> Result<Json<Value>> {
+    global_operation(app, None).await
+}
+
+pub(super) async fn edit_global(
+    State(app): State<App>,
+    Json(edit): Json<ConfigEdit>,
+) -> Result<Json<Value>> {
+    global_operation(app, Some(edit)).await
 }
 
 pub(super) async fn inspect(
@@ -222,6 +273,52 @@ async fn registered_resource_route_requires_auth_and_confirmation() {
     let router = api()
         .route_layer(middleware::from_fn_with_state(app.clone(), local_auth))
         .with_state(app);
+    for (token, scope, kind, confirmed, expected) in [
+        (
+            "Bearer wrong",
+            "user",
+            "setting",
+            true,
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            "Bearer fixture",
+            "project",
+            "setting",
+            true,
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "Bearer fixture",
+            "user",
+            "mcp",
+            true,
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "Bearer fixture",
+            "user",
+            "setting",
+            false,
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let request = Request::post("/v1/management/global")
+            .header("host", "127.0.0.1:41000")
+            .header("authorization", token)
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({
+                    "scope":scope,"kind":kind,"key":"autoResume","value":true,"confirmed":confirmed
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        assert_eq!(
+            router.clone().oneshot(request).await.unwrap().status(),
+            expected
+        );
+    }
     let edit = |token: &str, confirmed, query: &str| {
         Request::post(format!("{uri}/resource{query}"))
             .header("host", "127.0.0.1:41000")

@@ -31,6 +31,10 @@ fn label(output: &egui::FullOutput, name: &str) -> Option<Pos2> {
 fn click(app: &mut Desktop, name: &str) {
     let output = frame(app, vec![]);
     let pos = label(&output, name).unwrap_or_else(|| panic!("missing visible control {name}"));
+    click_at(app, pos);
+}
+
+fn click_at(app: &mut Desktop, pos: Pos2) {
     for pressed in [true, false] {
         frame(
             app,
@@ -186,13 +190,16 @@ fn settings_opens_from_both_layouts_and_returns_to_the_draft() {
             .unwrap();
         app.apply_management(inspect, Ok(json!({"settings":{"effective":{"autoResume":{"type":"boolean","description":"Resume last session"}}}})));
         assert!(label(&frame(&mut app, vec![]), "autoResume").is_some());
+        if sidebar {
+            click(&mut app, "Project");
+        }
         click(&mut app, "Manage");
         click(&mut app, "On");
         click(&mut app, "Review save");
         assert!(label(&frame(&mut app, vec![]), "Confirm OMP change").is_some());
         click(&mut app, "Confirm and apply");
         assert!(requests.try_iter().any(|request| matches!(request,
-            Request::Http {body: Some(body), ..} if body["key"] == "autoResume" && body["value"] == true && body["scope"] == "project")));
+            Request::Http {body: Some(body), ..} if body["key"] == "autoResume" && body["value"] == true && body["scope"] == if sidebar {"project"} else {"user"})));
         click(&mut app, "Appearance");
         click(&mut app, "Dark");
         assert!(matches!(app.local.view.theme, state::Theme::Dark));
@@ -204,4 +211,83 @@ fn settings_opens_from_both_layouts_and_returns_to_the_draft() {
         assert_eq!(app.local.drafts[SESSION].text, draft);
         assert_eq!(app.local.view.navigator_open, sidebar);
     }
+}
+
+#[test]
+fn global_configuration_is_available_without_a_checkout() {
+    let (mut app, requests) = fixture(egui::Context::default(), "empty", state::Theme::Light);
+    click(&mut app, "Settings");
+    frame(&mut app, vec![]);
+    let id = requests
+        .try_iter()
+        .find_map(|r| match r {
+            Request::Http {
+                reply: Reply::Management(id),
+                path,
+                body: None,
+                ..
+            } if path == "/v1/management/global" => Some(id),
+            _ => None,
+        })
+        .unwrap();
+    app.apply_management(
+        id,
+        Ok(json!({"settings":{"effective":{"autoResume":{"type":"boolean"}}}})),
+    );
+    click(&mut app, "Manage");
+    click(&mut app, "On");
+    click(&mut app, "Review save");
+    click(&mut app, "Confirm and apply");
+    assert!(
+        requests
+            .try_iter()
+            .any(|r| matches!(r, Request::Http {path, body:Some(body), ..}
+        if path == "/v1/management/global" && body["scope"] == "user" && body["value"] == true))
+    );
+}
+
+#[test]
+fn footer_rows_accept_clicks_at_the_far_edge_of_the_narrowest_sidebar() {
+    let (mut app, _requests) = fixture(egui::Context::default(), "discussion", state::Theme::Light);
+    app.local.view.navigator_width = 175.0;
+    for name in ["Settings", "Commands"] {
+        let out = frame(&mut app, vec![]);
+        let mut center = label(&out, name).unwrap();
+        let mut focused = None;
+        for _ in 0..100 {
+            key(&mut app, Modifiers::NONE, Key::Tab);
+            if let Some(rect) = app
+                .context
+                .memory(|m| m.focused())
+                .and_then(|id| app.context.read_response(id))
+                .filter(|r| r.rect.contains(center))
+                .map(|r| r.rect)
+            {
+                focused = Some(rect);
+                break;
+            }
+        }
+        let rect = focused.expect("footer row reachable by keyboard");
+        assert!(rect.width() >= 140.0 && rect.height() >= 28.0);
+        assert!(rect.bottom() + 2.0 < app.context.content_rect().bottom());
+        center.x = app.local.view.navigator_width - 19.0;
+        click_at(&mut app, center);
+        if name == "Settings" {
+            assert!(app.settings.is_some());
+            click(&mut app, "Back to workbench");
+        } else {
+            assert!(label(&frame(&mut app, vec![]), "Open Git review").is_some());
+        }
+    }
+}
+
+#[test]
+fn removing_a_project_override_sends_only_a_project_reset() {
+    let (mut app, requests) = fixture(egui::Context::default(), "settings", state::Theme::Light);
+    click(&mut app, "Project");
+    click(&mut app, "Manage");
+    click(&mut app, "Remove project override");
+    click(&mut app, "Confirm and apply");
+    assert!(requests.try_iter().any(|r| matches!(r, Request::Http {body:Some(body), ..}
+        if body["key"] == "autoResume" && body["scope"] == "project" && body["value"].is_null() && body["confirmed"] == true)));
 }

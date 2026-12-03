@@ -114,7 +114,7 @@ The workbench keeps `interrupted` as the turn status and records a durable reaso
 
 Windows 11 Pro x64 build 26300 was running a disposable portable desktop profile with a real PowerShell ConPTY. Windows contrast changed to the active system palette with a black window background, white text and a purple link color. The workbench followed those colors without restarting, and the **Theme** menu showed **High contrast (Windows)** and **Reduce motion (Windows)** as checked and controlled by Windows. A synthetic line printed with black text on a black background became readable in the live terminal. The original Windows settings were restored, and the running app returned to its normal palette, ANSI colors and editable local controls. [Win32 preference API](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-systemparametersinfow)
 
-To reproduce, open the packaged desktop with a disposable project and open **Application → Appearance** and a synthetic terminal. Toggle a Windows contrast theme and animation effects in Windows Settings. Observe the active system colors and the Windows-controlled checkboxes in **Appearance**. Restore the previous Windows settings and check that both the app palette and the local controls return without a restart.
+To reproduce, open the packaged desktop with a disposable project and open **Settings → Appearance** and a synthetic terminal. Toggle a Windows contrast theme and animation effects in Windows Settings. Observe the active system colors and the Windows-controlled checkboxes in **Appearance**. Restore the previous Windows settings and check that both the app palette and the local controls return without a restart.
 
 ### Live Windows Narrator terminal check
 
