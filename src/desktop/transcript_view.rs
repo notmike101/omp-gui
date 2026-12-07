@@ -94,6 +94,19 @@ impl Desktop {
         {
             ui.label("Plan mode");
         }
+        let plan_paused = self.transcripts.get(session).is_some_and(|t| t.plan_paused);
+        if plan_paused {
+            ui.horizontal(|ui| {
+                ui.label("Plan paused");
+                if ui.small_button("Discard").clicked() {
+                    self.action(
+                        session,
+                        "set_plan_mode",
+                        serde_json::json!({"enabled": false}),
+                    );
+                }
+            });
+        }
         if self
             .transcripts
             .get(session)

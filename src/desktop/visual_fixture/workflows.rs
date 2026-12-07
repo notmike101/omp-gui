@@ -155,7 +155,9 @@ fn plan_mode_routes_the_slash_command_and_requires_an_answer() {
             && body["data"]["data"] == json!({"action":"refine","feedback":"Add test coverage"})
     )));
     // Note flow: a selection plus a note merges into the TUI feedback format.
-    app.plan_selection = Some("Synthetic plan".to_owned());
+    app.plan_target = Some(super::super::view::PlanNoteTarget::Quote(
+        "Synthetic plan".to_owned(),
+    ));
     app.plan_note_draft = "Be explicit".to_owned();
     let output = frame(&mut app, vec![]);
     assert!(label(&output, "Add note").is_some());

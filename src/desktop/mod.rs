@@ -4,6 +4,7 @@ mod extension_custom;
 mod file_search;
 mod goals;
 mod history;
+mod hotkeys;
 mod management;
 mod model_picker;
 mod native;
@@ -132,6 +133,7 @@ struct Desktop {
     subagents: subagents::Panel,
     palette: palette::Palette,
     model_picker: Option<model_picker::Picker>,
+    hotkeys: Option<hotkeys::HotkeySheet>,
     focus_composer: bool,
     history: history::History,
     pending: HashMap<String, (String, Draft)>,
@@ -174,11 +176,13 @@ struct Desktop {
     plan_tier: (String, usize),
     plan_text: (String, String, String),
     /// Plan review notes (the TUI review's annotations): (dialog id, list of
-    /// (quoted plan text, note)), the note draft being typed, and the last
-    /// selection in the plan editor.
-    plan_notes: (String, Vec<(String, String)>),
+    /// (anchor, note)) — the anchor is selected plan text or a line under a
+    /// collapsed cursor — the note draft being typed, the last anchored
+    /// selection, and the sections marked for removal (TUI section deletes).
+    plan_notes: (String, Vec<(view::PlanNoteTarget, String)>),
     plan_note_draft: String,
-    plan_selection: Option<String>,
+    plan_target: Option<view::PlanNoteTarget>,
+    plan_deleted: Vec<String>,
     dialog_form: dialogs::DialogForm,
     custom_dialog: extension_custom::CustomDialog,
     goal_dialog: Option<goals::GoalDialog>,
@@ -240,6 +244,7 @@ impl Desktop {
             subagents: Default::default(),
             palette: Default::default(),
             model_picker: None,
+            hotkeys: None,
             focus_composer: false,
             history: Default::default(),
             hello: None,
@@ -291,7 +296,8 @@ impl Desktop {
             plan_text: (String::new(), String::new(), String::new()),
             plan_notes: (String::new(), Vec::new()),
             plan_note_draft: String::new(),
-            plan_selection: None,
+            plan_target: None,
+            plan_deleted: Vec::new(),
             dialog_form: dialogs::DialogForm::default(),
             custom_dialog: Default::default(),
             goal_dialog: None,
@@ -603,6 +609,16 @@ impl Desktop {
             }
             return;
         }
+        if command.0 == "/hotkeys" {
+            if !args.is_empty() || !images.is_empty() {
+                self.error = Some("Run /hotkeys on its own.".into());
+                return;
+            }
+            self.open_hotkeys(session);
+            self.local.drafts.remove(session);
+            self.drafts_dirty = true;
+            return;
+        }
         if command.0 == "/resume" {
             let opened = match args {
                 "@claude" => self.browse_foreign_history("claude"),
@@ -844,6 +860,9 @@ impl Desktop {
                         self.subagents.event(&session, &event.event);
                         if let Some(picker) = &mut self.model_picker {
                             picker.event(&session, &event.event);
+                        }
+                        if let Some(sheet) = &mut self.hotkeys {
+                            sheet.event(&session, &event.event);
                         }
                         if let Some(usage) = &mut self.session_usage {
                             usage.event(&session, &event.event);

@@ -905,6 +905,7 @@ fn rpc(action: &Action) -> Result<Value> {
         "loop" => &["op", "args", "images"],
         "set_plan_mode" => &["enabled"],
         "set_vibe_mode" => &["enabled"],
+        "get_keybindings" => &[],
         "set_model" => &["provider", "modelId", "thinkingLevel", "role"],
         "set_thinking_level" => &["level"],
         "compact" => &["customInstructions"],
