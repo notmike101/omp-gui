@@ -12,6 +12,7 @@ fn frame(app: &mut Desktop, events: Vec<Event>) -> egui::FullOutput {
     };
     let mut output = app.context.clone().run_ui(input, |ui| {
         app.draw(ui);
+        app.history_windows(ui.ctx());
         app.palette_window(ui.ctx());
     });
     output.textures_delta.clear();
@@ -232,6 +233,39 @@ fn composer_routes_session_commands_without_using_the_delivery_mode() {
     assert!(requests.try_iter().any(|request| matches!(request,
         Request::Http {reply:Reply::SessionCreated, body:Some(body), ..}
             if body["resume"] == "C:/Fixture/previous.jsonl")));
+}
+
+#[test]
+fn foreign_history_picker_imports_the_selected_source_file() {
+    for source in ["claude", "codex"] {
+        let (mut app, requests) =
+            fixture(egui::Context::default(), "discussion", state::Theme::Light);
+        app.local.drafts.get_mut(SESSION).unwrap().text = format!("/resume @{source}");
+        app.submit_message(SESSION);
+        let suffix = format!("/foreign-sessions/{source}");
+        let id = requests
+            .try_iter()
+            .find_map(|request| match request {
+                Request::Http {
+                    reply: Reply::HistoryList(id),
+                    path,
+                    body: None,
+                    ..
+                } if path.ends_with(&suffix) => Some(id),
+                _ => None,
+            })
+            .unwrap();
+        let source_path = "C:/Fixture/source.jsonl";
+        app.apply_reply(Reply::HistoryList(id), Ok(json!({
+            "sessions":[{"id":"source-id","path":source_path,"name":"Saved conversation","cwd":"C:/Original"}],
+            "truncated":false
+        }))).unwrap();
+        frame(&mut app, vec![]);
+        click(&mut app, "Import");
+        assert!(requests.try_iter().any(|request| matches!(request,
+            Request::Http { reply: Reply::SessionCreated, path, body: Some(body), .. }
+                if path.ends_with(&suffix) && body == json!({"id":"source-id","path":source_path}))));
+    }
 }
 
 #[test]
@@ -699,10 +733,17 @@ fn settings_opens_from_both_layouts_and_returns_to_the_draft() {
                 _ => None,
             })
             .unwrap();
-        app.apply_management(inspect, Ok(json!({"settings":{"effective":{"autoResume":{"type":"boolean","description":"Resume last session"}}}})));
-        assert!(label(&frame(&mut app, vec![]), "autoResume").is_some());
+        app.apply_management(inspect, Ok(json!({"settings":{
+            "effective":{"autoResume":{"type":"boolean"},"loop.mode":{"type":"enum","value":"reset"}},
+            "project":{"loop.mode":{"value":"reset"}},
+            "global_effective":{"loop.mode":{"value":"prompt"}}
+        }})));
+        let global = frame(&mut app, vec![]);
+        assert!(label(&global, "autoResume").is_some());
+        assert!(label(&global, "prompt").is_some());
         if sidebar {
             click(&mut app, "Project");
+            assert!(label(&frame(&mut app, vec![]), "reset").is_some());
         }
         click(&mut app, "On");
         assert!(label(&frame(&mut app, vec![]), "Confirm OMP change").is_some());
@@ -721,6 +762,30 @@ fn settings_opens_from_both_layouts_and_returns_to_the_draft() {
         assert!(app.settings.is_none());
         assert_eq!(app.local.drafts[SESSION].text, draft);
         assert_eq!(app.local.view.navigator_open, sidebar);
+    }
+}
+
+#[test]
+fn configuration_commands_open_native_settings_pages() {
+    for (command, page) in [
+        ("/settings", "OMP configuration"),
+        ("/setup providers", "Providers"),
+        ("/plugins list", "Plugins"),
+        ("/skills installed", "Skills"),
+    ] {
+        let (mut app, requests) =
+            fixture(egui::Context::default(), "discussion", state::Theme::Light);
+        app.local.drafts.get_mut(SESSION).unwrap().text = command.into();
+        app.submit_message(SESSION);
+        assert_eq!(app.management_title(), page);
+        assert!(!app.local.drafts.contains_key(SESSION));
+        assert!(requests.try_iter().all(|request| !matches!(
+            request,
+            Request::Http {
+                reply: Reply::Action { .. },
+                ..
+            }
+        )));
     }
 }
 

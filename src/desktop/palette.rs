@@ -20,6 +20,7 @@ enum Command {
     Find,
     SearchFiles,
     History,
+    ForeignHistory(&'static str),
     Review,
     Usage(String),
 }
@@ -110,6 +111,13 @@ impl Desktop {
                 String::new(),
                 Command::History,
             ));
+            for (source, label) in [("claude", "Claude Code"), ("codex", "Codex")] {
+                all.push((
+                    format!("Import {label} history"),
+                    format!("/resume @{source}"),
+                    Command::ForeignHistory(source),
+                ));
+            }
             all.push((
                 "Search workspace files".to_owned(),
                 String::new(),
@@ -291,6 +299,9 @@ impl Desktop {
                     self.refresh_side();
                 }
                 Command::History => self.browse_history(),
+                Command::ForeignHistory(source) => {
+                    self.browse_foreign_history(source);
+                }
                 Command::Review => {
                     self.local.view.side_tab = SideTab::Review;
                     self.local.view.side_open = true;

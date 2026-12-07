@@ -255,6 +255,10 @@ fn api() -> Router<App> {
             get(history::discover),
         )
         .route(
+            "/v1/workspaces/{workspace}/roots/{root}/foreign-sessions/{source}",
+            get(history::discover_foreign).post(history::import_foreign),
+        )
+        .route(
             "/v1/workspaces/{workspace}/roots/{root}/search",
             get(operations::search),
         )

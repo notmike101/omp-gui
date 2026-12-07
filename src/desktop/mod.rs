@@ -569,6 +569,11 @@ impl Desktop {
         }
         let command = text.split_once(char::is_whitespace).unwrap_or((text, ""));
         let args = command.1.trim();
+        if images.is_empty() && self.open_management_command(command.0, args) {
+            self.local.drafts.remove(session);
+            self.drafts_dirty = true;
+            return;
+        }
         if matches!(command.0, "/new" | "/clear" | "/fresh" | "/resume") && !images.is_empty() {
             self.error = Some("Remove attachments before running this session command.".into());
             return;
@@ -584,9 +589,12 @@ impl Desktop {
             return;
         }
         if command.0 == "/resume" {
-            if matches!(args, "@claude" | "@codex") {
-                self.error = Some("Use the OMP terminal to browse foreign session history.".into());
-            } else if self.browse_history_matching(args) {
+            let opened = match args {
+                "@claude" => self.browse_foreign_history("claude"),
+                "@codex" => self.browse_foreign_history("codex"),
+                _ => self.browse_history_matching(args),
+            };
+            if opened {
                 self.local.drafts.remove(session);
                 self.drafts_dirty = true;
             }

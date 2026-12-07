@@ -382,6 +382,12 @@ impl Management {
             &["config", "list", "--scope", "project", "--json"],
             json!({}),
         );
+        let unconfigured_global: Vec<_> = project
+            .as_object()
+            .into_iter()
+            .flat_map(Map::keys)
+            .filter(|key| user.get(*key).is_none())
+            .collect();
         let skills = query(
             "effective skills",
             &["skill", "list", "--json"],
@@ -412,6 +418,33 @@ impl Management {
             .json(&["plugin", "discover", "--json"])
             .ok()
             .filter(Value::is_array);
+        let mut global_effective = Map::new();
+        if self.linux.is_none() && !unconfigured_global.is_empty() {
+            let read_global = || -> io::Result<Value> {
+                let cwd = Scratch(
+                    std::env::temp_dir().join(format!("omp-gui-profile-{}", Uuid::new_v4())),
+                );
+                fs::create_dir(&cwd.0)?;
+                let mut command = self.command()?;
+                command.current_dir(&cwd.0);
+                let bytes = run(
+                    command,
+                    &["config", "list", "--json"],
+                    Duration::from_secs(20),
+                )?;
+                serde_json::from_slice(&bytes).map_err(io::Error::other)
+            };
+            match read_global() {
+                Ok(values) => global_effective.extend(
+                    unconfigured_global
+                        .into_iter()
+                        .filter_map(|key| Some((key.clone(), values.get(key)?.clone()))),
+                ),
+                Err(_) => {
+                    warnings.push("Could not read global values for project overrides".into())
+                }
+            }
+        }
         let agent_dir = self.directory(Scope::User)?;
         let provider_details = match provider_document(&agent_dir, self.linux.as_ref()) {
             Ok((_, _, doc)) => doc["providers"]
@@ -467,7 +500,7 @@ impl Management {
         resources.sort_by(|left, right| left.path.cmp(&right.path));
         Ok(json!({
             "agent_dir": agent_dir, "project_dir": project_dir,
-            "settings": {"effective":effective,"user":user,"project":project},
+            "settings": {"effective":effective,"user":user,"project":project,"global_effective":global_effective},
             "skills": skills, "plugins": plugins, "marketplace_catalogs":marketplace_catalogs,
             "providers":providers, "provider_details":provider_details,
             "resources": resources, "mcp": mcp, "warnings": warnings
@@ -1620,6 +1653,21 @@ fn real_omp_management_fixture() {
         Some(json!("fixture/model")),
     )
     .unwrap();
+    let global_loop_mode =
+        management.global_settings().unwrap()["settings"]["effective"]["loop.mode"]["value"]
+            .clone();
+    let project_loop_mode = if global_loop_mode == "reset" {
+        "compact"
+    } else {
+        "reset"
+    };
+    config(
+        Scope::Project,
+        ConfigKind::Setting,
+        "loop.mode",
+        Some(json!(project_loop_mode)),
+    )
+    .unwrap();
     config(Scope::Project, ConfigKind::Mcp, "fixture", Some(json!({
         "type":"stdio", "command":"fixture-never-launched", "env":{"SECRET":"fixture-redaction-marker"}
     }))).unwrap();
@@ -1785,6 +1833,14 @@ fn real_omp_management_fixture() {
         true
     );
     assert_eq!(snapshot["settings"]["user"]["autoResume"]["value"], false);
+    assert_eq!(
+        snapshot["settings"]["effective"]["loop.mode"]["value"],
+        project_loop_mode
+    );
+    assert_eq!(
+        snapshot["settings"]["global_effective"]["loop.mode"]["value"],
+        global_loop_mode
+    );
     assert_eq!(
         snapshot["settings"]["project"]["modelRoles"]["value"]["fixture-role"],
         "fixture/model"

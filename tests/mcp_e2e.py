@@ -339,6 +339,43 @@ def goal_lifecycle(host, base, model, engine_reply, state):
     print("Native goal started a continuation, paused and persisted across detach, resumed, and dropped in place", flush=True)
 
 
+def foreign_history(host, route, root, home, project):
+    original = root / "Original checkout"
+    original.mkdir()
+    stamp = "2025-01-01T00:00:00.000Z"
+    for source in ("claude", "codex"):
+        source_id = str(uuid.uuid4())
+        marker = f"Synthetic {source} history"
+        if source == "claude":
+            file = home / ".claude" / "projects" / "fixture" / f"{source_id}.jsonl"
+            records = [{"type": "user", "sessionId": source_id, "uuid": str(uuid.uuid4()),
+                        "parentUuid": None, "cwd": str(original), "timestamp": stamp,
+                        "message": {"role": "user", "content": marker}}]
+        else:
+            file = home / ".codex" / "sessions" / f"rollout-2025-01-01T00-00-00-{source_id}.jsonl"
+            records = [{"type": "session_meta", "payload": {"id": source_id, "cwd": str(original),
+                                                            "timestamp": stamp}},
+                       {"type": "response_item", "payload": {"type": "message", "role": "user",
+                           "content": [{"type": "input_text", "text": marker}]}}]
+        file.parent.mkdir(parents=True)
+        content = "".join(json.dumps(record) + "\n" for record in records).encode()
+        file.write_bytes(content)
+        endpoint = route + "/foreign-sessions/" + source
+        listed, = host.request(endpoint)["sessions"]
+        assert listed["id"] == source_id and Path(listed["cwd"]) == original, listed
+        assert host.request(endpoint + "?q=does-not-exist")["sessions"] == []
+        assert host.request(endpoint + "?q=" + source_id)["sessions"] == [listed]
+        rejects(422, lambda: host.request(endpoint, {"id": source_id, "path": str(original / "fake.jsonl")}))
+        imported = host.request(endpoint, {"id": listed["id"], "path": listed["path"]})
+        records = [json.loads(line) for line in Path(imported["omp_file"]).read_text(encoding="utf-8").splitlines()]
+        header = next(record for record in records[:2] if record["type"] == "session")
+        assert header["id"] != source_id and Path(header["cwd"]) == project, header
+        saved = host.request(f"/v1/sessions/{imported['id']}/saved-history", {"limit": 32})
+        assert marker in json.dumps(saved["messages"]), saved
+        assert file.read_bytes() == content
+    print("Claude Code and Codex copies retained their transcripts and opened in the selected checkout", flush=True)
+
+
 def run(host_exe, omp, root, model, live_lifecycle, oauth, goals):
     home = root / "home"
     agent = home / "agent"
@@ -387,11 +424,18 @@ def run(host_exe, omp, root, model, live_lifecycle, oauth, goals):
     with ExitStack() as hosts:
         host = Host(host_exe, env, root)
         hosts.callback(host.kill)
+        settings = host.request("/v1/management/global")["settings"]
+        assert len(settings["effective"]) >= 650 and settings["user"]["autoResume"]["value"] is False
+        if live_lifecycle:
+            loop_mode = settings["effective"]["loop.mode"]
+            assert loop_mode["label"] == "Loop Mode" and loop_mode["choices"] == ["prompt", "compact", "reset"]
         ws = host.request("/v1/workspaces", {
             "project": "Synthetic", "name": "MCP acceptance", "paths": [str(project)],
         })
         ids = {"workspace_id": ws["id"], "root_id": ws["roots"][0]["id"]}
         route = f"/v1/workspaces/{ids['workspace_id']}/roots/{ids['root_id']}/management"
+        if live_lifecycle:
+            foreign_history(host, route.removesuffix("/management"), root, home, project)
 
         def config(value):
             assert host.request(route + "/config", {

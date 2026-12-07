@@ -5198,3 +5198,124 @@
  	constructor(message: string) {
  		super(message);
  		this.name = "ManualCompactionNoOpError";
+--- a/packages/coding-agent/src/cli-commands.ts
++++ b/packages/coding-agent/src/cli-commands.ts
+@@ -118,6 +118,11 @@
+ 		name: "find",
+ 		load: () => import("./commands/find").then(m => m.default),
+ 		help: commandHelp.findHelp,
++	},
++	{
++		name: "foreign-history",
++		load: () => import("./commands/foreign-history").then(m => m.default),
++		help: { description: "List or import saved Claude Code and Codex conversations as JSON" },
+ 	},
+ 	{
+ 		name: "gc",
+--- /dev/null
++++ b/packages/coding-agent/src/commands/foreign-history.ts
+@@ -0,0 +1,58 @@
++import { Args, Command, Flags } from "@oh-my-pi/pi-utils/cli";
++import { createForeignSessionStore, persistForeignSession } from "../session/foreign-session-import";
++
++export default class ForeignHistory extends Command {
++	static description = "List or import saved Claude Code and Codex conversations as JSON";
++	static args = {
++		source: Args.string({ required: true, options: ["claude", "codex"] }),
++	};
++	static flags = {
++		query: Flags.string({ description: "Filter sessions by title, ID, or path" }),
++		id: Flags.string({ description: "Saved source session ID to import" }),
++		path: Flags.string({ description: "Listed source path for the session to import" }),
++	};
++
++	async run(): Promise<void> {
++		const { args, flags } = await this.parse(ForeignHistory);
++		if (args.source !== "claude" && args.source !== "codex") throw new Error("Choose Claude Code or Codex");
++		if (Boolean(flags.id) !== Boolean(flags.path)) throw new Error("Supply both the listed session ID and path");
++		const store = createForeignSessionStore(args.source);
++		const sessions = await store.list();
++		if (flags.id) {
++			const selected = sessions.find(session => session.id === flags.id && session.path === flags.path);
++			if (!selected) throw new Error("The selected source session is no longer available");
++			const copy = await persistForeignSession(store, selected, {
++				destinationCwd: process.cwd(),
++				suppressBreadcrumb: true,
++			});
++			try {
++				const path = copy.getSessionFile();
++				if (!path) throw new Error("OMP did not persist the imported conversation");
++				console.log(JSON.stringify({ path, name: sessionName(selected) }));
++			} finally {
++				await copy.close();
++			}
++			return;
++		}
++		const query = flags.query?.trim().toLowerCase();
++		const matches = sessions.filter(
++			session =>
++				!query || [sessionName(session), session.id, session.cwd].some(text => text.toLowerCase().includes(query)),
++		);
++		console.log(
++			JSON.stringify({
++				sessions: matches.slice(0, 300).map(session => ({
++					id: session.id,
++					path: session.path,
++					name: sessionName(session),
++					cwd: session.cwd,
++				})),
++				truncated: matches.length > 300,
++			}),
++		);
++	}
++}
++
++function sessionName(session: { title?: string; firstMessage?: string; id: string }): string {
++	return (session.title?.trim() || session.firstMessage?.trim() || session.id).slice(0, 120);
++}
+--- a/packages/coding-agent/src/session/foreign-session-import.ts
++++ b/packages/coding-agent/src/session/foreign-session-import.ts
+@@ -41,7 +41,7 @@
+ export async function persistForeignSession(
+ 	store: ForeignSessionStore,
+ 	info: ForeignSessionInfo,
+-	options?: { fallbackCwd?: string; sessionDir?: string; suppressBreadcrumb?: boolean },
++	options?: { fallbackCwd?: string; destinationCwd?: string; sessionDir?: string; suppressBreadcrumb?: boolean },
+ ): Promise<SessionManager> {
+ 	const imported = await store.load(info);
+ 	imported.appendCustomEntry("foreign_session_import", {
+@@ -50,7 +50,9 @@
+ 		sourcePath: info.path,
+ 		sourceCwd: info.cwd,
+ 	});
+-	if (options?.fallbackCwd && !(await directoryExists(imported.getCwd()))) {
++	if (options?.destinationCwd) {
++		await imported.moveTo(options.destinationCwd);
++	} else if (options?.fallbackCwd && !(await directoryExists(imported.getCwd()))) {
+ 		await imported.moveTo(options.fallbackCwd);
+ 	}
+ 	return await imported.persistCopy(options);
+--- a/packages/coding-agent/src/cli/config-cli.ts
++++ b/packages/coding-agent/src/cli/config-cli.ts
+@@ -172,13 +172,16 @@
+ 		// one configured, which leaks the opposite of what redaction is for. A
+ 		// configured "" renders as unset, like in the settings panel (credentials
+ 		// are all strings).
+-		const result: Record<string, { value?: unknown; redacted?: true; type: string; description: string }> = {};
++		const result: Record<string, object> = {};
+ 		for (const def of defs) {
+ 			const value = def.setting.get(settings);
+-			result[def.path] =
+-				def.setting.isCredential && value
+-					? { redacted: true, type: def.type, description: def.description }
+-					: { value, type: def.type, description: def.description };
++			result[def.path] = {
++				type: def.type,
++				description: def.description,
++				label: def.setting.ui?.label,
++				choices: def.setting.enumValues,
++				...(def.setting.isCredential && value ? { redacted: true } : { value }),
++			};
+ 		}
+ 		await writeStdout(`${JSON.stringify(result, null, 2)}\n`);
+ 		return;

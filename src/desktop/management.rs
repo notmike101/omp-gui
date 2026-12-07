@@ -688,6 +688,22 @@ impl ManagementWindow {
 }
 
 impl Desktop {
+    pub(super) fn open_management_command(&mut self, command: &str, args: &str) -> bool {
+        let tab = match (command, args) {
+            ("/settings", "") => Tab::Settings,
+            ("/setup" | "/providers", "" | "providers") => Tab::Providers,
+            ("/plugin" | "/plugins", "" | "list") => Tab::Plugins,
+            ("/skills", "" | "installed") => Tab::Skills,
+            _ => return false,
+        };
+        self.open_management();
+        if self.management.tab != tab {
+            self.management.search.clear();
+            self.management.tab = tab;
+        }
+        true
+    }
+
     pub(super) fn open_management(&mut self) {
         self.settings = Some(super::view::SettingsPage::Omp);
         let target = &self.local.view.selected;
@@ -1200,7 +1216,13 @@ fn settings_fields(
             {
                 return false;
             }
-            let text = format!("{} {}", key, field(meta, "description")).to_lowercase();
+            let text = format!(
+                "{} {} {}",
+                key,
+                field(meta, "label"),
+                field(meta, "description")
+            )
+            .to_lowercase();
             terms.split_whitespace().all(|term| text.contains(term))
         })
         .collect();
@@ -1211,7 +1233,7 @@ fn settings_fields(
             let layer = settings[scope].get(key);
             let inherited = project && layer.is_none();
             let effective = if !project && settings["project"].get(key).is_some() {
-                layer
+                layer.or_else(|| settings["global_effective"].get(key))
             } else {
                 layer.or(Some(meta))
             };
@@ -1221,8 +1243,10 @@ fn settings_fields(
                 .and_then(|v| v.get("value"));
             let mut action = None;
             ui.separator();
+            let title = meta["label"].as_str().unwrap_or(key);
+            let choices = meta["choices"].as_array().or_else(|| ENUMS[key].as_array());
             ui.horizontal_wrapped(|ui| {
-                ui.strong(key);
+                ui.strong(title).on_hover_text(key);
                 let ty = field(meta, "type");
                 match ty {
                     "boolean" => {
@@ -1235,11 +1259,11 @@ fn settings_fields(
                             }
                         }
                     }
-                    "enum" if ENUMS[key].is_array() => {
+                    "enum" if let Some(choices) = choices => {
                         egui::ComboBox::from_id_salt("value")
                             .selected_text(value.and_then(Value::as_str).unwrap_or("Select..."))
                             .show_ui(ui, |ui| {
-                                for option in items(&ENUMS[key]).filter_map(Value::as_str) {
+                                for option in choices.iter().filter_map(Value::as_str) {
                                     if ui
                                         .selectable_label(
                                             value.and_then(Value::as_str) == Some(option),
