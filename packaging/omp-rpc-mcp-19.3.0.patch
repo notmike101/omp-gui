@@ -5319,3 +5319,57 @@
  		}
  		await writeStdout(`${JSON.stringify(result, null, 2)}\n`);
  		return;
+--- a/packages/coding-agent/src/cli/skill-cli.ts
++++ b/packages/coding-agent/src/cli/skill-cli.ts
+@@ -36,7 +36,9 @@
+ 	| "uninstall"
+ 	| "search"
+ 	| "info"
+-	| "list";
++	| "list"
++	| "learned"
++	| "forget";
+ 
+ export const SKILL_ACTIONS: readonly SkillAction[] = [
+ 	"publish",
+@@ -53,6 +55,8 @@
+ 	"search",
+ 	"info",
+ 	"list",
++	"learned",
++	"forget",
+ ];
+ 
+ export interface SkillCommandArgs {
+@@ -84,6 +88,8 @@
+   search <query> [--sort relevance|downloads|recent] [--json]
+   info <@scope/name[@version]> [--json]
+   list [dir] [--json]                             Skills a session in dir resolves, with warnings
++  learned [--json]                                List auto-learned skills and provenance
++  forget <name> --yes                            Remove an auto-learned skill
+ 
+ Publish and manage:
+   publish [dir] [--scope s] [--tag t] [--dry-run] [--allow-secrets]
+@@ -499,6 +505,22 @@
+ 			if (!query) throw new CliUsageError("usage: omp skill search <query>");
+ 			return searchSkills({ query, sort: flags.sort ?? "relevance", json: flags.json === true });
+ 		}
++		case "learned": {
++			const { listManagedSkills } = await import("../autolearn/managed-skills");
++			const skills = await listManagedSkills();
++			process.stdout.write(`${JSON.stringify({ skills }, null, 2)}\n`);
++			return 0;
++		}
++		case "forget": {
++			const name = args[0];
++			if (!name || args.length !== 1 || !flags.yes) {
++				process.stderr.write("Usage: omp skill forget <name> --yes\n");
++				return 1;
++			}
++			const { deleteManagedSkill } = await import("../autolearn/managed-skills");
++			await deleteManagedSkill(name);
++			return 0;
++		}
+ 		case "list":
+ 			return handleSkillList(args, cwd, flags.json === true);
+ 		case "info": {

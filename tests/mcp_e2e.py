@@ -2,7 +2,9 @@
 import argparse
 import base64
 from contextlib import ExitStack
+import hashlib
 import http.server
+import io
 import json
 import os
 import re
@@ -10,11 +12,12 @@ import socket
 from pathlib import Path
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
 import uuid
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 from urllib.request import ProxyHandler, build_opener
 
 from host_e2e import Host, rejects, wait_for
@@ -113,6 +116,33 @@ class EchoModel(http.server.BaseHTTPRequestHandler):
     """Ask OMP to call the advertised echo tool, then require its result."""
     def log_message(self, *_args):
         pass
+
+    def do_GET(self):
+        request = urlsplit(self.path)
+        package = "/api/v1/skills/@fixture/synthetic"
+        if request.path == "/api/v1/search":
+            assert parse_qs(request.query)["q"] == ["fixture synthetic"]
+            result = {"total": 1, "page": 1, "perPage": 20, "hits": [{
+                "scope": "fixture", "name": "synthetic", "version": "1.2.3",
+                "description": "Skill registry fixture", "keywords": [],
+                "publisher": {"username": "fixture"}, "updatedAt": 0, "weeklyDownloads": 0,
+            }]}
+            body = json.dumps(result).encode()
+            kind = "application/json"
+        elif request.path == package:
+            body = json.dumps(self.server.skill_packument).encode()
+            kind = "application/json"
+        elif request.path == package + "/versions/1.2.3/tarball":
+            body = self.server.skill_archive
+            kind = "application/gzip"
+        else:
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -392,12 +422,24 @@ def run(host_exe, omp, root, model, live_lifecycle, oauth, goals):
     (extensions / fixture_ui.name).write_bytes(fixture_ui.read_bytes())
     project = root / "workspace with spaces"
     project.mkdir()
+    skill_markdown = b"---\nname: synthetic\ndescription: A synthetic registry skill\n---\nFixture content\n"
+    archive = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode="w:gz") as bundle:
+        entry = tarfile.TarInfo("SKILL.md")
+        entry.size = len(skill_markdown)
+        bundle.addfile(entry, io.BytesIO(skill_markdown))
+    model.skill_archive = archive.getvalue()
+    integrity = "sha512-" + base64.b64encode(hashlib.sha512(model.skill_archive).digest()).decode()
+    model.skill_packument = {"scope": "fixture", "name": "synthetic", "distTags": {"latest": "1.2.3"},
+                             "versions": {"1.2.3": {"version": "1.2.3", "integrity": integrity,
+                                                    "hasScripts": False, "yanked": False}}}
     trace = root / "mcp-events.jsonl"
     (agent / "config.yml").write_text(
         "autoResume: false\nsession:\n  autoTitle: false\n"
         "tools:\n  commands: false\nmcp:\n  startupTimeoutMs: 0\n"
         "retry:\n  enabled: false\n  modelFallback: false\n"
         "modelRoles:\n  slow: fixture/fixture-secondary\n"
+        f"skills:\n  registryUrl: http://127.0.0.1:{model.server_port}\n"
         + ("goal:\n  continuationModes: [rpc]\n" if goals else ""), encoding="utf-8"
     )
     # JSON is valid YAML and avoids quoting path and URL values by hand.
@@ -434,8 +476,32 @@ def run(host_exe, omp, root, model, live_lifecycle, oauth, goals):
         })
         ids = {"workspace_id": ws["id"], "root_id": ws["roots"][0]["id"]}
         route = f"/v1/workspaces/{ids['workspace_id']}/roots/{ids['root_id']}/management"
+        hit, = host.request(route + "/skills?q=fixture%20synthetic")["hits"]
+        assert (hit["scope"], hit["name"], hit["version"]) == ("fixture", "synthetic", "1.2.3")
+        assert host.request(route + "/plugin", {"scope": "project", "action": "skill_install",
+                                                 "target": "@fixture/synthetic@1.2.3", "confirmed": True}) == {"ok": True}
+        lock = json.loads((project / ".omp/skills.lock.json").read_text(encoding="utf-8"))
+        assert lock["skills"]["@fixture/synthetic"]["version"] == "1.2.3"
+        assert not (agent / "skills.lock.json").exists()
         if live_lifecycle:
             foreign_history(host, route.removesuffix("/management"), root, home, project)
+            learned = agent / "managed-skills" / "fixture-repeat" / "SKILL.md"
+            learned.parent.mkdir(parents=True)
+            learned.write_text("---\nname: fixture-repeat\ndescription: Learned fixture\n"
+                               "x-omp-provenance:\n  generator: learn\n  updated: '2025-01-01'\n"
+                               "  sessions: [fixture-session]\n  projects: [fixture-project]\n---\nSynthetic body\n",
+                               encoding="utf-8")
+            entry, = host.request(route + "/skills")["skills"]
+            assert entry["name"] == "fixture-repeat" and entry["provenance"]["sessions"] == ["fixture-session"]
+            forget = {"scope": "user", "action": "skill_forget", "target": "fixture-repeat"}
+            for invalid in ({"confirmed": False}, {"confirmed": True, "scope": "project"},
+                            {"confirmed": True, "target": "../skills/fixture-repeat"}):
+                rejects(400, lambda: host.request(route + "/plugin", forget | invalid))
+            assert learned.is_file()
+            assert host.request(route + "/plugin", forget | {"confirmed": True}) == {"ok": True}
+            assert host.request(route + "/skills")["skills"] == []
+            assert not learned.exists() and (skill / "SKILL.md").is_file()
+        print("Skill registry search and versioned project install passed using the loopback fixture", flush=True)
 
         def config(value):
             assert host.request(route + "/config", {

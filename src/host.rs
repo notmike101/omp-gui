@@ -275,6 +275,10 @@ fn api() -> Router<App> {
             get(management::inspect),
         )
         .route(
+            "/v1/workspaces/{workspace}/roots/{root}/management/skills",
+            get(management::skills),
+        )
+        .route(
             "/v1/workspaces/{workspace}/roots/{root}/management/config",
             post(management::config),
         )

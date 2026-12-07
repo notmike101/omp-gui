@@ -790,6 +790,59 @@ fn configuration_commands_open_native_settings_pages() {
 }
 
 #[test]
+fn skills_registry_and_learned_rows_route_through_settings() {
+    let (mut app, requests) = fixture(egui::Context::default(), "discussion", state::Theme::Light);
+    let response = |suffix: &str, query: &[(&'static str, String)]| {
+        requests
+            .try_iter()
+            .find_map(|request| match request {
+                Request::Http {
+                    reply: Reply::Management(id),
+                    path,
+                    query: actual,
+                    body: None,
+                } if path.ends_with(suffix) && actual == query => Some(id),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing settings request {suffix} {query:?}"))
+    };
+    app.local.drafts.get_mut(SESSION).unwrap().text = "/skills search pdf tools".into();
+    app.submit_message(SESSION);
+    let inspect = response("/management", &[]);
+    app.apply_management(inspect, Ok(json!({})));
+    frame(&mut app, vec![]);
+    let search = response("/management/skills", &[("q", "pdf tools".into())]);
+    app.apply_management(
+        search,
+        Ok(json!({"total":1,"hits":[
+            {"scope":"fixture","name":"pdf","version":"1.2.3","description":"Synthetic tools"}
+        ]})),
+    );
+    click(&mut app, "Install…");
+    assert!(label(&frame(&mut app, vec![]), "@fixture/pdf@1.2.3").is_some());
+    click(&mut app, "Cancel");
+    click(&mut app, "Learned");
+    let learned = response("/management/skills", &[]);
+    app.apply_management(
+        learned,
+        Ok(json!({"skills":[{
+            "name":"fixture-learned","description":"Learned skill","provenance":{
+                "generator":"learn","updated":"2025-01-01","sessions":["fixture-session"]}
+        }]})),
+    );
+    assert!(label(&frame(&mut app, vec![]), "fixture-session").is_some());
+    click(&mut app, "Forget…");
+    assert!(requests.try_iter().all(|request| !matches!(request,
+        Request::Http { body: Some(body), .. } if body["action"] == "skill_forget")));
+    frame(&mut app, vec![]);
+    click(&mut app, "Confirm and apply");
+    assert!(requests.try_iter().any(|request| matches!(request,
+        Request::Http { path, body: Some(body), .. }
+            if path.ends_with("/management/plugin") && body["action"] == "skill_forget"
+                && body["scope"] == "user" && body["confirmed"] == true && body["target"] == "fixture-learned")));
+}
+
+#[test]
 fn global_configuration_is_available_without_a_checkout() {
     let (mut app, requests) = fixture(egui::Context::default(), "empty", state::Theme::Light);
     app.hello = None;

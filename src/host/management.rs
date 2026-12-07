@@ -194,6 +194,22 @@ pub(super) async fn config(
     .await
 }
 
+#[derive(Deserialize)]
+pub(super) struct SkillQuery {
+    q: Option<String>,
+}
+
+pub(super) async fn skills(
+    State(app): State<App>,
+    Path(ids): Path<(String, String)>,
+    Query(query): Query<SkillQuery>,
+) -> Result<Json<Value>> {
+    run(app, ids, RootExpectation::default(), move |management| {
+        management.skills(query.q.as_deref())
+    })
+    .await
+}
+
 pub(super) async fn resource(
     State(app): State<App>,
     Path(ids): Path<(String, String)>,

@@ -161,6 +161,7 @@ pub enum PluginAction {
     SkillInstall,
     SkillUpdate,
     SkillUninstall,
+    SkillForget,
 }
 
 #[derive(Deserialize)]
@@ -227,6 +228,7 @@ fn profile_settings(
             "plugin" => {
                 management.edit_plugin(serde_json::from_value(body).map_err(bad_request)?)?
             }
+            "skills" => return management.skills(body["q"].as_str()),
             "plugin_option" => {
                 let name = body["name"]
                     .as_str()
@@ -357,6 +359,19 @@ impl Management {
         let effective = self.json(&["config", "list", "--json"])?;
         let global = self.json(&["config", "list", "--scope", "global", "--json"])?;
         Ok(json!({"settings":{"effective":effective,"user":global}}))
+    }
+
+    pub fn skills(&self, query: Option<&str>) -> io::Result<Value> {
+        if let Some(query) = query {
+            let query = query.trim();
+            if query.is_empty() || query.len() > 256 || query.chars().any(char::is_control) {
+                return Err(invalid("Enter a skill registry search up to 256 bytes"));
+            }
+            self.json(&["skill", "search", "--json", "--", query])
+        } else {
+            self.json(&["skill", "learned", "--json"])
+                .map_err(|_| invalid("Learned skills require the OMP companion engine"))
+        }
     }
 
     pub fn inspect(&self) -> io::Result<Value> {
@@ -789,6 +804,13 @@ impl Management {
             SkillUninstall => Some("uninstall"),
             _ => None,
         };
+        if matches!(edit.action, SkillForget) {
+            if project || !valid_learned_skill_name(target) {
+                return Err(invalid("Choose a learned skill from the global profile"));
+            }
+            self.cli(&["skill", "forget", "--yes", "--", target])?;
+            return Ok(());
+        }
         if let Some(action) = skill_action {
             if target.is_empty()
                 || target.len() > 256
@@ -898,8 +920,8 @@ impl Management {
             MarketplaceAdd => "add",
             MarketplaceRemove => "remove",
             MarketplaceUpdate => "update",
-            SkillInstall | SkillUpdate | SkillUninstall | ConfigSet | ConfigDelete
-            | FeatureEnable | FeatureDisable => unreachable!(),
+            SkillInstall | SkillUpdate | SkillUninstall | SkillForget | ConfigSet
+            | ConfigDelete | FeatureEnable | FeatureDisable => unreachable!(),
         };
         let args = if marketplace {
             vec!["plugin", "marketplace", action, target]
@@ -1476,6 +1498,12 @@ fn inventory(dir: &Path, scope: Scope, result: &mut Vec<Resource>) -> io::Result
         }
     }
     Ok(())
+}
+
+fn valid_learned_skill_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    let word = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
+    name.len() <= 64 && bytes.next().is_some_and(word) && bytes.all(|b| word(b) || b == b'-')
 }
 
 struct Scratch(PathBuf);

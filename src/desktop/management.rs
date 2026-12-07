@@ -354,6 +354,10 @@ pub(super) struct ManagementWindow {
     tab: Tab,
     project_scope: bool,
     browse_marketplaces: bool,
+    skills_view: SkillsView,
+    skill_query: String,
+    skill_results: Option<Value>,
+    load_skills: bool,
     search: String,
     category: String,
     inputs: std::collections::HashMap<(bool, String), String>,
@@ -367,8 +371,17 @@ pub(super) struct ManagementWindow {
 
 enum Operation {
     Inspect,
+    Skills(Option<String>),
     Read(Box<Draft>),
     Write(Write),
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum SkillsView {
+    #[default]
+    Installed,
+    Registry,
+    Learned,
 }
 
 fn management_path(target: &Selection, suffix: Option<&str>) -> String {
@@ -381,6 +394,93 @@ fn management_path(target: &Selection, suffix: Option<&str>) -> String {
 }
 
 impl ManagementWindow {
+    fn show_skill_results(&mut self, ui: &mut egui::Ui) {
+        let Some(results) = &self.skill_results else {
+            return;
+        };
+        if self.skills_view == SkillsView::Registry {
+            let hits = &results["hits"];
+            let count = hits.as_array().map_or(0, Vec::len);
+            if count == 0 {
+                ui.label("No matching skills.");
+            } else if let Some(total) = results["total"]
+                .as_u64()
+                .filter(|total| *total > count as u64)
+            {
+                ui.weak(format!(
+                    "Showing {count} of {total} matches. Refine your search to narrow the results."
+                ));
+            }
+            for hit in items(hits) {
+                let (scope, name, version) = (
+                    field(hit, "scope"),
+                    field(hit, "name"),
+                    field(hit, "version"),
+                );
+                if scope.is_empty() || name.is_empty() || version.is_empty() {
+                    continue;
+                }
+                let package = format!("@{scope}/{name}@{version}");
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong(&package);
+                    if ui.button("Install…").clicked() {
+                        self.draft = Some(Draft::new(
+                            Tab::Skills,
+                            if self.root.is_some() {
+                                "project"
+                            } else {
+                                "user"
+                            },
+                            "skill_install",
+                            &package,
+                        ));
+                    }
+                });
+                ui.label(field(hit, "description"));
+                if let Some(deprecated) = hit["deprecated"].as_str() {
+                    ui.weak(format!("Deprecated · {deprecated}"));
+                }
+                ui.separator();
+            }
+        } else {
+            if results["skills"].as_array().is_some_and(Vec::is_empty) {
+                ui.label("No learned skills in this profile.");
+            }
+            for skill in items(&results["skills"]) {
+                let name = field(skill, "name");
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong(name).on_hover_text(field(skill, "path"));
+                    if ui.button("Forget…").clicked() {
+                        self.confirmation = Some(Write {
+                            route: "plugin",
+                            summary: format!("Forget learned skill · {name}"),
+                            trust: "This removes the learned skill from the global OMP profile.",
+                            body: json!({"scope":"user","action":"skill_forget","target":name}),
+                        });
+                    }
+                });
+                ui.label(field(skill, "description"));
+                let origin = &skill["provenance"];
+                if origin.is_object() {
+                    ui.weak(format!(
+                        "Updated {} · {}",
+                        field(origin, "updated"),
+                        field(origin, "generator")
+                    ));
+                    for path in items(&origin["projects"])
+                        .chain(items(&origin["sessions"]))
+                        .filter_map(Value::as_str)
+                    {
+                        ui.weak(path);
+                    }
+                } else {
+                    ui.weak("No provenance recorded");
+                }
+                ui.separator();
+            }
+        }
+    }
+
     fn send(&mut self, worker: &api::Worker, mut operation: Operation) {
         if self.pending.is_some() {
             return;
@@ -391,6 +491,14 @@ impl ManagementWindow {
         let mut suffix = None;
         match &mut operation {
             Operation::Inspect => {}
+            Operation::Skills(q) => {
+                suffix = Some("skills");
+                if self.root.is_none() {
+                    body = Some(json!({"scope":"user","q":q}));
+                } else if let Some(q) = q {
+                    query.push(("q", q.clone()));
+                }
+            }
             Operation::Read(draft) if draft.tab == Tab::Plugins => {
                 query.extend([
                     ("scope", draft.scope.clone()),
@@ -463,6 +571,12 @@ impl ManagementWindow {
                 self.snapshot = Some(value);
                 Ok(())
             }
+            (Operation::Skills(q), Ok(value))
+                if value[if q.is_some() { "hits" } else { "skills" }].is_array() =>
+            {
+                self.skill_results = Some(value);
+                Ok(())
+            }
             (Operation::Read(mut draft), result) if draft.tab == Tab::Plugins => {
                 let result = result.and_then(|option| {
                     let status = match option["source"].as_str() {
@@ -496,6 +610,7 @@ impl ManagementWindow {
                     .map_err(|_| "The host returned an invalid resource.".into())
             }
             (Operation::Write(write), Ok(value)) if value["ok"] == true => {
+                self.load_skills |= write.body["action"] == "skill_forget";
                 if let Some(key) = write.body["key"].as_str() {
                     self.inputs
                         .remove(&(write.body["scope"] == "project", key.to_owned()));
@@ -551,6 +666,8 @@ impl ManagementWindow {
                         "Reading plugin option…"
                     }
                     Some(Operation::Read(_)) => "Reading resource…",
+                    Some(Operation::Skills(Some(_))) => "Searching the skill registry…",
+                    Some(Operation::Skills(None)) => "Loading learned skills…",
                     _ => "Loading OMP inventory…",
                 });
             });
@@ -580,7 +697,47 @@ impl ManagementWindow {
                 "Defaults for this OMP profile across projects."
             });
         }
-        if self.snapshot.is_some() && self.draft.is_none() {
+        if self.tab == Tab::Skills && self.draft.is_none() {
+            ui.add_enabled_ui(!busy, |ui| {
+                ui.horizontal(|ui| {
+                    let previous = self.skills_view;
+                    ui.selectable_value(&mut self.skills_view, SkillsView::Installed, "Installed");
+                    ui.selectable_value(&mut self.skills_view, SkillsView::Registry, "Registry");
+                    ui.selectable_value(&mut self.skills_view, SkillsView::Learned, "Learned");
+                    if self.skills_view != previous {
+                        self.skill_results = None;
+                        self.error = None;
+                        self.load_skills = self.skills_view == SkillsView::Learned;
+                    }
+                });
+                if self.skills_view == SkillsView::Registry {
+                    ui.horizontal_wrapped(|ui| {
+                        let query = ui.add(
+                            TextEdit::singleline(&mut self.skill_query)
+                                .hint_text("Search the skill registry"),
+                        );
+                        let has_query = !self.skill_query.trim().is_empty();
+                        let search =
+                            ui.add_enabled(has_query, egui::Button::new("Search registry"));
+                        self.load_skills |= search.clicked()
+                            || (has_query
+                                && query.lost_focus()
+                                && ui.input(|input| input.key_pressed(egui::Key::Enter)));
+                    });
+                }
+            });
+            if !busy && self.load_skills {
+                self.load_skills = false;
+                self.skill_results = None;
+                next = match self.skills_view {
+                    SkillsView::Registry => Some(Operation::Skills(Some(self.skill_query.clone()))),
+                    SkillsView::Learned => Some(Operation::Skills(None)),
+                    SkillsView::Installed => None,
+                };
+            }
+        }
+        let browsing_skills = self.tab == Tab::Skills && self.skills_view != SkillsView::Installed;
+        if self.snapshot.is_some() && self.draft.is_none() && !browsing_skills {
             if self.tab == Tab::Plugins {
                 ui.horizontal(|ui| {
                     let previous = self.browse_marketplaces;
@@ -617,6 +774,8 @@ impl ManagementWindow {
                             }
                             None => {}
                         }
+                    } else if browsing_skills {
+                        self.show_skill_results(ui);
                     } else if let Some(snapshot) = &self.snapshot {
                         for warning in items(&snapshot["warnings"]).filter_map(Value::as_str) {
                             ui.label(warning);
@@ -693,13 +852,29 @@ impl Desktop {
             ("/settings", "") => Tab::Settings,
             ("/setup" | "/providers", "" | "providers") => Tab::Providers,
             ("/plugin" | "/plugins", "" | "list") => Tab::Plugins,
-            ("/skills", "" | "installed") => Tab::Skills,
+            ("/skills", _)
+                if matches!(args, "" | "installed" | "learned") || args.starts_with("search ") =>
+            {
+                Tab::Skills
+            }
             _ => return false,
         };
         self.open_management();
         if self.management.tab != tab {
             self.management.search.clear();
             self.management.tab = tab;
+        }
+        if tab == Tab::Skills {
+            self.management.skill_results = None;
+            self.management.load_skills = true;
+            self.management.skills_view = if let Some(query) = args.strip_prefix("search ") {
+                self.management.skill_query = query.trim().into();
+                SkillsView::Registry
+            } else if args == "learned" {
+                SkillsView::Learned
+            } else {
+                SkillsView::Installed
+            };
         }
         true
     }
