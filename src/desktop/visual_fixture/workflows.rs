@@ -171,6 +171,30 @@ fn session_usage_reads_the_current_engine_and_preserves_the_composer() {
 }
 
 #[test]
+fn new_omp_session_clears_the_loop_transcript_and_preserves_the_draft() {
+    let (mut app, _) = fixture(egui::Context::default(), "discussion", state::Theme::Light);
+    let draft = app.local.drafts[SESSION].clone();
+    let transcript = app.transcripts.get_mut(SESSION).unwrap();
+    assert!(!transcript.messages.is_empty());
+    transcript.apply(
+        99,
+        json!({"type":"loop_update","status":"running","limit":"1 iteration remaining"}),
+    );
+    transcript.apply(
+        100,
+        json!({"type":"response","command":"new_session","success":true,"data":{"cancelled":true}}),
+    );
+    assert!(!transcript.messages.is_empty());
+    transcript.apply(
+        101,
+        json!({"type":"response","command":"new_session","success":true,"data":{"cancelled":false}}),
+    );
+    assert!(transcript.messages.is_empty());
+    assert_eq!(transcript.repeat_loop.as_ref().unwrap().0, "Loop running");
+    assert_eq!(app.local.drafts[SESSION], draft);
+}
+
+#[test]
 fn guided_goal_returns_to_the_composer_without_consuming_the_draft() {
     let (mut app, requests) = fixture(egui::Context::default(), "discussion", state::Theme::Light);
     let draft = app.local.drafts[SESSION].text.clone();

@@ -438,6 +438,15 @@ fn receive(host: &mut Host, id: &str, generation: Uuid, event: EngineEvent) {
                 status = Some("waiting");
             }
         }
+        "response"
+            if frame["command"] == "new_session"
+                && frame["success"] == true
+                && frame["data"]["cancelled"] != true =>
+        {
+            let _ = live
+                .engine
+                .send(&json!({"type":"get_state","id":"host:new-session-state"}));
+        }
         "session_settled" => {
             live.settled = true;
             if live.is_settled()

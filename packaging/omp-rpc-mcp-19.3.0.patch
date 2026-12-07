@@ -102,7 +102,7 @@
  		}),
  	);
  	const output = (obj: RpcResponse | RpcExtensionUIRequest | object) => {
-@@ -1643,11 +1663,33 @@
+@@ -1643,11 +1663,45 @@
  	const wordPredictor = new RpcWordPredictor();
  	const btw = new RpcBtwController(session, output);
  	// A continuation abandoned while waiting leaves nothing to end the activity stretch: re-check settlement.
@@ -128,6 +128,18 @@
 +				throw error;
 +			}
 +		},
++		ready => {
++			const command = { type: "new_session" } as const;
++			inputGate.accept(command);
++			return inputGate.enqueue(async () => {
++				if (!ready() || sessionChangesInProgress > 0 || shutdownState.requested) return false;
++				const response = await handleCommand(command);
++				if (!response.success) throw new Error(response.error);
++				if (response.command !== "new_session" || response.data.cancelled) return false;
++				output(response);
++				return true;
++			});
++		},
 +	);
 +	const goalController = new RpcGoalController(session, () => void settleWatcher.check(), () => !loopController.enabled);
  	// A scheduled or held goal turn will start a turn: every settle report treats it as busy,
@@ -138,7 +150,7 @@
  		() => settleWatcher,
  	);
  	const settleWatcher = new RpcSessionSettleWatcher(session, output, goalTurnScheduled);
-@@ -1696,6 +1738,7 @@
+@@ -1696,6 +1750,7 @@
  			return await change();
  		} finally {
  			sessionChangesInProgress--;
@@ -146,7 +158,7 @@
  		}
  	};
  	const subagentRegistry = subagentEventBus ? new RpcSubagentRegistry(subagentEventBus, output) : undefined;
-@@ -1844,9 +1887,12 @@
+@@ -1844,9 +1899,12 @@
  			} as RpcExtensionUIRequest);
  		}
  
@@ -162,7 +174,7 @@
  		}
  
  		pasteToEditor(text: string): void {
-@@ -1982,6 +2028,7 @@
+@@ -1982,6 +2040,7 @@
  		},
  		onShutdown: () => {
  			shutdownState.requested = true;
@@ -170,7 +182,7 @@
  			dictationBridge.dispose();
  		},
  		trackAgentInvokingMessage: task => {
-@@ -1994,6 +2041,7 @@
+@@ -1994,6 +2053,7 @@
  	// Output all agent events as JSON; prompt results follow the frame that settled them.
  	session.subscribe(event => {
  		sessionEvents.forward(event);
@@ -178,7 +190,7 @@
  		// Before the prompt-result and settle reports: a goal continuation decided at this
  		// agent_end is scheduled (and reported as pending) before either reads settlement.
  		goalController.observe(event);
-@@ -2098,11 +2146,21 @@
+@@ -2098,11 +2158,21 @@
  	const dispatchOrderedUserInput = (
  		command: OrderedUserInput,
  		ticket: RpcPromptTicket | undefined,
@@ -201,7 +213,7 @@
  			if (!(await isCurrent())) return "cancelled";
  			let text = command.message;
  			let images = command.images;
-@@ -2117,11 +2175,15 @@
+@@ -2117,11 +2187,15 @@
  			if (!(await isCurrent())) return "cancelled";
  			if (!text.trim() && !images?.length) return "local";
  			if (command.type === "steer") {
@@ -219,7 +231,7 @@
  				return "admitted";
  			}
  			if (command.type === "prompt") {
-@@ -2132,7 +2194,8 @@
+@@ -2132,7 +2206,8 @@
  					message: text,
  					streamingBehavior: command.streamingBehavior,
  					results: promptResults,
@@ -229,7 +241,7 @@
  					extensionUserMessageTracker,
  					images,
  					isCurrent,
-@@ -2164,7 +2227,7 @@
+@@ -2164,7 +2239,7 @@
  								return state;
  							}
  						: undefined,
@@ -238,7 +250,7 @@
  					runCommandInBackground: task => {
  						backgroundedBuiltin = true;
  						shutdownCoordinator.track(task().finally(() => builtinCommandAborts.delete(builtinAbort)));
-@@ -2201,16 +2264,21 @@
+@@ -2201,16 +2276,21 @@
  				}
  			}
  			if (!(await isCurrent()) || !ticket) return "cancelled";
@@ -262,7 +274,7 @@
  				extensionUserMessageTracker,
  			});
  			return "admitted";
-@@ -2293,6 +2361,7 @@
+@@ -2293,6 +2373,7 @@
  			}
  
  			case "abort": {
@@ -270,7 +282,7 @@
  				goalController.stopForHostAbort();
  				abortBuiltinCommands("RPC command aborted by host");
  				await session.abort({ reason: USER_INTERRUPT_LABEL });
-@@ -2300,6 +2369,7 @@
+@@ -2300,6 +2381,7 @@
  			}
  
  			case "abort_and_restore_queue": {
@@ -278,7 +290,7 @@
  				// Mirrors the TUI Esc restore: withdraw queued user input (including input the run
  				// dequeued but never recorded) before aborting, so neither the aborted turn nor
  				// abort()'s stranded-queue drain can run it.
-@@ -2340,6 +2410,7 @@
+@@ -2340,6 +2422,7 @@
  			}
  
  			case "abort_and_prompt": {
@@ -286,7 +298,7 @@
  				goalController.stopForHostAbort();
  				abortBuiltinCommands("RPC command aborted by host");
  				await session.abort({ reason: USER_INTERRUPT_LABEL });
-@@ -2515,6 +2586,91 @@
+@@ -2515,6 +2598,91 @@
  			// =================================================================
  			// State
  			// =================================================================
@@ -378,7 +390,7 @@
  
  			case "get_state": {
  				// A goal exit triggered by the last turn restores tools asynchronously; report after it.
-@@ -2560,6 +2716,7 @@
+@@ -2560,6 +2728,7 @@
  						examples: tool.examples,
  					})),
  					contextUsage: session.getContextUsage(),
@@ -386,7 +398,7 @@
  					goal: session.getGoalModeState() ?? null,
  				};
  				return success(id, "get_state", state);
-@@ -2586,6 +2743,19 @@
+@@ -2586,6 +2755,19 @@
  					return error(id, "set_slow_mode", "Slow mode is unavailable for the current model.");
  				}
  				return success(id, "set_slow_mode", { enabled: session.isSlowModeEnabled() });
@@ -406,7 +418,7 @@
  			}
  
  			case "goal": {
-@@ -2932,7 +3102,9 @@
+@@ -2932,7 +3114,9 @@
  				// A resumed session's persisted subagents count toward its credits from the first call.
  				await session.hydratePersistedSubagents();
  				const stats = session.getSessionStats();
@@ -417,7 +429,7 @@
  			}
  
  			case "get_session_lease": {
-@@ -3224,6 +3396,7 @@
+@@ -3224,6 +3408,7 @@
  	heldFrames = undefined;
  	for (const parsed of held) inputDispatcher.dispatch(parsed);
  	await inputRead;
@@ -1061,9 +1073,10 @@
  		if (session.getPlanModeState()?.enabled) return false;
 --- /dev/null
 +++ b/packages/coding-agent/src/modes/rpc/rpc-loop.ts
-@@ -0,0 +1,256 @@
+@@ -0,0 +1,275 @@
 +import type { ImageContent } from "@oh-my-pi/pi-ai";
 +import type { AgentSession, AgentSessionEvent } from "../../session/agent-session";
++import { ManualCompactionNoOpError } from "../../session/session-maintenance";
 +import { evaluateLoopCondition } from "../loop-condition";
 +import {
 +	consumeLoopLimitIteration,
@@ -1099,6 +1112,7 @@
 +export class RpcLoopController {
 +	#loop?: Loop;
 +	#scheduled?: AbortController;
++	#resetting?: Loop;
 +	readonly #session: AgentSession;
 +	readonly #output: (frame: object) => void;
 +	readonly #settle: () => void;
@@ -1109,6 +1123,7 @@
 +		output: (frame: object) => void,
 +		settle: () => void,
 +		submitPrompt: SubmitLoopPrompt,
++		private readonly resetSession: (ready: () => boolean) => Promise<boolean>,
 +	) {
 +		this.#session = session;
 +		this.#output = output;
@@ -1117,7 +1132,10 @@
 +	}
 +
 +	get enabled(): boolean {
-+		return this.#loop?.sessionId === this.#session.sessionManager.getSessionId();
++		return (
++			!!this.#loop &&
++			(this.#loop === this.#resetting || this.#loop.sessionId === this.#session.sessionManager.getSessionId())
++		);
 +	}
 +
 +	get pending(): boolean {
@@ -1300,15 +1318,28 @@
 +		}
 +		this.#emit();
 +		const mode = cfgLoopMode.get(session.settings);
-+		if (mode === "compact") await session.compact();
++		if (mode === "compact") {
++			try {
++				await session.compact(undefined, { signal: controller.signal });
++			} catch (error) {
++				if (!(error instanceof ManualCompactionNoOpError)) throw error;
++			}
++		}
 +		if (mode === "reset") {
 +			if (session.getVibeModeState()?.enabled) {
 +				this.disable("Exit vibe mode before using reset loops. Loop mode disabled.");
 +				return;
 +			}
-+			const cleared = await session.resetSessionContext();
-+			if (!cleared) throw new Error("OMP could not reset the context. Loop mode disabled.");
-+			this.#output({ type: "response", command: "clear_context", success: true, data: cleared });
++			this.#resetting = loop;
++			try {
++				if (!(await this.resetSession(ready))) {
++					if (current()) this.disable("OMP did not start a new session. Loop mode disabled.");
++					return;
++				}
++				loop.sessionId = session.sessionManager.getSessionId();
++			} finally {
++				this.#resetting = undefined;
++			}
 +		}
 +		if (!ready()) return;
 +		if (isLoopDurationExpired(loop.limit)) {
@@ -4810,3 +4841,14 @@
  		// A prompt command's response is written after the handler's remaining
  		// microtasks; deferring to the next macrotask keeps every prompt_result
  		// behind the response for the same id and lets queue drains land before
+--- a/packages/coding-agent/src/session/session-maintenance.ts
++++ b/packages/coding-agent/src/session/session-maintenance.ts
+@@ -466,7 +466,7 @@
+  * failure — a turn the pass aborted (or a resume it inherited from an earlier
+  * pass) is resumed exactly as after a committed summary.
+  */
+-class ManualCompactionNoOpError extends Error {
++export class ManualCompactionNoOpError extends Error {
+ 	constructor(message: string) {
+ 		super(message);
+ 		this.name = "ManualCompactionNoOpError";

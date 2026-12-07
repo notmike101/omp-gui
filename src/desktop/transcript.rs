@@ -263,12 +263,16 @@ impl Transcript {
         }
         let data = &event["data"];
         match field(event, "command") {
-            "clear_context" => {
+            "clear_context" | "new_session" if data["cancelled"] != true => {
                 self.replace_messages(Vec::new());
                 self.queued.iter_mut().for_each(Vec::clear);
                 self.context_usage = None;
                 self.command_output.clear();
-                self.notice = Some("Conversation cleared.".into());
+                self.notice = Some(if event["command"] == "new_session" {
+                    "New OMP session started.".into()
+                } else {
+                    "Conversation cleared.".into()
+                });
             }
             "mcp_reload" => {
                 let count = |key: &str| data[key].as_array().map_or(0, Vec::len);

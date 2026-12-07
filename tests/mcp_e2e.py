@@ -36,6 +36,9 @@ LOOP_REARMED = "OMP repeat fixture: rearm"
 LOOP_DURATION = "OMP repeat fixture: duration"
 LOOP_SKILL = "OMP repeat fixture: expanded skill"
 LOOP_BUILTIN = "OMP repeat fixture: builtin command"
+LOOP_CONTEXT = "OMP loop context fixture: repeat this"
+LOOP_CONTEXT_SEED = "OMP loop context fixture: preserve this archived history"
+LOOP_CONTEXT_SUMMARY = "Synthetic loop context compaction summary."
 GUIDED_OBJECTIVE = (
     "## Objective\nVerify the synthetic build.\n## Success criteria\nfixture-check exits 0.\n"
     "## Verification\nRun fixture-check.\n## Boundaries\nNo file edits.\n"
@@ -120,10 +123,18 @@ class EchoModel(http.server.BaseHTTPRequestHandler):
         )
         last_user = next((message["content"] for message in reversed(body["messages"])
                           if message["role"] == "user"), None)
+        last_user_text = json.dumps(last_user)
         looping = next((marker for marker in (LOOP_COUNTED, LOOP_GATED, LOOP_REARMED, LOOP_DURATION,
                                               LOOP_SKILL, LOOP_BUILTIN)
-                        if marker in json.dumps(last_user)), None)
-        if looping and (turns := getattr(self.server, "loop_turns", None)) is not None:
+                        if marker in last_user_text), None)
+        if hasattr(self.server, "loop_context_inputs") and "<conversation>" in last_user_text:
+            delta, reason = {"role": "assistant", "content": LOOP_CONTEXT_SUMMARY}, "stop"
+        elif LOOP_CONTEXT in last_user_text and hasattr(self.server, "loop_context_inputs"):
+            self.server.loop_context_inputs.append(json.dumps(body["messages"]))
+            delta, reason = {"role": "assistant", "content": "Synthetic loop context response."}, "stop"
+        elif LOOP_CONTEXT_SEED in last_user_text:
+            delta, reason = {"role": "assistant", "content": "Synthetic seed response."}, "stop"
+        elif looping and (turns := getattr(self.server, "loop_turns", None)) is not None:
             if looping == LOOP_BUILTIN:
                 assert "/force" not in json.dumps(last_user), last_user
             if looping == LOOP_SKILL:
@@ -405,14 +416,14 @@ def run(host_exe, omp, root, model, live_lifecycle, oauth, goals):
 
         session = host.request("/v1/sessions", {**ids, "name": "MCP fixture", "model": "fixture/fixture-model"})
         base = f"/v1/sessions/{session['id']}"
-        event_host = host
+        event_source = (host, base)
         event_cursor = 0
         events = []
 
         def find_event(predicate):
-            nonlocal event_host, event_cursor
-            if event_host is not host:
-                event_host, event_cursor = host, 0
+            nonlocal event_source, event_cursor
+            if event_source != (host, base):
+                event_source, event_cursor = (host, base), 0
                 events.clear()
             while True:
                 page = host.request(f"{base}/events?after={event_cursor}")
@@ -800,6 +811,60 @@ def run(host_exe, omp, root, model, live_lifecycle, oauth, goals):
         assert host.request(base + "/detach", {})["detached"]
         assert host.request(base + "/saved-history", {"limit": 32})["messages"] == []
         print("Native Clear preserves the OMP identity and earlier history while resetting active context", flush=True)
+
+        if live_lifecycle:
+            def set_project_setting(key, value):
+                assert host.request(route + "/config", {
+                    "scope": "project", "kind": "setting", "key": key, "value": value, "confirmed": True,
+                }) == {"ok": True}
+
+            main_base = base
+            for mode, keep_tokens in (("reset", 1), ("compact", 1), ("compact", 20000)):
+                set_project_setting("loop.mode", mode)
+                set_project_setting("compaction.keepRecentTokens", keep_tokens)
+                context_session = host.request("/v1/sessions", {
+                    **ids, "name": f"Loop {mode} context fixture", "model": "fixture/fixture-model",
+                })
+                base = f"/v1/sessions/{context_session['id']}"
+                model.loop_context_inputs = []
+                seed_id = action("prompt", {"message": LOOP_CONTEXT_SEED})
+                wait_for(lambda: find_event(lambda event: event.get("type") == "prompt_result"
+                                            and event.get("id") == seed_id and event.get("status") == "completed"),
+                         f"seed prompt finished before {mode} loop")
+                before = state()
+                assert engine_reply("loop", {"op": "toggle", "args": "1 " + LOOP_CONTEXT})["status"] == "running"
+                wait_for(lambda: len(model.loop_context_inputs) == 2, f"model received both {mode} loop turns")
+                wait_for(lambda: state()["loop"]["status"] == "disabled", f"{mode} loop count exhausted")
+                after = state()
+                assert LOOP_CONTEXT_SEED in model.loop_context_inputs[0]
+                assert LOOP_CONTEXT_SEED in Path(before["sessionFile"]).read_text(encoding="utf-8")
+                if mode == "reset":
+                    assert LOOP_CONTEXT_SEED not in model.loop_context_inputs[1]
+                    assert before["sessionId"] != after["sessionId"]
+                    assert before["sessionFile"] != after["sessionFile"]
+                    assert LOOP_CONTEXT_SEED not in Path(after["sessionFile"]).read_text(encoding="utf-8")
+                    assert find_event(lambda event: event.get("command") == "new_session" and event.get("success"))
+                    wait_for(lambda: any(
+                        row["id"] == context_session["id"] and Path(row["omp_file"]) == Path(after["sessionFile"])
+                        for row in host.request("/v1/sessions") if row.get("omp_file")
+                    ), "host follows the new OMP history")
+                else:
+                    assert before["sessionId"] == after["sessionId"] and before["sessionFile"] == after["sessionFile"]
+                    if keep_tokens == 1:
+                        assert LOOP_CONTEXT_SEED not in model.loop_context_inputs[1]
+                        assert LOOP_CONTEXT_SUMMARY in model.loop_context_inputs[1]
+                        assert find_event(lambda event: event.get("type") == "manual_compaction_end"
+                                          and event.get("result"))
+                    else:
+                        assert LOOP_CONTEXT_SEED in model.loop_context_inputs[1]
+                        assert find_event(lambda event: event.get("type") == "manual_compaction_end"
+                                          and event.get("skipped"))
+                assert host.request(base + "/detach", {})["detached"]
+                label = f"{mode} with nothing to compact" if keep_tokens == 20000 else mode
+                print(f"Native loop {label} passed provider-context and saved-history checks", flush=True)
+            base = main_base
+            set_project_setting("loop.mode", None)
+            set_project_setting("compaction.keepRecentTokens", None)
 
         config({"enabled": False})
         (_, disabled), = matching_sources()
