@@ -79,7 +79,7 @@ impl Desktop {
                 ui.separator();
                 for (section, name) in [
                     (SettingsPage::Appearance, "Appearance"),
-                    (SettingsPage::Host, "Host & providers"),
+                    (SettingsPage::Host, "Host"),
                 ] {
                     if flat_row(ui, page == section, name).clicked() {
                         self.settings = Some(section);
@@ -100,7 +100,7 @@ impl Desktop {
                 let title = match page {
                     SettingsPage::Omp => self.management_title(),
                     SettingsPage::Appearance => "Appearance",
-                    SettingsPage::Host => "Host & providers",
+                    SettingsPage::Host => "Host",
                 };
                 ui.label(render::heading(ui, title, 24.0));
                 ui.add_space(12.0);
@@ -422,41 +422,7 @@ impl Desktop {
             self.pairing.open = true;
         }
         if ui
-            .add_enabled(
-                self.hello.is_some() && !self.local.view.selected.root.is_empty(),
-                Button::new("Providers"),
-            )
-            .clicked()
-        {
-            self.open_providers();
-        }
-        if let Some(root) = self.selected_root() {
-            let details = format!(
-                "{} · {}\nOMP loads this environment’s provider extensions and may open the workstation browser.",
-                root.environment, root.path
-            );
-            if ui
-                .add_enabled(
-                    self.hello.is_some() && !self.connecting,
-                    Button::new("Provider sign-in…"),
-                )
-                .on_hover_text(details)
-                .clicked()
-            {
-                self.provider_login();
-            }
-        }
-        if ui
-            .add_enabled(
-                self.hello.is_some() && !self.local.view.selected.root.is_empty(),
-                Button::new("OMP configuration…"),
-            )
-            .clicked()
-        {
-            self.open_management();
-        }
-        if ui
-            .add_enabled(self.hello.is_some(), Button::new("Manage OMP"))
+            .add_enabled(self.hello.is_some(), Button::new("OMP installation…"))
             .clicked()
         {
             self.open_engine();
@@ -785,7 +751,7 @@ impl Desktop {
         ui.horizontal(|ui| {
             ui.label(render::heading(ui, "Projects", 14.0));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                icon_menu(ui, Icon::Sliders, "Manage", |ui| {
+                icon_menu(ui, Icon::More, "Project actions", |ui| {
                     if ui
                         .add_enabled(self.hello.is_some(), Button::new("Add workspace…"))
                         .clicked()
@@ -2151,7 +2117,7 @@ impl Desktop {
                         if let Some(root) = selected {
                             ui.label(format!("{} · {}", root.environment, root.path));
                             if self.sessions.iter().any(|session| session.uses_directory(&root.environment, &root.path)) {
-                                ui.label("Other sessions use this working directory. Use Settings → Host & providers → Worktrees to isolate a Git checkout.");
+                                ui.label("Other sessions use this working directory. Use Settings → Host → Worktrees to isolate a Git checkout.");
                             }
                             ui.label("Starting OMP can load executable extensions, hooks, and project configuration. Use a root you trust.");
                         }
@@ -2467,7 +2433,7 @@ impl Desktop {
         if let Some(data) = &self.engine {
             let mut open = true;
             let mut check_release = false;
-            egui::Window::new("Manage OMP")
+            egui::Window::new("OMP installation")
                 .open(&mut open)
                 .collapsible(false)
                 .default_width(440.0)

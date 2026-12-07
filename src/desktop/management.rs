@@ -125,6 +125,7 @@ struct Draft {
     value: String,
     provider_fields: [String; 3],
     plugin_option: String,
+    plugin_schema: Value,
     revision: Option<String>,
 }
 
@@ -138,6 +139,7 @@ impl Draft {
             value: String::new(),
             provider_fields: Default::default(),
             plugin_option: String::new(),
+            plugin_schema: Value::Null,
             revision: None,
         }
     }
@@ -258,7 +260,11 @@ impl Draft {
             } else {
                 self.tab.route()
             },
-            summary: format!("{verb} · {} · {kind} · {key}", label(SCOPES, &self.scope)),
+            summary: if self.tab == Tab::Plugins && body.get("option").is_some() {
+                format!("{verb} · Global · {key} · {}", self.plugin_option.trim())
+            } else {
+                format!("{verb} · {} · {kind} · {key}", label(SCOPES, &self.scope))
+            },
             trust: match self.tab {
                 Tab::Settings | Tab::Roles => "This changes native OMP configuration.",
                 Tab::Providers => {
@@ -667,12 +673,25 @@ impl Desktop {
             self.open_management();
         }
         if self.management.tab == Tab::Providers
-            && self.connected_management_root().is_some()
-            && ui
-                .button("Provider accounts and model catalog...")
-                .clicked()
+            && let Some(root) = self.connected_management_root()
         {
-            self.open_providers();
+            let environment = format!("{} · {}", root.environment, root.path);
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .button("Sign in to a provider…")
+                    .on_hover_text(&environment)
+                    .clicked()
+                {
+                    self.provider_login();
+                }
+                if ui
+                    .button("Models and connection test…")
+                    .on_hover_text(environment)
+                    .clicked()
+                {
+                    self.open_providers();
+                }
+            });
         }
         self.management.show(ui, &self.worker);
     }
@@ -718,6 +737,7 @@ enum Edit {
 
 fn edit(ui: &mut egui::Ui, draft: &mut Draft, has_project: bool) -> Option<Edit> {
     let existing_resource = draft.revision.is_some();
+    let declared_option = !draft.plugin_schema.is_null();
     ui.heading(draft.tab.label());
     let policy = matches!(draft.kind.as_str(), "mcp_enabled" | "mcp_disabled");
     ui.horizontal_wrapped(|ui| {
@@ -725,6 +745,7 @@ fn edit(ui: &mut egui::Ui, draft: &mut Draft, has_project: bool) -> Option<Edit>
         if !has_project
             || draft.tab == Tab::Providers
             || existing_resource
+            || declared_option
             || policy
             || matches!(draft.tab, Tab::Settings | Tab::Roles)
         {
@@ -742,6 +763,15 @@ fn edit(ui: &mut egui::Ui, draft: &mut Draft, has_project: bool) -> Option<Edit>
             Tab::Resources | Tab::Skills => {
                 ui.label(label(RESOURCE_KINDS, &draft.kind));
             }
+            Tab::Plugins if declared_option => select(
+                ui,
+                "omp-plugin-action",
+                &mut draft.kind,
+                &[
+                    ("config_set", "Set option"),
+                    ("config_delete", "Reset option"),
+                ],
+            ),
             Tab::Plugins => select(ui, "omp-plugin-action", &mut draft.kind, PLUGIN_ACTIONS),
             Tab::Mcp => {
                 let previous = draft.kind.clone();
@@ -766,7 +796,7 @@ fn edit(ui: &mut egui::Ui, draft: &mut Draft, has_project: bool) -> Option<Edit>
         Tab::Plugins => "Target",
     };
     ui.label(key_label);
-    if existing_resource {
+    if existing_resource || declared_option {
         ui.monospace(&draft.key);
     } else {
         ui.add(TextEdit::singleline(&mut draft.key).desired_width(f32::INFINITY));
@@ -861,18 +891,49 @@ fn edit(ui: &mut egui::Ui, draft: &mut Draft, has_project: bool) -> Option<Edit>
                 } else {
                     "Option key"
                 });
-                ui.text_edit_singleline(&mut draft.plugin_option);
+                if declared_option {
+                    ui.monospace(&draft.plugin_option);
+                } else {
+                    ui.text_edit_singleline(&mut draft.plugin_option);
+                }
                 if draft.kind == "config_set" {
                     ui.label("Value");
-                    ui.add(TextEdit::singleline(&mut draft.value).password(true));
+                    let ty = field(&draft.plugin_schema, "type");
+                    if matches!(ty, "boolean" | "enum") && draft.plugin_schema["secret"] != true {
+                        let options = if ty == "boolean" {
+                            vec![("true", "On"), ("false", "Off")]
+                        } else {
+                            items(&draft.plugin_schema["values"])
+                                .filter_map(Value::as_str)
+                                .map(|value| (value, value))
+                                .collect()
+                        };
+                        egui::ComboBox::from_id_salt("plugin-option-value")
+                            .selected_text(if draft.value.is_empty() {
+                                "Select value…"
+                            } else {
+                                label(&options, &draft.value)
+                            })
+                            .show_ui(ui, |ui| {
+                                for (value, name) in options {
+                                    ui.selectable_value(&mut draft.value, value.to_owned(), name);
+                                }
+                            });
+                    } else {
+                        ui.add(TextEdit::singleline(&mut draft.value).password(
+                            draft.plugin_schema.is_null() || draft.plugin_schema["secret"] == true,
+                        ));
+                    }
                 }
             }
-            ui.label(match draft.kind.as_str() {
-                "link" => "Enter a local plugin path. Links use User scope.",
-                "marketplace_add" => "Enter a marketplace source or local path. Marketplaces use User scope.",
-                "marketplace_remove" | "marketplace_update" => "Enter the configured marketplace name. Marketplaces use User scope.",
-                _ => "Enter a package name or name@marketplace. Project scope requires name@marketplace.",
-            });
+            if !declared_option {
+                ui.label(match draft.kind.as_str() {
+                    "link" => "Enter a local plugin path. Links use User scope.",
+                    "marketplace_add" => "Enter a marketplace source or local path. Marketplaces use User scope.",
+                    "marketplace_remove" | "marketplace_update" => "Enter the configured marketplace name. Marketplaces use User scope.",
+                    _ => "Enter a package name or name@marketplace. Project scope requires name@marketplace.",
+                });
+            }
         }
     }
     ui.horizontal_wrapped(|ui| {
@@ -965,6 +1026,7 @@ fn settings_fields(
             } else {
                 layer.or(Some(meta))
             };
+            let redacted = effective.is_some_and(|entry| entry["redacted"] == true);
             let value = effective
                 .filter(|v| v["redacted"] != true)
                 .and_then(|v| v.get("value"));
@@ -1003,42 +1065,46 @@ fn settings_fields(
                     }
                     _ => {
                         let id = (project, key.clone());
-                        if !inputs.contains_key(&id)
-                            && let Some(existing) =
-                                value.filter(|v| v.is_string() || v.is_array() || v.is_object())
-                            && ui
-                                .small_button("Load value")
-                                .on_hover_text("Display the current value in the field")
-                                .clicked()
-                        {
-                            inputs.insert(
-                                id.clone(),
-                                existing
-                                    .as_str()
-                                    .map(str::to_owned)
-                                    .unwrap_or_else(|| existing.to_string()),
-                            );
-                        }
                         let initial = value
-                            .filter(|v| v.is_number())
-                            .map(Value::to_string)
+                            .filter(|v| !v.is_null())
+                            .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned))
                             .unwrap_or_default();
-                        let mut text = inputs.get(&id).cloned().unwrap_or(initial);
+                        let mut text = inputs.get(&id).cloned().unwrap_or_else(|| initial.clone());
                         let structured = matches!(ty, "record" | "array");
                         let widget = if structured {
                             TextEdit::multiline(&mut text).desired_rows(1)
                         } else {
-                            TextEdit::singleline(&mut text)
+                            TextEdit::singleline(&mut text).password(
+                                redacted
+                                    || matches!(
+                                        key.as_str(),
+                                        "searxng.token"
+                                            | "searxng.basicPassword"
+                                            | "hindsight.apiToken"
+                                            | "live.apiKey"
+                                            | "mnemopi.embeddingApiKey"
+                                            | "mnemopi.llmApiKey"
+                                            | "dev.autoqaPush.token"
+                                            | "auth.broker.token"
+                                            | "images.urls.credentials"
+                                    ),
+                            )
                         };
                         if ui
-                            .add(widget.desired_width(200.0).hint_text(if structured {
+                            .add(widget.desired_width(200.0).hint_text(if redacted {
+                                "Configured · enter replacement"
+                            } else if structured {
                                 "JSON value"
                             } else {
                                 ty
                             }))
                             .changed()
                         {
-                            inputs.insert(id.clone(), text.clone());
+                            if text == initial {
+                                inputs.remove(&id);
+                            } else {
+                                inputs.insert(id.clone(), text.clone());
+                            }
                         }
                         if ui
                             .add_enabled(inputs.contains_key(&id), egui::Button::new("Save"))
@@ -1103,9 +1169,9 @@ fn inventory(
         Tab::Skills => ("New skill", "skill"),
         Tab::Providers => ("Add provider", "provider"),
         Tab::Resources => ("New resource", "agent"),
-        Tab::Plugins => ("Plugin or marketplace action", "install"),
+        Tab::Plugins => ("Install plugin…", "install"),
     };
-    if ui.button(button).clicked() {
+    ui.horizontal_wrapped(|ui| {
         let scope = if matches!(tab, Tab::Settings | Tab::Roles) {
             edit_scope
         } else if matches!(tab, Tab::Providers | Tab::Plugins) {
@@ -1113,11 +1179,16 @@ fn inventory(
         } else {
             "project"
         };
-        chosen = Some((Draft::new(tab, scope, kind, ""), false));
-    }
-    if tab == Tab::Skills && ui.button("Registry package...").clicked() {
-        chosen = Some((Draft::new(tab, edit_scope, "skill_install", ""), false));
-    }
+        if ui.button(button).clicked() {
+            chosen = Some((Draft::new(tab, scope, kind, ""), false));
+        }
+        if tab == Tab::Skills && ui.button("Install skill package…").clicked() {
+            chosen = Some((Draft::new(tab, edit_scope, "skill_install", ""), false));
+        }
+        if tab == Tab::Plugins && ui.button("Add marketplace…").clicked() {
+            chosen = Some((Draft::new(tab, "user", "marketplace_add", ""), false));
+        }
+    });
     let mut row = |name: &str, detail: &str, draft: Option<Draft>| {
         let searchable = format!("{name} {detail}").to_lowercase();
         if !terms
@@ -1133,7 +1204,9 @@ fn inventory(
             if let Some(draft) = draft {
                 let read = matches!(draft.tab, Tab::Skills | Tab::Resources);
                 if ui
-                    .small_button(if tab == Tab::Plugins {
+                    .small_button(if draft.kind == "config_set" {
+                        "Edit option"
+                    } else if tab == Tab::Plugins {
                         label(PLUGIN_ACTIONS, &draft.kind)
                     } else {
                         "Edit"
@@ -1260,9 +1333,10 @@ fn inventory(
             for plugin in items(&data["plugins"]["npm"]) {
                 let name = field(plugin, "name");
                 let detail = format!(
-                    "User · npm · {} · {}",
+                    "Global · npm · {} · {}  {}",
                     field(plugin, "version"),
-                    enabled(&plugin["enabled"])
+                    enabled(&plugin["enabled"]),
+                    field(&plugin["manifest"], "description"),
                 );
                 row(
                     name,
@@ -1274,6 +1348,48 @@ fn inventory(
                         name,
                     )),
                 );
+                for (feature, schema) in entries(&plugin["manifest"]["features"]) {
+                    let active = plugin["enabledFeatures"].as_array().map_or_else(
+                        || schema["default"] == true,
+                        |features| features.iter().any(|value| value == feature),
+                    );
+                    let mut draft = Draft::new(
+                        tab,
+                        "user",
+                        if active {
+                            "feature_disable"
+                        } else {
+                            "feature_enable"
+                        },
+                        name,
+                    );
+                    draft.plugin_option = feature.clone();
+                    row(
+                        &format!("{name} · {feature}"),
+                        &format!(
+                            "Feature · {} · {}",
+                            if active { "Enabled" } else { "Disabled" },
+                            field(schema, "description")
+                        ),
+                        Some(draft),
+                    );
+                }
+                for (option, schema) in entries(&plugin["manifest"]["settings"]) {
+                    let mut draft = Draft::new(tab, "user", "config_set", name);
+                    draft.plugin_option = option.clone();
+                    draft.plugin_schema = json!({
+                        "type": schema["type"], "values": schema["values"], "secret": schema["secret"]
+                    });
+                    row(
+                        &format!("{name} · {option}"),
+                        &format!(
+                            "{} · {}",
+                            field(schema, "type"),
+                            field(schema, "description")
+                        ),
+                        Some(draft),
+                    );
+                }
             }
             for plugin in items(&data["plugins"]["marketplace"]) {
                 let id = field(plugin, "id");
@@ -1330,7 +1446,7 @@ mod tests {
     fn inventory_search_draws_metadata_and_hides_credential_values() {
         let snapshot = json!({
             "settings": {"effective": {
-                "fixture.option": {"type":"string","description":"Searchable fixture","value":"private-marker"},
+                "fixture.option": {"type":"string","description":"Searchable fixture","redacted":true,"value":"private-marker"},
                 "other": {"type":"boolean","description":"Unrelated option"}
             }},
             "mcp":[{"scope":"project","path":".omp/mcp.json","editable":true,"servers":[

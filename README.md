@@ -7,10 +7,10 @@ This is the 0.1.0 preview. See [capabilities and acceptance](docs/capabilities.m
 ## Run
 
 1. Run the Windows installer, or extract the portable ZIP and launch `omp-gui.exe` beside `omp-host.exe`. The local builds are unsigned.
-2. Open **Settings → Host & providers → Manage OMP** to check your existing Windows installation, choose its executable, or install the verified 19.3.0 build.
+2. Open **Settings → Host → OMP installation** to check your existing Windows installation, choose its executable, or install the verified 19.3.0 build.
 3. Create a workspace with one or more roots. Select the working root before creating a session. Additional compatible roots are passed to OMP as `--add-dir` entries.
-4. For an existing OMP profile, use its configured model or enter a `provider/model` selector. For first run, open **Settings → Host & providers → Providers** for a custom OpenAI-compatible endpoint or choose **Settings → Host & providers → Provider sign-in** to run upstream `omp login` in the selected environment. Credentials entered for a custom provider are saved in OMP's native user config. [Provider setup and storage](docs/providers.md)
-5. Use **Settings → Host & providers → Shut down host** to see and confirm which sessions and terminals will stop. Use session **Detach engine** before opening that same OMP history in the CLI.
+4. For an existing OMP profile, use its configured model or enter a `provider/model` selector. For first run, open **Settings → Providers → Models and connection test** for a custom OpenAI-compatible endpoint or choose **Settings → Providers → Sign in to a provider** to run upstream `omp login` in the selected environment. Credentials entered for a custom provider are saved in OMP's native user config. [Provider setup and storage](docs/providers.md)
+5. Use **Settings → Host → Shut down host** to see and confirm which sessions and terminals will stop. Use session **Detach engine** before opening that same OMP history in the CLI.
 
 Remote access is opt-in. Pair the [native Android client](docs/android.md) or the browser over [HTTPS on a private LAN](docs/remote.md#private-lan-with-caddy). Both use the same desktop-approved permissions. [Browser acceptance record](docs/remote-acceptance.md)
 

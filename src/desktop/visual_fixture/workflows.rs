@@ -603,8 +603,10 @@ fn settings_opens_from_both_layouts_and_returns_to_the_draft() {
         click(&mut app, "Appearance");
         click(&mut app, "Dark");
         assert!(matches!(app.local.view.theme, state::Theme::Dark));
-        click(&mut app, "Host & providers");
-        assert!(label(&frame(&mut app, vec![]), "Providers").is_some());
+        click(&mut app, "Host");
+        assert!(label(&frame(&mut app, vec![]), "OMP installation…").is_some());
+        click(&mut app, "Providers");
+        assert!(label(&frame(&mut app, vec![]), "Sign in to a provider…").is_some());
         click(&mut app, "OMP configuration");
         click(&mut app, "Back to workbench");
         assert!(app.settings.is_none());
@@ -628,23 +630,81 @@ fn global_configuration_is_available_without_a_checkout() {
         .unwrap();
     app.apply_management(
         id,
-        Ok(json!({"settings":{"effective":{"autoResume":{"type":"boolean"}}}})),
+        Ok(json!({
+            "settings":{"effective":{"autoResume":{"type":"boolean"}}},
+            "plugins":{"npm":[{"name":"fixture-plugin","enabled":true,"manifest":{
+                "settings":{"mode":{"type":"enum","values":["safe","fast"]}},
+                "features":{"index":{"default":true}}
+            }}]}
+        })),
     );
     for (tab, action) in [
         ("Skills", "New skill"),
-        ("Plugins", "Plugin or marketplace action"),
+        ("Plugins", "Install plugin…"),
         ("Providers", "Add provider"),
         ("MCP", "Configure MCP"),
     ] {
         click(&mut app, tab);
         assert!(label(&frame(&mut app, vec![]), action).is_some());
     }
+    click(&mut app, "Plugins");
+    assert!(label(&frame(&mut app, vec![]), "Disable feature").is_some());
+    click(&mut app, "Edit option");
+    let out = frame(&mut app, vec![]);
+    assert!(label(&out, "mode").is_some());
+    click(&mut app, "Select value…");
+    click(&mut app, "safe");
+    click(&mut app, "Review action");
+    assert!(
+        label(
+            &frame(&mut app, vec![]),
+            "Set plugin option · Global · fixture-plugin · mode"
+        )
+        .is_some()
+    );
+    key(&mut app, Modifiers::NONE, Key::Escape);
+    click(&mut app, "Cancel");
     click(&mut app, "OMP configuration");
     click(&mut app, "On");
     click(&mut app, "Confirm and apply");
     assert!(requests.try_iter().any(
         |r| matches!(r, Request::ProfileSettings {edit:Some(body), ..}
         if body["scope"] == "user" && body["value"] == true)
+    ));
+}
+
+#[test]
+fn settings_display_stored_values_inline_and_mask_credentials() {
+    let (mut app, requests) = fixture(egui::Context::default(), "empty", state::Theme::Light);
+    app.hello = None;
+    click(&mut app, "Settings");
+    frame(&mut app, vec![]);
+    let id = requests
+        .try_iter()
+        .find_map(|r| match r {
+            Request::ProfileSettings { id, edit: None, .. } => Some(id),
+            _ => None,
+        })
+        .unwrap();
+    app.apply_management(
+        id,
+        Ok(json!({"settings":{"effective":{
+            "defaultModel":{"type":"string","value":"synthetic-theme"},
+            "searxng.token":{"type":"string","redacted":true,"value":"synthetic-secret"}
+        }}})),
+    );
+    let output = frame(&mut app, vec![]);
+    assert!(label(&output, "synthetic-theme").is_some());
+    assert!(label(&output, "synthetic-secret").is_none());
+    assert!(label(&output, "Load value").is_none());
+    click(&mut app, "synthetic-theme");
+    key(&mut app, Modifiers::COMMAND, Key::A);
+    frame(&mut app, vec![Event::Text("updated-theme".into())]);
+    click(&mut app, "Save");
+    click(&mut app, "Confirm and apply");
+    assert!(requests.try_iter().any(
+        |r| matches!(r, Request::ProfileSettings {edit:Some(body), ..}
+        if body["scope"] == "user" && body["key"] == "defaultModel" && body["value"] == "updated-theme")
     ));
 }
 
