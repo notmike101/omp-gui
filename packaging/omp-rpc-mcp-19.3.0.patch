@@ -4478,3 +4478,35 @@
 +	if (auth.keys.source(provider) !== undefined) return "runtime/fallback";
 +	return "unknown";
 +}
+--- a/packages/coding-agent/src/cli/plugin-cli.ts
++++ b/packages/coding-agent/src/cli/plugin-cli.ts
+@@ -227,10 +227,28 @@
+ 	}
+ }
+ 
+-async function handleDiscover(args: string[], _flags: PluginCommandArgs["flags"]): Promise<void> {
++async function handleDiscover(args: string[], flags: PluginCommandArgs["flags"]): Promise<void> {
+ 	const marketplace = args[0];
+ 	const manager = await makeMarketplaceManager();
+ 	try {
++		if (flags.json) {
++			const catalogs = (await manager.listMarketplaces()).filter(entry => !marketplace || entry.name === marketplace);
++			const result = [];
++			for (const { name, sourceType } of catalogs) {
++				try {
++					const plugins = (await manager.listAvailablePlugins(name)).map(({ name, version, description }) => ({
++						name,
++						version,
++						description,
++					}));
++					result.push({ name, sourceType, plugins });
++				} catch {
++					result.push({ name, sourceType, error: "Catalog unavailable. Update the marketplace to reload it." });
++				}
++			}
++			console.log(JSON.stringify(result));
++			return;
++		}
+ 		const plugins = await manager.listAvailablePlugins(marketplace);
+ 
+ 		if (plugins.length === 0) {

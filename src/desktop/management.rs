@@ -307,6 +307,7 @@ pub(super) struct ManagementWindow {
     open: bool,
     tab: Tab,
     project_scope: bool,
+    browse_marketplaces: bool,
     search: String,
     category: String,
     inputs: std::collections::HashMap<(bool, String), String>,
@@ -494,6 +495,16 @@ impl ManagementWindow {
             });
         }
         if self.snapshot.is_some() && self.draft.is_none() {
+            if self.tab == Tab::Plugins {
+                ui.horizontal(|ui| {
+                    let previous = self.browse_marketplaces;
+                    ui.selectable_value(&mut self.browse_marketplaces, false, "Installed");
+                    ui.selectable_value(&mut self.browse_marketplaces, true, "Marketplaces");
+                    if previous != self.browse_marketplaces {
+                        self.search.clear();
+                    }
+                });
+            }
             ui.add(
                 TextEdit::singleline(&mut self.search)
                     .desired_width(ui.available_width())
@@ -537,9 +548,15 @@ impl ManagementWindow {
                                 Err(error) => self.error = Some(error.into()),
                                 _ => {}
                             }
-                        } else if let Some((draft, read)) =
-                            inventory(ui, snapshot, self.tab, &self.search, self.project_scope)
-                        {
+                        } else if let Some((draft, read)) = inventory(
+                            ui,
+                            snapshot,
+                            self.tab,
+                            &self.search,
+                            self.project_scope,
+                            self.browse_marketplaces,
+                            self.root.is_some(),
+                        ) {
                             self.notice = None;
                             self.error = None;
                             let mut draft = draft;
@@ -1157,6 +1174,8 @@ fn inventory(
     tab: Tab,
     search: &str,
     project_scope: bool,
+    browse_marketplaces: bool,
+    has_project: bool,
 ) -> Option<(Draft, bool)> {
     let edit_scope = if project_scope { "project" } else { "user" };
     let terms = search.to_lowercase();
@@ -1329,6 +1348,58 @@ fn inventory(
                 }
             }
         }
+        Tab::Plugins if browse_marketplaces => {
+            if data["marketplace_catalogs"].is_null() {
+                row(
+                    "Catalog data unavailable. Use the bundled OMP companion engine to browse.",
+                    "",
+                    None,
+                );
+            }
+            for catalog in items(&data["marketplace_catalogs"]) {
+                let name = field(catalog, "name");
+                let description = catalog["error"]
+                    .as_str()
+                    .unwrap_or("Configured marketplace");
+                row(
+                    name,
+                    description,
+                    Some(Draft::new(tab, "user", "marketplace_update", name)),
+                );
+                for plugin in items(&catalog["plugins"]) {
+                    let id = format!("{}@{name}", field(plugin, "name"));
+                    let installed = |scope| {
+                        items(&data["plugins"]["marketplace"])
+                            .any(|entry| entry["id"] == id && entry["scope"] == scope)
+                    };
+                    let global = installed("user");
+                    let project = installed("project");
+                    let status = match (global, project) {
+                        (true, true) => "Installed globally and in this project",
+                        (true, false) => "Installed globally",
+                        (false, true) => "Installed in this project",
+                        (false, false) => "",
+                    };
+                    let detail = [
+                        field(plugin, "version"),
+                        field(plugin, "description"),
+                        status,
+                    ]
+                    .into_iter()
+                    .filter(|text| !text.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                    let draft = if !global {
+                        Some(Draft::new(tab, "user", "install", &id))
+                    } else if has_project && !project {
+                        Some(Draft::new(tab, "project", "install", &id))
+                    } else {
+                        None
+                    };
+                    row(&id, &detail, draft);
+                }
+            }
+        }
         Tab::Plugins => {
             for plugin in items(&data["plugins"]["npm"]) {
                 let name = field(plugin, "name");
@@ -1484,7 +1555,7 @@ mod tests {
                     )
                     .unwrap();
                 } else {
-                    inventory(ui, &snapshot, tab, query, false);
+                    inventory(ui, &snapshot, tab, query, false, false, false);
                 }
             });
             output.textures_delta.clear();

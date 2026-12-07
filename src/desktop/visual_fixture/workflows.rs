@@ -709,6 +709,45 @@ fn settings_display_stored_values_inline_and_mask_credentials() {
 }
 
 #[test]
+fn marketplace_catalog_installs_a_qualified_plugin_without_a_checkout() {
+    let (mut app, requests) = fixture(egui::Context::default(), "empty", state::Theme::Light);
+    app.hello = None;
+    click(&mut app, "Settings");
+    frame(&mut app, vec![]);
+    let id = requests
+        .try_iter()
+        .find_map(|r| match r {
+            Request::ProfileSettings { id, edit: None, .. } => Some(id),
+            _ => None,
+        })
+        .unwrap();
+    app.apply_management(id, Ok(json!({
+        "marketplace_catalogs":[
+            {"name":"fixture","plugins":[{"name":"catalog-item","version":"1.0.0","description":"Local sample"}]},
+            {"name":"broken","error":"Catalog unavailable. Update the marketplace to reload it."}
+        ]
+    })));
+    click(&mut app, "Plugins");
+    click(&mut app, "Marketplaces");
+    let output = frame(&mut app, vec![]);
+    assert!(label(&output, "catalog-item@fixture").is_some());
+    assert!(
+        label(
+            &output,
+            "Catalog unavailable. Update the marketplace to reload it."
+        )
+        .is_some()
+    );
+    click(&mut app, "Install");
+    click(&mut app, "Review action");
+    click(&mut app, "Confirm and apply");
+    assert!(requests.try_iter().any(
+        |r| matches!(r, Request::ProfileSettings {route:"plugin", edit:Some(body), ..}
+        if body["scope"] == "user" && body["action"] == "install" && body["target"] == "catalog-item@fixture")
+    ));
+}
+
+#[test]
 fn footer_rows_accept_clicks_at_the_far_edge_of_the_narrowest_sidebar() {
     let (mut app, _requests) = fixture(egui::Context::default(), "discussion", state::Theme::Light);
     app.local.view.navigator_width = 175.0;

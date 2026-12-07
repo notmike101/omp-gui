@@ -383,6 +383,11 @@ impl Management {
             &["plugin", "list", "--json"],
             json!({"npm":[],"marketplace":[]}),
         );
+        // Stock 19.3.0 prints human-readable discovery output even with --json.
+        let marketplace_catalogs = self
+            .json(&["plugin", "discover", "--json"])
+            .ok()
+            .filter(Value::is_array);
         let agent_dir = self.directory(Scope::User)?;
         let providers = match provider_document(&agent_dir, self.linux.as_ref()) {
             Ok((_, _, doc)) => doc["providers"]
@@ -438,7 +443,8 @@ impl Management {
         Ok(json!({
             "agent_dir": agent_dir, "project_dir": project_dir,
             "settings": {"effective":effective,"user":user,"project":project},
-            "skills": skills, "plugins": plugins, "providers":providers, "resources": resources, "mcp": mcp, "warnings": warnings
+            "skills": skills, "plugins": plugins, "marketplace_catalogs":marketplace_catalogs,
+            "providers":providers, "resources": resources, "mcp": mcp, "warnings": warnings
         }))
     }
 
@@ -1602,6 +1608,27 @@ fn real_omp_management_fixture() {
         })
     };
     plugin(Scope::User, PluginAction::MarketplaceAdd, "./marketplace").unwrap();
+    if std::env::var_os("OMP_GUI_EXPECT_MARKETPLACE_DISCOVERY").is_some() {
+        let catalogs = management.inspect().unwrap()["marketplace_catalogs"].clone();
+        assert_eq!(
+            catalogs,
+            json!([{
+                "name":"fixture-market", "sourceType":"local", "plugins":[{"name":"fixture-plugin","version":"1.0.0"}]
+            }])
+        );
+        let catalog = home.join(".omp/plugins/cache/marketplaces/fixture-market/marketplace.json");
+        let backup = catalog.with_extension("backup");
+        fs::rename(&catalog, &backup).unwrap();
+        let unavailable = management.inspect().unwrap()["marketplace_catalogs"].clone();
+        assert_eq!(unavailable[0]["name"], "fixture-market");
+        assert!(
+            unavailable[0]["error"]
+                .as_str()
+                .unwrap()
+                .contains("Catalog unavailable")
+        );
+        fs::rename(&backup, &catalog).unwrap();
+    }
     assert!(plugin(Scope::Project, PluginAction::Install, "fixture-package").is_err());
     plugin(
         Scope::Project,
