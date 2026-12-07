@@ -92,12 +92,12 @@ pub(super) fn selected_program(host: &Host, root: &Root) -> Result<Command> {
         .path
         .as_ref()
         .ok_or_else(|| ApiError::conflict("Configure the OMP executable first"))?;
-    native_program(exe, root)
+    native_program(exe, &root.path)
 }
 
-pub(super) fn native_program(exe: &FsPath, root: &Root) -> Result<Command> {
+pub(super) fn native_program(exe: &FsPath, cwd: &FsPath) -> Result<Command> {
     let mut command = Command::new(exe);
-    command.current_dir(workspace::canonical_dir(&root.path)?);
+    command.current_dir(workspace::canonical_dir(cwd)?);
     Ok(command)
 }
 

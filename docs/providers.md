@@ -1,6 +1,6 @@
 # First-run OMP provider setup
 
-Use OMP 19.3.0. Windows roots use the host-selected native executable. Provider commands use the workspace as their working directory and the same environment as the session process. Set a named profile through `OMP_PROFILE` when appropriate.
+Use OMP 19.3.0. On a fresh desktop, **Settings → Providers** opens the Windows OMP profile before you add a checkout. The catalog, custom providers, model checks, stored accounts, and sign-in use the host-selected native executable and a disposable working directory. With a checkout selected, provider commands use that working directory and session environment. Set a named profile through `OMP_PROFILE` when appropriate.
 
 ## Host integration
 
@@ -13,7 +13,7 @@ Use OMP 19.3.0. Windows roots use the host-selected native executable. Provider 
 
 With **Discover additional models from the API endpoint**, OMP uses its `openai-models-list` discovery mode and requests `<API base URL>/models`. For example, enter `http://127.0.0.1:11434/v1` when the endpoint serves `/v1/models`. Leave the fallback model blank to use the discovered catalog alone. If OMP returns no usable chat model during that save, the GUI restores the previous configuration. An explicit fallback remains available if discovery yields no models. OMP manages its discovery cache. Use **Check selected model** to verify that the endpoint accepts a request to a specific model. [Pinned OMP model configuration](https://github.com/can1357/oh-my-pi/blob/v19.3.0/docs/models.md#allowed-authdiscovery-values)
 
-For built-in providers, use the provider sign-in terminal in the selected workspace. It runs the selected OMP executable with `login` under the same profile environment. OMP loads provider extensions from that environment and can open the workstation browser. Follow OMP's prompts and refresh the model catalog after it exits. Paired browsers need both Admin and Terminal permission to start a sign-in terminal.
+For built-in providers, use **Settings → Providers → Sign in to a provider**. It runs the selected OMP executable with `login` in the profile or checkout shown in Settings. OMP loads provider extensions from that environment and can open the workstation browser. Follow OMP's prompts and refresh the model catalog after it exits. Paired browsers need both Admin and Terminal permission to start a sign-in terminal.
 
 Discover providers under **Stored OMP accounts**, select an available provider, and choose **Sign in to selected provider** to open the OMP terminal directly with that provider selected. The terminal shows the provider and execution root. The general **Provider sign-in** action opens OMP's full chooser.
 
@@ -31,7 +31,7 @@ Account removal rechecks the execution root, selected launcher, OMP agent direct
 
 A successful response is `{"ok":true,"model":"provider/model"}`. Confirmation should explain that the check sends a small model request and may incur provider charges. The check runs OMP in JSON print mode with a fixed prompt, a fixed system prompt, and a short runtime limit. It disables session persistence, automatic resume, tools, MCP, extensions, project instructions, skills, rules, title generation, OMP retry recovery, and model fallback. Success requires a completed response from the exact provider and model in the catalog. HTTP responses contain no generated text, provider endpoint, credential, or raw upstream diagnostic.
 
-The selected Windows root determines the profile and engine for the catalog, custom provider lifecycle, and connection check.
+The provider and sign-in endpoints accept `scope: "profile"` in place of `workspace_id` and `root_id`. Use `?scope=profile` on the catalog GET request. Account removal must echo the reviewed credential revision. Profile requests omit the expected checkout path and environment fields.
 
 ## Configuration and credentials
 

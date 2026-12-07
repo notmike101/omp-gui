@@ -117,7 +117,7 @@ async fn global_operation(app: App, edit: Option<ConfigEdit>) -> Result<Json<Val
             host.require_omp_available("windows")?;
             host.engine.clone()
         };
-        let management = native_management(engine, app.root)?;
+        let management = native_management(engine, app.profile.path().to_owned())?;
         if let Some(edit) = edit {
             management.edit_config(edit).map_err(management_error)?;
             Ok(Json(json!({"ok":true})))
@@ -319,6 +319,7 @@ async fn registered_resource_route_requires_auth_and_confirmation() {
         authority: "127.0.0.1:41000".into(),
         epoch: Uuid::new_v4(),
         root: fixture.path().into(),
+        profile: Arc::new(crate::management::Scratch::profile().unwrap()),
         engine_update: Arc::default(),
         terminals: Arc::default(),
         terminal_records: Arc::default(),

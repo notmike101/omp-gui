@@ -1007,21 +1007,27 @@ impl Desktop {
         if !self.management.open {
             self.open_management();
         }
+        let provider_location = self
+            .connected_management_root()
+            .map(|root| format!("{} · {}", root.environment, root.path))
+            .or_else(|| {
+                self.profile_provider_scope(&self.local.view.selected)
+                    .then(|| "Windows OMP profile".to_owned())
+            });
         if self.management.tab == Tab::Providers
-            && let Some(root) = self.connected_management_root()
+            && let Some(location) = provider_location
         {
-            let environment = format!("{} · {}", root.environment, root.path);
             ui.horizontal_wrapped(|ui| {
                 if ui
                     .button("Sign in to a provider…")
-                    .on_hover_text(&environment)
+                    .on_hover_text(&location)
                     .clicked()
                 {
                     self.provider_login();
                 }
                 if ui
                     .button("Models and connection test…")
-                    .on_hover_text(environment)
+                    .on_hover_text(location)
                     .clicked()
                 {
                     self.open_providers();

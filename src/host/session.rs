@@ -173,7 +173,7 @@ pub(super) fn ensure_live(app: &App, host: &mut Host, session: &store::Session) 
         let path = native_executable
             .as_deref()
             .ok_or_else(|| ApiError::conflict("OMP is unavailable"))?;
-        history::native_program(path, &root)
+        history::native_program(path, &root.path)
     };
     let contexts = context_paths(host, session)?;
     let resume = session

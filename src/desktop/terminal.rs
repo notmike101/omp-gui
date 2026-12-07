@@ -221,23 +221,30 @@ impl Desktop {
     }
 
     pub(super) fn provider_login(&mut self) {
-        self.open_provider_terminal(&self.local.view.selected.clone(), None);
+        self.open_provider_terminal(&self.local.view.selected.clone(), None, None);
     }
 
     pub(super) fn open_provider_terminal(
         &mut self,
         selected: &Selection,
-        login: Option<(&str, &str, &str)>,
+        provider: Option<&str>,
+        expected_root: Option<&(String, String)>,
     ) -> bool {
+        let profile = self.profile_provider_scope(selected);
         if self.hello.is_some()
             && !self.connecting
             && !self.terminals.starting
-            && !selected.root.is_empty()
+            && (profile || !selected.root.is_empty())
         {
             let mut payload = json!({"id": Uuid::new_v4(), "workspace_id": selected.workspace, "root_id": selected.root,
                 "cols": 80, "rows": 24});
-            if let Some((provider, environment, path)) = login {
+            if profile {
+                payload["scope"] = json!("profile");
+            }
+            if let Some(provider) = provider {
                 payload["provider"] = json!(provider);
+            }
+            if let Some((path, environment)) = expected_root {
                 payload["expected_environment"] = json!(environment);
                 payload["expected_path"] = json!(path);
             }
@@ -335,6 +342,9 @@ impl Desktop {
                     self.loading_side = false;
                     self.request_number += 1;
                     self.terminals.next_poll = None;
+                    if terminal.shell == "omp-login" {
+                        self.settings = None;
+                    }
                 }
                 self.terminals.selected = Some(terminal.id.clone());
                 self.terminals
@@ -617,11 +627,15 @@ impl Desktop {
                 .environment
                 .as_deref()
                 .or_else(|| target.as_ref().map(|(env, _)| env.as_str()));
-            ui.small(format!(
-                "{} · {}",
-                environment.unwrap_or("Environment unavailable"),
-                entry.cwd
-            ));
+            if entry.shell == "omp-login" && entry.root_id.is_empty() {
+                ui.small("Windows OMP profile");
+            } else {
+                ui.small(format!(
+                    "{} · {}",
+                    environment.unwrap_or("Environment unavailable"),
+                    entry.cwd
+                ));
+            }
             if entry.session_id.is_some() {
                 ui.label("Same saved history. Exit OMP and remove this terminal before reattaching in the workbench.");
             } else if entry.shell == "omp-login" {

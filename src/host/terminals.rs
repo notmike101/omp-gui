@@ -33,6 +33,8 @@ pub(super) struct Create {
     model: Option<String>,
     #[serde(skip)]
     login: Option<LoginTarget>,
+    #[serde(skip)]
+    profile: bool,
     cols: u16,
     rows: u16,
 }
@@ -48,8 +50,8 @@ pub(super) struct Resume {
 #[derive(Deserialize)]
 pub(super) struct ProviderLogin {
     id: Uuid,
-    workspace_id: String,
-    root_id: String,
+    #[serde(flatten)]
+    target: providers::Target,
     cols: u16,
     rows: u16,
     provider: Option<String>,
@@ -59,8 +61,7 @@ pub(super) struct ProviderLogin {
 
 struct LoginTarget {
     provider: String,
-    expected_path: String,
-    expected_environment: String,
+    expected_root: Option<(String, String)>,
 }
 
 pub(super) fn require_unbound(app: &App, id: &str) -> Result<()> {
@@ -126,19 +127,25 @@ pub(super) async fn provider_login(
     State(app): State<App>,
     Json(input): Json<ProviderLogin>,
 ) -> Result<Json<Terminal>> {
+    let profile = input.target.is_profile()?;
     let login = match (
         input.provider,
         input.expected_path,
         input.expected_environment,
     ) {
         (None, None, None) => None,
+        (Some(provider), None, None) if profile && providers::valid_provider_id(&provider) => {
+            Some(LoginTarget {
+                provider,
+                expected_root: None,
+            })
+        }
         (Some(provider), Some(expected_path), Some(expected_environment))
-            if providers::valid_provider_id(&provider) =>
+            if !profile && providers::valid_provider_id(&provider) =>
         {
             Some(LoginTarget {
                 provider,
-                expected_path,
-                expected_environment,
+                expected_root: Some((expected_path, expected_environment)),
             })
         }
         _ => {
@@ -151,11 +158,12 @@ pub(super) async fn provider_login(
         app,
         Create {
             id: input.id,
-            workspace_id: input.workspace_id,
-            root_id: input.root_id,
+            workspace_id: input.target.workspace_id,
+            root_id: input.target.root_id,
             shell: "omp-login".into(),
             model: None,
             login,
+            profile,
             cols: input.cols,
             rows: input.rows,
         },
@@ -179,6 +187,7 @@ pub(super) async fn resume(
             shell: "omp".into(),
             model: None,
             login: None,
+            profile: false,
             cols: input.cols,
             rows: input.rows,
         },
@@ -214,27 +223,40 @@ fn launch_locked(
         }
         return Err(ApiError::conflict("Terminal identifier already used"));
     }
-    let (selected, shell, resume, context_ids) = {
+    let (cwd, environment, shell, resume, context_ids) = {
         let host = app.lock()?;
         if host.stopping {
             return Err(ApiError::conflict("Host is shutting down"));
         }
-        let root = store::root(&host.db, &input.workspace_id, &input.root_id)?;
-        if let Some(target) = &input.login
-            && (root.path.to_string_lossy() != target.expected_path
-                || root.environment != target.expected_environment)
+        let root = if input.profile {
+            None
+        } else {
+            Some(store::root(&host.db, &input.workspace_id, &input.root_id)?)
+        };
+        let (path, environment) = root.as_ref().map_or_else(
+            || (app.profile.path(), "windows"),
+            |root| (root.path.as_path(), root.environment.as_str()),
+        );
+        if let Some((expected_path, expected_environment)) = input
+            .login
+            .as_ref()
+            .and_then(|target| target.expected_root.as_ref())
+            && (path.to_string_lossy() != *expected_path || environment != expected_environment)
         {
             return Err(ApiError::conflict(
                 "The sign-in root changed. Refresh the provider list.",
             ));
         }
         if matches!(input.shell.as_str(), "omp" | "omp-login") {
-            host.require_omp_available(&root.environment)?;
+            host.require_omp_available(environment)?;
         }
         let mut context_ids = Vec::new();
         let resume = session_id
             .as_ref()
             .map(|id| -> Result<OmpResume> {
+                let root = root
+                    .as_ref()
+                    .ok_or_else(|| ApiError::bad("Select the session checkout"))?;
                 let row = store::session(&host.db, id)?;
                 session::require_execution(&row)?;
                 if row.archived || row.root_id != root.id {
@@ -254,20 +276,22 @@ fn launch_locked(
                 let file = row.omp_file.as_deref().ok_or_else(|| {
                     ApiError::conflict("Save an OMP turn before opening its history in a terminal")
                 })?;
-                let (path, canonical_id) = validate_resume(file, &root)?;
-                session::verify_free(history::selected_program(&host, &root)?, &canonical_id)?;
+                let (path, canonical_id) = validate_resume(file, root)?;
+                session::verify_free(history::selected_program(&host, root)?, &canonical_id)?;
                 let contexts = session::context_paths(&host, &row)?;
                 context_ids = row.context_ids;
                 Ok(OmpResume { path, contexts })
             })
             .transpose()?;
-        let shell = match (root.wsl()?, input.shell.as_str()) {
+        let wsl = root.as_ref().map(Root::wsl).transpose()?.flatten();
+        let shell = match (wsl, input.shell.as_str()) {
             (Some(target), "powershell" | "wsl") => TerminalShell::WslWorkspace {
                 target,
                 executable: None,
             },
             (Some(target), "omp" | "omp-login") => {
-                let selection = engines::wsl_selection(&host.db, &root)?;
+                let selection =
+                    engines::wsl_selection(&host.db, root.as_ref().expect("WSL checkout"))?;
                 let executable = engines::probe_wsl_selection(&target, &selection)?;
                 TerminalShell::WslWorkspace {
                     target,
@@ -285,12 +309,18 @@ fn launch_locked(
                 ));
             }
         };
-        (root, shell, resume, context_ids)
+        (
+            path.to_owned(),
+            environment.to_owned(),
+            shell,
+            resume,
+            context_ids,
+        )
     };
-    let cwd = if selected.environment == "windows" {
-        workspace::canonical_dir(&selected.path)?
+    let cwd = if environment == "windows" {
+        workspace::canonical_dir(&cwd)?
     } else {
-        selected.path
+        cwd
     };
     let request = SpawnRequest {
         cwd: cwd.clone(),
@@ -311,7 +341,7 @@ fn launch_locked(
         workspace_id: input.workspace_id,
         root_id: input.root_id,
         cwd,
-        environment: selected.environment,
+        environment,
         shell: input.shell,
         model: input.model,
         provider: provider.cloned(),

@@ -218,9 +218,8 @@ pub struct Management {
 
 /// Read or update the native user's OMP profile without a host or project cwd.
 pub fn local_profile_settings(omp: PathBuf, route: &str, edit: Option<Value>) -> io::Result<Value> {
-    let cwd = Scratch(std::env::temp_dir().join(format!("omp-gui-profile-{}", Uuid::new_v4())));
-    fs::create_dir(&cwd.0)?;
-    let management = Management::new(omp, cwd.0.clone())?;
+    let cwd = Scratch::profile()?;
+    let management = Management::new(omp, cwd.path().to_owned())?;
     profile_settings(&management, route, edit)
 }
 
@@ -1547,7 +1546,19 @@ fn valid_learned_skill_name(name: &str) -> bool {
     name.len() <= 64 && bytes.next().is_some_and(word) && bytes.all(|b| word(b) || b == b'-')
 }
 
-struct Scratch(PathBuf);
+pub(crate) struct Scratch(PathBuf);
+
+impl Scratch {
+    pub(crate) fn profile() -> io::Result<Self> {
+        let path = std::env::temp_dir().join(format!("omp-gui-profile-{}", Uuid::new_v4()));
+        fs::create_dir(&path)?;
+        Ok(Self(path))
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+}
 
 impl Drop for Scratch {
     fn drop(&mut self) {

@@ -898,6 +898,65 @@ fn skills_registry_and_learned_rows_route_through_settings() {
 }
 
 #[test]
+fn profile_providers_open_and_sign_in_without_a_checkout() {
+    for sign_in in [false, true] {
+        let (mut app, requests) = fixture(egui::Context::default(), "empty", state::Theme::Light);
+        app.hello
+            .as_mut()
+            .unwrap()
+            .capabilities
+            .push("provider-profile".into());
+        click(&mut app, "Settings");
+        frame(&mut app, vec![]);
+        let inspect = requests
+            .try_iter()
+            .find_map(|request| match request {
+                Request::ProfileSettings { id, edit: None, .. } => Some(id),
+                _ => None,
+            })
+            .unwrap();
+        app.apply_management(inspect, Ok(json!({})));
+        click(&mut app, "Providers");
+        if sign_in {
+            click(&mut app, "Sign in to a provider…");
+            assert!(requests.try_iter().any(|request| matches!(request,
+                Request::Http { reply: Reply::TerminalCreated, path, body: Some(body), .. }
+                    if path == "/v1/terminals/provider-login" && body["scope"] == "profile")));
+            app.apply_reply(
+                Reply::TerminalCreated,
+                Ok(json!({"id":"profile-login",
+                "workspace_id":"","root_id":"","cwd":"C:/Fixture/profile",
+                "environment":"windows","shell":"omp-login"})),
+            )
+            .unwrap();
+            assert!(app.settings.is_none() && app.local.view.side_open);
+            assert_eq!(app.local.view.side_tab, SideTab::Terminal);
+            assert!(label(&frame(&mut app, vec![]), "Windows OMP profile").is_some());
+        } else {
+            click(&mut app, "Models and connection test…");
+            assert!(requests.try_iter().any(|request| matches!(request,
+                Request::Http { reply: Reply::Providers, path, query, body: None }
+                    if path == "/v1/providers" && query == vec![("scope", "profile".into())])));
+            app.apply_reply(Reply::Providers, Ok(json!({"agent_dir":"C:/Fixture/agent", "custom_provider_id":"omp-gui-custom",
+                "models":[{"provider":"fixture","id":"fixture-model","selector":"fixture/fixture-model"}]
+            }))).unwrap();
+            frame(&mut app, vec![]);
+            click(&mut app, "fixture / fixture-model");
+            click(
+                &mut app,
+                "Send a small model request, which may incur charges",
+            );
+            click(&mut app, "Check selected model");
+            assert!(requests.try_iter().any(|request| matches!(request,
+                Request::Http { reply: Reply::ProviderChecked, path, body: Some(body), .. }
+                    if path == "/v1/providers/check" && body["scope"] == "profile"
+                        && body["model"] == "fixture/fixture-model" && body["confirmed"] == true)));
+        }
+        assert!(app.workspaces.is_empty() && app.sessions.is_empty());
+    }
+}
+
+#[test]
 fn global_configuration_is_available_without_a_checkout() {
     let (mut app, requests) = fixture(egui::Context::default(), "empty", state::Theme::Light);
     app.hello = None;

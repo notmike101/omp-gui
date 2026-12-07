@@ -1629,7 +1629,7 @@ impl Desktop {
                     .color(super::render::tint(ui, MUTED)),
             );
         }
-        if self.local.view.selected.root.is_empty() {
+        if self.local.view.selected.root.is_empty() && tab != SideTab::Terminal {
             ui.label(
                 RichText::new("Select a root to inspect its files and changes.")
                     .color(super::render::tint(ui, MUTED)),

@@ -45,6 +45,7 @@ fn test_app(path: &std::path::Path) -> App {
         token: "synthetic".into(),
         epoch: Uuid::new_v4(),
         root: path.into(),
+        profile: Arc::new(crate::management::Scratch::profile().unwrap()),
         engine_update: Arc::default(),
         terminals: Arc::default(),
         terminal_records: Arc::default(),
