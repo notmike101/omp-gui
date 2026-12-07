@@ -601,6 +601,23 @@ impl Desktop {
             return;
         }
         let (action, mut payload) = match command.0 {
+            "/plan" => {
+                if !args.is_empty() || !images.is_empty() {
+                    self.error =
+                        Some("Run /plan on its own, then send your planning request.".into());
+                    return;
+                }
+                let Some(transcript) = self.transcripts.get(session).filter(|t| t.plan_supported)
+                else {
+                    self.error =
+                        Some("Plan mode requires an attached companion OMP engine.".into());
+                    return;
+                };
+                (
+                    "set_plan_mode",
+                    json!({"enabled": !transcript.plan_enabled}),
+                )
+            }
             "/loop" => ("loop", json!({"op":"toggle","args":args})),
             "/new" => ("new_session", json!({})),
             "/clear" => ("clear_context", json!({})),
@@ -772,9 +789,11 @@ impl Desktop {
                 transcript.goal_editing = page.goal_editing;
                 transcript.guided_goal = page.guided_goal;
                 transcript.loop_supported = page.loop_supported;
+                transcript.plan_supported = page.plan_supported;
                 transcript.deletable_session_id = page.deletable_session_id;
                 if !page.attached {
                     transcript.repeat_loop = None;
+                    transcript.plan_enabled = false;
                 }
                 transcript.mcp_unauth = page.mcp_unauth;
                 transcript.mcp_auth_url = page.mcp_auth_url;

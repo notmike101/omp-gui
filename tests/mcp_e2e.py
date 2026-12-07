@@ -156,7 +156,34 @@ class EchoModel(http.server.BaseHTTPRequestHandler):
         looping = next((marker for marker in (LOOP_COUNTED, LOOP_GATED, LOOP_REARMED, LOOP_DURATION,
                                               LOOP_SKILL, LOOP_BUILTIN)
                         if marker in last_user_text), None)
-        if hasattr(self.server, "loop_context_inputs") and "<conversation>" in last_user_text:
+        if getattr(self.server, "plan_fixture", False):
+            names = {tool["function"]["name"] for tool in body.get("tools", [])}
+            messages = body["messages"]
+            prompt = self.server.plan_fixture
+            start = max((i for i, message in enumerate(messages) if message["role"] == "user"
+                         and prompt in json.dumps(message["content"])), default=None)
+            prefix = "fixture_plan_yes_" if prompt.endswith("(True)") else "fixture_plan_no_"
+            results = {message.get("tool_call_id") for message in messages[start:] if message["role"] == "tool"} if start is not None else set()
+            if start is None or "write" not in names or prefix + "propose" in results:
+                delta, reason = {"role": "assistant", "content": "Synthetic plan review finished."}, "stop"
+            else:
+                if prefix + "guard" not in results:
+                    call, name, arguments = "guard", "write", {"path": "fixture-plan-guard.txt", "content": "Blocked"}
+                elif prefix + "write" not in results:
+                    call, name, arguments = "write", "write", {
+                        "path": "local://fixture-plan.md", "content": "# Synthetic plan\n\n1. Inspect the fixture.\n",
+                    }
+                else:
+                    assert "propose" in names or "bash" in names, names
+                    call, name, arguments = ("propose", "propose", {"title": "fixture"}) if "propose" in names else (
+                        "propose", "bash", {"command": "propose fixture", "timeout": 30},
+                    )
+                delta = {"role": "assistant", "tool_calls": [{
+                    "index": 0, "id": prefix + call, "type": "function",
+                    "function": {"name": name, "arguments": json.dumps(arguments)},
+                }]}
+                reason = "tool_calls"
+        elif hasattr(self.server, "loop_context_inputs") and "<conversation>" in last_user_text:
             delta, reason = {"role": "assistant", "content": LOOP_CONTEXT_SUMMARY}, "stop"
         elif LOOP_CONTEXT in last_user_text and hasattr(self.server, "loop_context_inputs"):
             self.server.loop_context_inputs.append(json.dumps(body["messages"]))
@@ -493,7 +520,7 @@ def global_skill_script_approval(omp, env, model, root, agent):
     assert json.loads((agent / "skills.lock.json").read_bytes())["skills"]["@fixture/global-scripted"]["version"] == "1.0.0"
 
 
-def run(host_exe, omp, root, model, live_lifecycle, oauth, goals):
+def run(host_exe, omp, root, model, live_lifecycle, oauth, goals, plans):
     home = root / "home"
     agent = home / "agent"
     agent.mkdir(parents=True)
@@ -894,6 +921,31 @@ def run(host_exe, omp, root, model, live_lifecycle, oauth, goals):
             }))
         if oauth:
             windows_oauth(host, base, route, action, engine_reply, find_event, state)
+        if plans:
+            assert host.request(base + "/events")["plan_supported"]
+            identity = state()["sessionId"]
+            assert engine_reply("set_plan_mode", {"enabled": True}) == {"enabled": True}
+            assert state()["planMode"] is True
+            def pending_plan():
+                return next((item for item in host.request(base + "/events")["pending"]
+                             if item["method"] == "confirm" and item.get("planReview") is True), None)
+            for confirmed in (False, True):
+                model.plan_fixture = f"Synthetic plan mode request ({confirmed})"
+                request = action("prompt", {"message": model.plan_fixture})
+                review = wait_for(pending_plan, f"native plan review for confirmed={confirmed}")
+                assert "Inspect the fixture." in review["message"], review
+                page = host.request(base + "/events")
+                assert not any(item["event"].get("planReview") for item in page["events"])
+                assert not (project / "fixture-plan-guard.txt").exists()
+                assert state()["planMode"] is True
+                action("extension_ui_response", {"id": review["id"], "confirmed": confirmed})
+                wait_for(lambda: find_event(lambda event: event.get("type") == "prompt_result"
+                                            and event.get("id") == request), "reviewed plan to finish")
+                after = state()
+                assert after["planMode"] is not confirmed and after["sessionId"] == identity, after
+                assert not (project / "fixture-plan-guard.txt").exists()
+            model.plan_fixture = False
+            print("Native plan review blocked checkout writes, stayed active after decline, and resumed the same session on approval", flush=True)
         if goals:
             goal_lifecycle(host, base, model, engine_reply, state)
             if host.request(base + "/events")["goal_editing"]:
@@ -1202,6 +1254,7 @@ def main():
     parser.add_argument("--live-lifecycle", action="store_true")
     parser.add_argument("--oauth", action="store_true", help="complete a disposable browser callback on Windows")
     parser.add_argument("--goals", action="store_true", help="exercise real RPC goal continuation")
+    parser.add_argument("--plans", action="store_true", help="exercise companion Plan Mode through a synthetic model")
     parser.add_argument("--fixture-parent", type=Path, default=Path("C:/Users/Public"))
     args = parser.parse_args()
     if args.oauth and not args.live_lifecycle:
@@ -1211,7 +1264,7 @@ def main():
         worker = threading.Thread(target=model.serve_forever, daemon=True)
         worker.start()
         try:
-            run(args.host.resolve(strict=True), args.omp.resolve(strict=True), Path(scratch), model, args.live_lifecycle, args.oauth, args.goals)
+            run(args.host.resolve(strict=True), args.omp.resolve(strict=True), Path(scratch), model, args.live_lifecycle, args.oauth, args.goals, args.plans)
         finally:
             model.shutdown()
             worker.join()

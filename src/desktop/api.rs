@@ -264,6 +264,8 @@ pub(super) struct EventPage {
     pub guided_goal: bool,
     #[serde(default)]
     pub loop_supported: bool,
+    #[serde(default)]
+    pub plan_supported: bool,
     pub deletable_session_id: Option<String>,
     #[serde(default)]
     pub mcp_unauth: bool,

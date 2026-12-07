@@ -161,6 +161,13 @@ impl Desktop {
                     Command::Slash("loop".into()),
                 ));
             }
+            if self.transcripts[session].plan_supported {
+                all.push((
+                    "Plan mode (/plan)".into(),
+                    "Toggle protected planning and review".into(),
+                    Command::Slash("plan".into()),
+                ));
+            }
             if self.transcripts[session].deletable_session_id.is_some() {
                 all.push((
                     "/delete".into(),

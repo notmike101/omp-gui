@@ -249,6 +249,7 @@ pub(super) fn ensure_live(app: &App, host: &mut Host, session: &store::Session) 
             supports_goal_editing: false,
             supports_guided_goal: false,
             supports_loop: false,
+            supports_plan_mode: false,
             supports_session_delete: false,
             saved_session_id: None,
             supports_session_diagnostics: false,
@@ -461,6 +462,7 @@ fn receive(host: &mut Host, id: &str, generation: Uuid, event: EngineEvent) {
             live.supports_goal_editing = frame["supportsGoalEditing"] == true;
             live.supports_guided_goal = frame["supportsGuidedGoal"] == true;
             live.supports_loop = frame["supportsLoop"] == true;
+            live.supports_plan_mode = frame["supportsPlanMode"] == true;
             live.supports_session_delete = frame["supportsSessionDelete"] == true;
             live.supports_session_diagnostics = frame["supportsSessionDiagnostics"] == true;
             live.supports_mcp_unauth = frame["supportsMcpUnauth"] == true;
@@ -640,7 +642,9 @@ fn receive(host: &mut Host, id: &str, generation: Uuid, event: EngineEvent) {
                         json!({"type":"host_protocol_error","message":"OMP exceeded the pending dialog limit"}),
                     );
                 }
-                if frame["terminal"].is_object() && outgoing.is_none() {
+                if (frame["terminal"].is_object() || frame["planReview"] == true)
+                    && outgoing.is_none()
+                {
                     return;
                 }
             }
@@ -764,7 +768,10 @@ pub(super) async fn events(
         .map(|live| {
             live.pending
                 .values()
-                .filter(|frame| remote.is_none() || !frame["terminal"].is_object())
+                .filter(|frame| {
+                    remote.is_none()
+                        || (!frame["terminal"].is_object() && frame["planReview"] != true)
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -780,6 +787,7 @@ pub(super) async fn events(
         "goal_editing": local_auth.is_some_and(|live| live.supports_goal_editing),
         "guided_goal": local_auth.is_some_and(|live| live.supports_guided_goal),
         "loop_supported": local_auth.is_some_and(|live| live.supports_loop),
+        "plan_supported": local_auth.is_some_and(|live| live.supports_plan_mode),
         "deletable_session_id": local_auth.filter(|live| live.supports_session_delete).and_then(|live| live.saved_session_id.as_deref()),
         "session_diagnostics": local_auth.is_some_and(|live| live.supports_session_diagnostics),
         "mcp_unauth": local_auth.is_some_and(|live| live.supports_mcp_unauth),
@@ -892,6 +900,7 @@ fn rpc(action: &Action) -> Result<Value> {
         "get_model_picker" => &["query", "limit"],
         "goal" => &["op", "objective", "token_budget"],
         "loop" => &["op", "args", "images"],
+        "set_plan_mode" => &["enabled"],
         "set_model" => &["provider", "modelId", "thinkingLevel", "role"],
         "set_thinking_level" => &["level"],
         "compact" => &["customInstructions"],
@@ -978,6 +987,9 @@ fn rpc(action: &Action) -> Result<Value> {
         if !valid {
             return Err(ApiError::bad("Invalid loop action or arguments"));
         }
+    }
+    if action.action == "set_plan_mode" && action.data["enabled"].as_bool().is_none() {
+        return Err(ApiError::bad("Choose whether to enable plan mode"));
     }
     if action.action == "delete_session" {
         let target = action
@@ -1108,6 +1120,12 @@ pub(super) async fn action(
             "Manage repeat loops on the workstation".into(),
         ));
     }
+    if input.action == "set_plan_mode" && remote.is_some() {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Manage plan mode on the workstation".into(),
+        ));
+    }
     if input.action == "delete_session" && remote.is_some() {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
@@ -1128,6 +1146,16 @@ pub(super) async fn action(
     let readonly =
         input.action.starts_with("get_") || (input.action == "goal" && frame["op"] == "get");
     let loop_supported = host.live.get(&id).is_some_and(|live| live.supports_loop);
+    if input.action == "set_plan_mode"
+        && !host
+            .live
+            .get(&id)
+            .is_some_and(|live| live.supports_plan_mode)
+    {
+        return Err(ApiError::conflict(
+            "Plan mode requires an attached companion OMP engine",
+        ));
+    }
     if input.action == "loop" && !loop_supported {
         return Err(ApiError::conflict(
             "Repeat loops require an attached companion OMP engine",
@@ -1223,6 +1251,12 @@ pub(super) async fn action(
             .get(&id)
             .and_then(|live| live.pending.get(dialog))
             .ok_or_else(|| ApiError::conflict("This dialog has already closed"))?;
+        if remote.is_some() && pending["planReview"] == true {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "Review the plan on the workstation".into(),
+            ));
+        }
         if remote.is_some()
             && (pending["terminal"].is_object() || frame["data"]["terminalSupported"] == true)
         {

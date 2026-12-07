@@ -31,6 +31,8 @@ pub(super) struct Transcript {
     pub goal_editing: bool,
     pub guided_goal: bool,
     pub loop_supported: bool,
+    pub plan_supported: bool,
+    pub plan_enabled: bool,
     pub deletable_session_id: Option<String>,
     pub repeat_loop: Option<(String, Option<String>)>,
     pub effort: Option<String>,
@@ -344,7 +346,9 @@ impl Transcript {
             }
             "goal" => self.goal = super::goals::Goal::from_value(&data["goal"]),
             "loop" => self.apply_loop_state(data),
+            "set_plan_mode" => self.plan_enabled = data["enabled"] == true,
             "get_state" => {
+                self.plan_enabled = data["planMode"] == true;
                 self.goal = super::goals::Goal::from_value(&data["goal"]["goal"]);
                 self.apply_loop_state(&data["loop"]);
                 self.model = data.get("model").filter(|value| !value.is_null()).cloned();

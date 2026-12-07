@@ -87,6 +87,13 @@ impl Find {
 
 impl Desktop {
     pub(super) fn show_transcript(&mut self, ui: &mut Ui, session: &str) {
+        if self
+            .transcripts
+            .get(session)
+            .is_some_and(|t| t.plan_enabled)
+        {
+            ui.label("Plan mode");
+        }
         if let Some((status, limit)) = self
             .transcripts
             .get(session)

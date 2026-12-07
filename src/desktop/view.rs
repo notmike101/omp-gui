@@ -2367,12 +2367,24 @@ impl Desktop {
             .default_width(360.0)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                render::text(ui, field(&request, "message"));
+                let message = field(&request, "message");
+                if kind == "confirm" && (message.len() > 240 || message.lines().count() > 4) {
+                    ScrollArea::vertical()
+                        .max_height(250.0)
+                        .show(ui, |ui| render::text(ui, message));
+                } else {
+                    render::text(ui, message);
+                }
                 match kind {
                     "form" | "ask" => response = self.dialog_form.render(ui),
                     "confirm" => {
                         ui.horizontal(|ui| {
-                            if ui.button("Confirm").clicked() {
+                            let accept = if request["planReview"] == true {
+                                "Approve and keep context"
+                            } else {
+                                "Confirm"
+                            };
+                            if ui.button(accept).clicked() {
                                 response = Some(json!({"confirmed": true}));
                             }
                             if ui.button("Decline").clicked() {

@@ -117,6 +117,41 @@ fn repeat_loop_routes_the_slash_command_and_shows_controls() {
 }
 
 #[test]
+fn plan_mode_routes_the_slash_command_and_requires_an_answer() {
+    let (mut app, requests) = fixture(egui::Context::default(), "discussion", state::Theme::Light);
+    app.transcripts.get_mut(SESSION).unwrap().plan_supported = true;
+    app.local.drafts.get_mut(SESSION).unwrap().text = "/plan".into();
+    app.submit_message(SESSION);
+    assert!(requests.try_iter().any(|request| matches!(request,
+        Request::Http { body: Some(body), .. } if body["action"] == "set_plan_mode"
+            && body["data"] == json!({"enabled":true})
+    )));
+    let transcript = app.transcripts.get_mut(SESSION).unwrap();
+    transcript.apply(
+        99,
+        json!({
+            "type":"response","command":"set_plan_mode","success":true,"data":{"enabled":true}
+        }),
+    );
+    transcript.dialogs.push_back(json!({
+        "id":"plan-review","method":"confirm","planReview":true,
+        "title":"Approve plan and continue","message":"# Synthetic plan\n\n".repeat(32)
+    }));
+    frame(&mut app, vec![]);
+    let output = frame(&mut app, vec![]);
+    assert!(label(&output, "Plan mode").is_some());
+    assert!(label(&output, "Approve and keep context").is_some());
+    assert!(requests.try_iter().all(|request| !matches!(request,
+        Request::Http { body: Some(body), .. } if body["action"] == "extension_ui_response"
+    )));
+    click(&mut app, "Decline");
+    assert!(requests.try_iter().any(|request| matches!(request,
+        Request::Http { body: Some(body), .. } if body["action"] == "extension_ui_response"
+            && body["data"]["confirmed"] == false
+    )));
+}
+
+#[test]
 fn session_usage_reads_the_current_engine_and_preserves_the_composer() {
     let (mut app, requests) = fixture(egui::Context::default(), "discussion", state::Theme::Light);
     let draft = app.local.drafts[SESSION].clone();
