@@ -67,6 +67,41 @@ fn key(app: &mut Desktop, modifiers: Modifiers, key: Key) {
 }
 
 #[test]
+fn quick_role_picker_uses_omp_results_without_editing_the_draft() {
+    let (mut app, requests) = fixture(egui::Context::default(), "discussion", state::Theme::Light);
+    app.hello
+        .as_mut()
+        .unwrap()
+        .capabilities
+        .push("model-picker".into());
+    let draft = app.local.drafts[SESSION].text.clone();
+    app.open_model_picker(true);
+    frame(&mut app, vec![]);
+    let id = requests
+        .try_iter()
+        .find_map(|request| match request {
+            Request::Http {
+                body: Some(body), ..
+            } if body["action"] == "get_model_picker" && body["data"]["query"] == "@" => {
+                body["id"].as_str().map(str::to_owned)
+            }
+            _ => None,
+        })
+        .unwrap();
+    app.model_picker.as_mut().unwrap().event(SESSION,&json!({
+        "id":id,"type":"response","command":"get_model_picker","success":true,
+        "data":{"rows":[{"provider":"fixture","id":"model","name":"Fixture","role":"slow","thinkingLevel":"high"}],
+            "total":1,"recent":0}
+    }));
+    frame(&mut app, vec![]);
+    click(&mut app, "Use model");
+    assert!(requests.try_iter().any(|request| matches!(request,
+        Request::Http {body:Some(body), ..} if body["action"] == "set_model"
+        && body["data"] == json!({"provider":"fixture","modelId":"model","role":"slow","thinkingLevel":"high"}))));
+    assert_eq!(app.local.drafts[SESSION].text, draft);
+}
+
+#[test]
 fn compact_tools_return_to_the_focused_draft() {
     let (mut app, _requests) = fixture(egui::Context::default(), "discussion", state::Theme::Light);
     for (name, tab) in [

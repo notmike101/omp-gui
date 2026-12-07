@@ -137,13 +137,16 @@ def run(host_exe, omp, root, model):
     (agent / "config.yml").write_text(
         "autoResume: false\nsession:\n  autoTitle: false\n"
         "tools:\n  commands: false\nmcp:\n  startupTimeoutMs: 0\n"
-        "retry:\n  enabled: false\n  modelFallback: false\n", encoding="utf-8"
+        "retry:\n  enabled: false\n  modelFallback: false\n"
+        "modelRoles:\n  slow: fixture/fixture-secondary\n", encoding="utf-8"
     )
     # JSON is valid YAML and avoids quoting path and URL values by hand.
     (agent / "models.yml").write_text(json.dumps({"providers": {"fixture": {
         "baseUrl": f"http://127.0.0.1:{model.server_port}/v1",
         "api": "openai-completions", "apiKey": "synthetic-only",
         "models": [{"id": "fixture-model", "name": "Fixture Model",
+                    "contextWindow": 32768, "maxTokens": 128},
+                   {"id": "fixture-secondary", "name": "Secondary Fixture",
                     "contextWindow": 32768, "maxTokens": 128}],
     }}}), encoding="utf-8")
     baseline = {"SYSTEMROOT", "WINDIR", "PATH", "COMSPEC", "PATHEXT", "SYSTEMDRIVE"}
@@ -212,6 +215,22 @@ def run(host_exe, omp, root, model):
                     if TOOL_PREFIX in tool["name"]]
 
         state()
+        def engine_reply(command, data):
+            request_id = action(command, data)
+            reply = wait_for(lambda: find_event(lambda event: event.get("id") == request_id), command)
+            assert reply["success"], reply
+            return reply["data"]
+
+        models = engine_reply("get_model_picker", {"query": "fixture/", "limit": 8})
+        assert {row["id"] for row in models["rows"]} == {"fixture-model", "fixture-secondary"}
+        roles = engine_reply("get_model_picker", {"query": "@slow", "limit": 8})
+        slow, = [row for row in roles["rows"] if row.get("role") == "slow"]
+        assert slow["id"] == "fixture-secondary"
+        engine_reply("set_model", {"provider": slow["provider"], "modelId": slow["id"], "role": "slow", "thinkingLevel": "off"})
+        picked = state()
+        assert picked["model"]["id"] == "fixture-secondary" and picked["thinkingLevel"] == "off", picked
+        engine_reply("set_model", {"provider": "fixture", "modelId": "fixture-model"})
+        print("Pinned model picker ranked both fixture models and applied the quick role with its effort", flush=True)
         wait_for(lambda: "tools/list" in methods(trace), "MCP tools/list", timeout=15)
         tool, = wait_for(lambda: echo_tools(state()), "MCP tool mounted in get_state", timeout=15)
         assert all(method in methods(trace) for method in

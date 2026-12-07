@@ -3,6 +3,7 @@ mod dialogs;
 mod file_search;
 mod history;
 mod management;
+mod model_picker;
 mod native;
 mod pairing;
 mod palette;
@@ -122,6 +123,7 @@ struct Desktop {
     transcript_view: transcript_view::TranscriptView,
     subagents: subagents::Panel,
     palette: palette::Palette,
+    model_picker: Option<model_picker::Picker>,
     focus_composer: bool,
     history: history::History,
     pending: HashMap<String, (String, Draft)>,
@@ -216,6 +218,7 @@ impl Desktop {
             transcript_view: Default::default(),
             subagents: Default::default(),
             palette: Default::default(),
+            model_picker: None,
             focus_composer: false,
             history: Default::default(),
             hello: None,
@@ -712,6 +715,9 @@ impl Desktop {
                 for event in page.events {
                     if event.seq > transcript.cursor {
                         self.subagents.event(&session, &event.event);
+                        if let Some(picker) = &mut self.model_picker {
+                            picker.event(&session, &event.event);
+                        }
                         settled |= event.event["type"] == "session_settled";
                         transcript.detached |=
                             !page.attached && event.event["type"] == "host_detached";
@@ -768,7 +774,11 @@ impl Desktop {
                     Ok(response) => response,
                     Err(error)
                         if self.history_http_error(&session, &id, &error)
-                            || self.subagents.http_error(&session, &id, &error) =>
+                            || self.subagents.http_error(&session, &id, &error)
+                            || self
+                                .model_picker
+                                .as_mut()
+                                .is_some_and(|p| p.failed(&session, &id, &error)) =>
                     {
                         return Ok(());
                     }

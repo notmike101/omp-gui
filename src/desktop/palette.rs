@@ -66,6 +66,23 @@ impl Desktop {
         {
             return;
         }
+        if self.model_picker.is_some() {
+            return;
+        }
+        if self.supports_model_picker()
+            && self.settings.is_none()
+            && ctx.input_mut(|input| input.consume_key(Modifiers::ALT, Key::P))
+        {
+            self.open_model_picker(false);
+            return;
+        }
+        if self.supports_model_picker()
+            && self.settings.is_none()
+            && ctx.input_mut(|input| input.consume_key(Modifiers::CTRL, Key::P))
+        {
+            self.open_model_picker(true);
+            return;
+        }
         if ctx.input_mut(|input| input.consume_key(Modifiers::CTRL, Key::K)) {
             if self.palette.open {
                 self.palette.open = false;

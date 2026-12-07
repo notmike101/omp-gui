@@ -732,7 +732,8 @@ fn rpc(action: &Action) -> Result<Value> {
         "get_subagent_messages" => &["subagentId", "fromByte"],
         "cancel_subagent" => &["subagentId"],
         "steer_subagent" => &["subagentId", "message"],
-        "set_model" => &["provider", "modelId"],
+        "get_model_picker" => &["query", "limit"],
+        "set_model" => &["provider", "modelId", "thinkingLevel", "role"],
         "set_thinking_level" => &["level"],
         "compact" => &["customInstructions"],
         "set_session_name" => &["name"],
@@ -745,6 +746,20 @@ fn rpc(action: &Action) -> Result<Value> {
         .any(|key| !allowed.contains(&key.as_str()))
     {
         return Err(ApiError::bad("Unexpected fields for OMP action"));
+    }
+    if action.action == "get_model_picker"
+        && (action
+            .data
+            .get("query")
+            .is_some_and(|query| query.as_str().is_none_or(|q| q.len() > 512))
+            || action
+                .data
+                .get("limit")
+                .is_some_and(|limit| !matches!(limit.as_u64(), Some(1..=1000))))
+    {
+        return Err(ApiError::bad(
+            "Model search accepts up to 512 bytes and a limit between 1 and 1000",
+        ));
     }
     if action.action == "mcp_check" {
         let server = action.data.get("server").and_then(Value::as_str).filter(|name| valid_mcp_server_name(name) && !name.contains(' '))

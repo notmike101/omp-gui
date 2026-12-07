@@ -33,6 +33,7 @@ impl Desktop {
         self.forms(ui.ctx());
         self.host_windows(ui.ctx());
         self.provider_window(ui.ctx());
+        self.model_picker_window(ui.ctx());
         self.terminal_stop_confirmation(ui.ctx());
         self.terminals.show_screen_text(ui.ctx());
     }
@@ -1158,6 +1159,8 @@ impl Desktop {
         let mut attachment = None;
         let mut abort = false;
         let mut action = None;
+        let mut switch_model = false;
+        let native_model_picker = self.supports_model_picker();
         let pending = self.pending.values().any(|(id, _)| id == session);
         let connected = self.hello.is_some() && !self.connecting;
         let transcript = self.transcripts.get(session);
@@ -1390,6 +1393,12 @@ impl Desktop {
                                     ui.small(format!("Context {tokens} / {window}"));
                                 }
                                 ui.separator();
+                                if native_model_picker {
+                                    if ui.button("Switch model...").clicked() {
+                                        switch_model = true;
+                                        ui.close();
+                                    }
+                                } else {
                                 if ui.button("Fetch models").clicked() {
                                     action = Some(("get_available_models", json!({})));
                                     ui.close();
@@ -1414,6 +1423,7 @@ impl Desktop {
                                             ui.close();
                                         }
                                     }
+                                }
                                 }
                             })
                             .response
@@ -1468,6 +1478,9 @@ impl Desktop {
         }
         if abort {
             self.action(session, "abort", json!({}));
+        }
+        if switch_model {
+            self.open_model_picker(false);
         }
         if let Some((name, data)) = action {
             self.action(session, name, data);
