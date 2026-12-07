@@ -8,6 +8,11 @@ pub(super) struct Fork {
     switched: bool,
 }
 
+pub(super) struct McpAuth {
+    request: String,
+    url: Option<String>,
+}
+
 pub(super) struct McpCheck {
     request: String,
     server: String,
@@ -240,6 +245,8 @@ pub(super) fn ensure_live(app: &App, host: &mut Host, session: &store::Session) 
             mcp_check: None,
             supports_mcp_lifecycle: false,
             mcp_lifecycle: None,
+            supports_mcp_oauth: false,
+            mcp_auth: None,
             view_history: None,
         },
     );
@@ -310,6 +317,23 @@ fn receive(host: &mut Host, id: &str, generation: Uuid, event: EngineEvent) {
             .is_some_and(|(request, _)| request == frame_id)
     {
         live.view_history = None;
+    }
+    if kind == "mcp_auth_url" {
+        if let Some(auth) = live
+            .mcp_auth
+            .as_mut()
+            .filter(|auth| auth.request == frame_id)
+            && let Some(raw) = frame["url"].as_str().filter(|url| url.len() <= 8192)
+            && let Ok(url) = url::Url::parse(raw)
+            && matches!(url.scheme(), "https" | "http")
+            && url.host().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+        {
+            auth.url = Some(url.to_string());
+        }
+        // OAuth state is only available in the local pending snapshot.
+        return;
     }
     if kind == "command_output"
         && let Some(check) = &mut live.mcp_check
@@ -383,6 +407,7 @@ fn receive(host: &mut Host, id: &str, generation: Uuid, event: EngineEvent) {
         "ready" => {
             live.ready = true;
             live.supports_mcp_lifecycle = frame["supportsMcpLifecycle"] == true;
+            live.supports_mcp_oauth = frame["supportsMcpOAuth"] == true;
             if frame["supportedProtocolVersions"]
                 .as_array()
                 .is_some_and(|versions| versions.iter().any(|version| version == 2))
@@ -483,10 +508,11 @@ fn receive(host: &mut Host, id: &str, generation: Uuid, event: EngineEvent) {
         "response"
             if matches!(
                 frame["command"].as_str(),
-                Some("mcp_reload" | "mcp_reconnect")
+                Some("mcp_reload" | "mcp_reconnect" | "mcp_reauth")
             ) && live.mcp_lifecycle.as_deref() == Some(frame_id) =>
         {
             live.mcp_lifecycle = None;
+            live.mcp_auth = None;
             status = Some(if live.is_settled() { "idle" } else { "working" });
         }
         "response" if frame["command"] == "get_state" && frame["success"] == true => {
@@ -629,6 +655,7 @@ pub(super) async fn events(
     State(app): State<App>,
     Path(id): Path<String>,
     Query(query): Query<After>,
+    remote: Option<axum::Extension<crate::remote::RemoteTerminalAccess>>,
 ) -> Result<Json<Value>> {
     let host = app.lock()?;
     let session = store::session(&host.db, &id)?;
@@ -643,7 +670,10 @@ pub(super) async fn events(
         .get(&id)
         .map(|live| live.pending.values().collect())
         .unwrap_or_default();
+    let local_auth = host.live.get(&id).filter(|_| remote.is_none());
     Ok(Json(json!({
+        "mcp_oauth": local_auth.is_some_and(|live| live.supports_mcp_oauth),
+        "mcp_auth_url": local_auth.and_then(|live| live.mcp_auth.as_ref()?.url.as_deref()),
         "events":events, "cursor":cursor, "gap":gap || reset, "status":session.status, "epoch":app.epoch,
         "pending":pending, "attached":host.live.contains_key(&id),
         "mcp_lifecycle":host.live.get(&id).is_some_and(|live| live.supports_mcp_lifecycle),
@@ -719,7 +749,7 @@ pub(super) struct Action {
 
 fn rpc(action: &Action) -> Result<Value> {
     let allowed: &[&str] = match action.action.as_str() {
-        "mcp_check" | "mcp_reconnect" => &["server"],
+        "mcp_check" | "mcp_reconnect" | "mcp_reauth" => &["server"],
         "mcp_reload" => &[],
         "prompt" => &["message", "images", "streamingBehavior"],
         "steer" | "follow_up" => &["message", "images"],
@@ -775,7 +805,7 @@ fn rpc(action: &Action) -> Result<Value> {
             "Model search accepts up to 512 bytes and a limit between 1 and 1000",
         ));
     }
-    if action.action == "mcp_reconnect"
+    if matches!(action.action.as_str(), "mcp_reconnect" | "mcp_reauth")
         && !action
             .data
             .get("server")
@@ -875,8 +905,16 @@ fn validate_images(images: &Value) -> Result<()> {
 pub(super) async fn action(
     State(app): State<App>,
     Path(id): Path<String>,
+    remote: Option<axum::Extension<crate::remote::RemoteTerminalAccess>>,
     Json(input): Json<Action>,
 ) -> Result<Json<Value>> {
+    let authorizing = input.action == "mcp_reauth";
+    if authorizing && remote.is_some() {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Open MCP authorization on the workstation".into(),
+        ));
+    }
     let frame = rpc(&input)?;
     let encoded = Engine::encode(&frame)
         .map_err(|_| ApiError::bad("OMP commands must fit within the 1 MiB input frame limit"))?;
@@ -973,13 +1011,12 @@ pub(super) async fn action(
             "Open a settled OMP session before clearing the conversation",
         ));
     }
-    let lifecycle = matches!(input.action.as_str(), "mcp_reload" | "mcp_reconnect");
+    let lifecycle = authorizing || matches!(input.action.as_str(), "mcp_reload" | "mcp_reconnect");
     if !readonly
         && !ui
-        && host
-            .live
-            .get(&id)
-            .is_some_and(|live| live.mcp_lifecycle.is_some())
+        && host.live.get(&id).is_some_and(|live| {
+            live.mcp_lifecycle.is_some() && !(input.action == "abort" && live.mcp_auth.is_some())
+        })
     {
         return Err(ApiError::conflict(
             "Wait for the MCP connection operation to finish",
@@ -989,7 +1026,13 @@ pub(super) async fn action(
         let live = host
             .live
             .get(&id)
-            .filter(|live| live.supports_mcp_lifecycle)
+            .filter(|live| {
+                if authorizing {
+                    live.supports_mcp_oauth
+                } else {
+                    live.supports_mcp_lifecycle
+                }
+            })
             .ok_or_else(|| {
                 ApiError::conflict("This session's OMP engine does not support live MCP controls")
             })?;
@@ -1088,6 +1131,12 @@ pub(super) async fn action(
     }
     if lifecycle {
         live.mcp_lifecycle = Some(key.clone());
+        if authorizing {
+            live.mcp_auth = Some(McpAuth {
+                request: key.clone(),
+                url: None,
+            });
+        }
     }
     if checking || input.action == "prompt" {
         live.prompts.insert(key);

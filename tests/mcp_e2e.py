@@ -4,14 +4,18 @@ from contextlib import ExitStack
 import http.server
 import json
 import os
+import socket
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import threading
 import uuid
+from urllib.parse import urlsplit
+from urllib.request import ProxyHandler, build_opener
 
 from host_e2e import Host, rejects, wait_for
+from fixtures.mcp_oauth import CALLBACK, CLIENT, SCOPE, Handler as OAuthHandler
 
 
 SERVER = "disposable:echo-fixture"
@@ -127,7 +131,72 @@ def methods(trace):
             if line.endswith("}")]
 
 
-def run(host_exe, omp, root, model, live_lifecycle):
+def windows_oauth(host, base, management, action, engine_reply, find_event, state):
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), OAuthHandler) as issuer:
+        with socket.socket() as port:
+            port.bind(("127.0.0.1", 0))
+            issuer.callback_port = port.getsockname()[1]
+        issuer.codes, issuer.access, issuer.grants, issuer.lists = {}, None, 0, 0
+        worker = threading.Thread(target=issuer.serve_forever, daemon=True)
+        worker.start()
+        try:
+            origin = f"http://127.0.0.1:{issuer.server_port}"
+            callback = f"http://127.0.0.1:{issuer.callback_port}{CALLBACK}"
+            server = "windows-oauth-fixture"
+            assert host.request(management + "/config", {
+                "scope": "project", "kind": "mcp", "key": server, "confirmed": True,
+                "value": {"type": "http", "url": origin + "/mcp",
+                          "oauth": {"clientId": CLIENT, "scope": SCOPE, "redirectUri": callback}},
+            }) == {"ok": True}
+            engine_reply("mcp_reload", {})
+            assert issuer.grants == 0
+            before = state()
+            assert host.request(base + "/events")["mcp_oauth"]
+            for stage in ("cancel", "authorize", "rotate"):
+                request_id = action("mcp_reauth", {"server": server})
+                def authorization_prompt():
+                    page = host.request(base + "/events")
+                    if early := next((row["event"] for row in page["events"]
+                                      if row["event"].get("id") == request_id), None):
+                        raise AssertionError(f'Authorization ended before prompting: {early.get("error")}')
+                    return page if page["mcp_auth_url"] else None
+
+                event_page = wait_for(authorization_prompt, f"MCP authorization URL for {stage}", timeout=20)
+                url = event_page["mcp_auth_url"]
+                if urlsplit(url)._replace(query="", fragment="").geturl() != origin + "/authorize":
+                    raise AssertionError("OMP returned an unexpected authorization endpoint")
+                assert not any(entry["event"].get("type") == "mcp_auth_url"
+                               for entry in event_page["events"])
+                assert "code_challenge=" not in json.dumps(event_page["events"])
+                if stage == "cancel":
+                    engine_reply("abort", {})
+                else:
+                    with build_opener(ProxyHandler({})).open(url, timeout=10) as result:
+                        assert result.status == 200 and urlsplit(result.url).path == CALLBACK
+                reply = wait_for(lambda: find_event(lambda event: event.get("id") == request_id),
+                                 f"completed MCP OAuth {stage}", timeout=20)
+                if stage == "cancel":
+                    assert reply["success"] is False and issuer.grants == 0
+                else:
+                    assert reply["success"] and reply["data"]["connected"], reply
+                    assert issuer.grants == (1 if stage == "authorize" else 2)
+                    assert issuer.lists >= issuer.grants
+                assert host.request(base + "/events")["mcp_auth_url"] is None
+            after = state()
+            assert after["sessionId"] == before["sessionId"] and after["sessionFile"] == before["sessionFile"]
+            assert any("protected_echo" in tool["name"] for tool in after["dumpTools"])
+            assert "fixture-access-" not in json.dumps(host.request(base + "/events"))
+            assert host.request(management + "/config", {
+                "scope": "project", "kind": "mcp", "key": server, "confirmed": True, "value": None,
+            }) == {"ok": True}
+            engine_reply("mcp_reload", {})
+            print("Windows MCP OAuth cancelled safely, exchanged and rotated loopback credentials, and rebound the protected tool", flush=True)
+        finally:
+            issuer.shutdown()
+            worker.join()
+
+
+def run(host_exe, omp, root, model, live_lifecycle, oauth):
     home = root / "home"
     agent = home / "agent"
     agent.mkdir(parents=True)
@@ -219,7 +288,7 @@ def run(host_exe, omp, root, model, live_lifecycle):
             request_id = action(command, data)
             reply = wait_for(lambda: find_event(lambda event: event.get("id") == request_id), command)
             assert reply["success"], reply
-            return reply["data"]
+            return reply.get("data")
 
         models = engine_reply("get_model_picker", {"query": "fixture/", "limit": 8})
         assert {row["id"] for row in models["rows"]} == {"fixture-model", "fixture-secondary"}
@@ -321,6 +390,8 @@ def run(host_exe, omp, root, model, live_lifecycle):
             rejects(409, lambda: host.request(base + "/actions", {
                 "id": str(uuid.uuid4()), "action": "mcp_reload", "data": {},
             }))
+        if oauth:
+            windows_oauth(host, base, route, action, engine_reply, find_event, state)
         assert host.request(base + "/detach", {})["detached"]
         terminal_lifecycle(host, session, trace, Path(source["path"]), route)
 
@@ -377,14 +448,17 @@ def main():
     parser.add_argument("host", type=Path)
     parser.add_argument("omp", type=Path)
     parser.add_argument("--live-lifecycle", action="store_true")
+    parser.add_argument("--oauth", action="store_true", help="complete a disposable browser callback on Windows")
     parser.add_argument("--fixture-parent", type=Path, default=Path("C:/Users/Public"))
     args = parser.parse_args()
+    if args.oauth and not args.live_lifecycle:
+        parser.error('--oauth requires --live-lifecycle')
     with tempfile.TemporaryDirectory(prefix="omp-mcp-e2e-", dir=args.fixture_parent, ignore_cleanup_errors=True) as scratch, \
             http.server.ThreadingHTTPServer(("127.0.0.1", 0), EchoModel) as model:
         worker = threading.Thread(target=model.serve_forever, daemon=True)
         worker.start()
         try:
-            run(args.host.resolve(strict=True), args.omp.resolve(strict=True), Path(scratch), model, args.live_lifecycle)
+            run(args.host.resolve(strict=True), args.omp.resolve(strict=True), Path(scratch), model, args.live_lifecycle, args.oauth)
         finally:
             model.shutdown()
             worker.join()

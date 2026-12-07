@@ -256,6 +256,9 @@ pub(super) struct EventPage {
     pub attached: bool,
     #[serde(default)]
     pub mcp_lifecycle: bool,
+    #[serde(default)]
+    pub mcp_oauth: bool,
+    pub mcp_auth_url: Option<String>,
     pub root_registered: Option<bool>,
     pub execution_block: Option<ExecutionBlock>,
 }

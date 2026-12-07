@@ -115,6 +115,17 @@ impl Desktop {
             };
             ui.label(format!("Running tools · {}{suffix}", names.join(", ")));
         }
+        if let Some(url) = transcript.mcp_auth_url.as_deref()
+            && let Ok(parsed) = url::Url::parse(url)
+            && let Some(host) = parsed.host_str()
+        {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!("MCP authorization at {host}"));
+                if ui.button("Open authorization in browser").clicked() {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                }
+            });
+        }
         if let Some(result) = &transcript.mcp_result {
             egui::CollapsingHeader::new("MCP connection check")
                 .id_salt((session, "mcp-check"))

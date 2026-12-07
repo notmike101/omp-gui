@@ -208,6 +208,8 @@ struct Live {
     mcp_check: Option<session::McpCheck>,
     supports_mcp_lifecycle: bool,
     mcp_lifecycle: Option<String>,
+    supports_mcp_oauth: bool,
+    mcp_auth: Option<session::McpAuth>,
     view_history: Option<(String, std::time::Instant)>,
 }
 

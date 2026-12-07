@@ -8,6 +8,8 @@ pub(super) struct Transcript {
     pub epoch: String,
     pub attached: bool,
     pub mcp_lifecycle: bool,
+    pub mcp_oauth: bool,
+    pub mcp_auth_url: Option<String>,
     pub detached: bool,
     pub messages: Vec<Message>,
     pub events: VecDeque<(u64, Value)>,
@@ -256,6 +258,16 @@ impl Transcript {
                     field(data, "server")
                 ));
                 self.mcp_reauth_command = None;
+            }
+            "mcp_reauth" => {
+                let server = field(data, "server");
+                self.mcp_result = Some(if data["connected"] == true {
+                    format!("Reauthorized and reconnected to {server}.")
+                } else {
+                    format!("Reauthorized {server}. The server is still disconnected.")
+                });
+                self.mcp_reauth_command = None;
+                self.notice = None;
             }
             "mcp_check" => {
                 let mut summary = field(data, "message").to_owned();

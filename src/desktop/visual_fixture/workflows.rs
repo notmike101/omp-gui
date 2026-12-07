@@ -67,6 +67,42 @@ fn key(app: &mut Desktop, modifiers: Modifiers, key: Key) {
 }
 
 #[test]
+fn mcp_oauth_opens_the_browser_only_after_a_click() {
+    let (mut app, _requests) = fixture(egui::Context::default(), "discussion", state::Theme::Light);
+    let fixture_url = "http://127.0.0.1:8123/authorize?state=fixture";
+    app.transcripts.get_mut(SESSION).unwrap().mcp_auth_url = Some(fixture_url.into());
+    let output = frame(&mut app, vec![]);
+    assert!(
+        !output
+            .platform_output
+            .commands
+            .iter()
+            .any(|command| matches!(command, egui::OutputCommand::OpenUrl(_)))
+    );
+    let pos = label(&output, "Open authorization in browser").unwrap();
+    let mut opened = false;
+    for pressed in [true, false] {
+        let output = frame(
+            &mut app,
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        opened |= output.platform_output.commands.iter().any(|command| {
+            matches!(command,
+            egui::OutputCommand::OpenUrl(url) if url.url == fixture_url)
+        });
+    }
+    assert!(opened);
+}
+
+#[test]
 fn quick_role_picker_uses_omp_results_without_editing_the_draft() {
     let (mut app, requests) = fixture(egui::Context::default(), "discussion", state::Theme::Light);
     app.hello

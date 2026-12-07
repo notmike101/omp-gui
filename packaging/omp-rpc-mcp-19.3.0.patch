@@ -1,17 +1,72 @@
 --- a/packages/coding-agent/src/modes/rpc/rpc-mode.ts
 +++ b/packages/coding-agent/src/modes/rpc/rpc-mode.ts
-@@ -1615,6 +1615,7 @@
+@@ -61,7 +61,8 @@
+ import type { AgentSessionHandle } from "../../session/agent-session-handle";
+ import { disposeLocalMcpHost } from "../../mcp/host/local";
+ import type { MCPManager } from "../../mcp/manager";
+-import { reconnectMcpManagerServer } from "../../mcp/oauth-reauth";
++import { findMcpServerForAuth, reauthorizeMcpServer, reconnectMcpManagerServer } from "../../mcp/oauth-reauth";
++import { cfgMcpEnableProjectConfig } from "../../mcp/settings";
+ import type { RestoredQueuedMessage } from "../../session/agent-session-types";
+ import { CACHE_WARMING_MODES } from "../../session/cache-warmer";
+ import { findMostRecentNonEmptySession, findRecentSessionContinuation } from "../../session/session-listing";
+@@ -508,6 +509,7 @@
+ 		command.type === "dictation_start" ||
+ 		command.type === "follow_up" ||
+ 		command.type === "steer_subagent" ||
++		command.type === "mcp_reauth" ||
+ 		command.type === "handoff"
+ 	) {
+ 		const task = (async () => {
+@@ -1615,6 +1617,8 @@
  			maxFrameBytes: MAX_RPC_FRAME_BYTES,
  			maxReassembledFrameBytes: MAX_RPC_REASSEMBLED_BYTES,
  			supportsBashExcludeFromContext: true,
 +			supportsMcpLifecycle: options.mcpManager !== undefined,
++			supportsMcpOAuth: options.mcpManager !== undefined,
  		}),
  	);
  	const output = (obj: RpcResponse | RpcExtensionUIRequest | object) => {
-@@ -2516,6 +2517,37 @@
+@@ -2516,6 +2520,73 @@
  			// State
  			// =================================================================
  
++			case "mcp_reauth": {
++				const manager = options.mcpManager;
++				if (!manager) return error(id, command.type, "MCP manager is unavailable");
++				if (!isSessionSettled(session, goalTurnScheduled)) {
++					return error(id, command.type, "Wait for the session to settle", "session_busy");
++				}
++				const controller = new AbortController();
++				builtinCommandAborts.add(controller);
++				const authorize = async () => {
++					try {
++						const cwd = session.sessionManager.getCwd();
++						const found = await findMcpServerForAuth(command.server, cwd, manager, {
++							preferManager: true,
++							enableProjectConfig: cfgMcpEnableProjectConfig.get(session.settings),
++						});
++						if (!found) return error(id, command.type, "Unknown MCP server");
++						await reauthorizeMcpServer(command.server, found, {
++							authStorage: session.modelRegistry.authStorage,
++							mcpManager: manager,
++							signal: controller.signal,
++							cwd,
++							onAuth: info => output({ type: "mcp_auth_url", id, url: info.url }),
++						});
++						const state = await reconnectMcpManagerServer(manager, command.server, found.config);
++						if (state) await session.refreshMCPTools(manager.getTools());
++						await emitAvailableCommandsUpdate();
++						return success(id, command.type, { server: command.server, connected: state === "connected" });
++					} catch {
++						return error(id, command.type, controller.signal.aborted ? "MCP authorization cancelled" : "MCP authorization failed");
++					} finally {
++						builtinCommandAborts.delete(controller);
++					}
++				};
++				return authorize();
++			}
++
 +			case "mcp_reload":
 +			case "mcp_reconnect": {
 +				const manager = options.mcpManager;
@@ -48,29 +103,32 @@
  				await goalController.settled();
 --- a/packages/coding-agent/src/modes/rpc/rpc-types.ts
 +++ b/packages/coding-agent/src/modes/rpc/rpc-types.ts
-@@ -69,6 +69,8 @@
+@@ -69,6 +69,9 @@
  
  	// State
  	| { id?: string; type: "get_state" }
 +	| { id?: string; type: "mcp_reload" }
 +	| { id?: string; type: "mcp_reconnect"; server: string }
++	| { id?: string; type: "mcp_reauth"; server: string }
  	| { id?: string; type: "set_fast_mode"; enabled: boolean }
  	| { id?: string; type: "set_slow_mode"; enabled: boolean }
  	| {
-@@ -401,6 +403,7 @@
+@@ -401,6 +404,8 @@
  	maxReassembledFrameBytes: number;
  	/** `bash` accepts `excludeFromContext`; older runtimes omit this capability. Require exactly `true`. */
  	supportsBashExcludeFromContext?: boolean;
 +	supportsMcpLifecycle?: boolean;
++	supportsMcpOAuth?: boolean;
  }
  
  export interface RpcChunkFrame {
-@@ -486,6 +489,8 @@
+@@ -486,6 +491,9 @@
  
  	// State
  	| { id?: string; type: "response"; command: "get_state"; success: true; data: RpcSessionState }
 +	| { id?: string; type: "response"; command: "mcp_reload"; success: true; data: { connected: string[]; connecting: string[]; failed: string[] } }
 +	| { id?: string; type: "response"; command: "mcp_reconnect"; success: true; data: { server: string; tools: string[] } }
++	| { id?: string; type: "response"; command: "mcp_reauth"; success: true; data: { server: string; connected: boolean } }
  	| {
  			id?: string;
  			type: "response";

@@ -2149,8 +2149,8 @@ impl Desktop {
                         }
                         let label = match *operation {
                             "reauthorize" => {
-                                ui.label("OMP opens the workstation browser to authorize this server.");
-                                "Open browser"
+                                ui.label("Authorize this MCP server in the workstation browser.");
+                                "Start authorization"
                             }
                             "mcp_reconnect" => "Reconnect",
                             _ => {
@@ -2233,7 +2233,14 @@ impl Desktop {
             open &= self.action(&session, "clear_context", json!({})).is_none();
         }
         if let Some((session, server, operation)) = mcp_connection {
-            let sent = if operation == "reauthorize" {
+            let sent = if operation == "reauthorize"
+                && self
+                    .transcripts
+                    .get(&session)
+                    .is_some_and(|transcript| transcript.mcp_oauth)
+            {
+                self.action(&session, "mcp_reauth", json!({"server":server}))
+            } else if operation == "reauthorize" {
                 self.action(
                     &session,
                     "prompt",

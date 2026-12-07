@@ -707,6 +707,8 @@ impl Desktop {
                 transcript.epoch = page.epoch;
                 transcript.attached = page.attached;
                 transcript.mcp_lifecycle = page.mcp_lifecycle;
+                transcript.mcp_oauth = page.mcp_oauth;
+                transcript.mcp_auth_url = page.mcp_auth_url;
                 transcript.detached =
                     !page.attached && (transcript.detached || page.status == "detached");
                 let recover = page.gap;
