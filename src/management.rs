@@ -389,19 +389,20 @@ impl Management {
             .ok()
             .filter(Value::is_array);
         let agent_dir = self.directory(Scope::User)?;
-        let providers = match provider_document(&agent_dir, self.linux.as_ref()) {
+        let provider_details = match provider_document(&agent_dir, self.linux.as_ref()) {
             Ok((_, _, doc)) => doc["providers"]
                 .as_object()
                 .into_iter()
                 .flatten()
-                .map(|(name, _)| name.clone())
-                .collect::<Vec<_>>(),
+                .map(|(name, definition)| (name.clone(), provider_details(definition)))
+                .collect::<Map<_, _>>(),
             Err(_) => {
                 warnings
                     .push("Could not read provider definitions from models configuration".into());
-                vec![]
+                Map::new()
             }
         };
+        let providers: Vec<_> = provider_details.keys().collect();
         let project_dir = self.directory(Scope::Project)?;
         let mut resources = Vec::new();
         let mut mcp = Vec::new();
@@ -444,7 +445,8 @@ impl Management {
             "agent_dir": agent_dir, "project_dir": project_dir,
             "settings": {"effective":effective,"user":user,"project":project},
             "skills": skills, "plugins": plugins, "marketplace_catalogs":marketplace_catalogs,
-            "providers":providers, "resources": resources, "mcp": mcp, "warnings": warnings
+            "providers":providers, "provider_details":provider_details,
+            "resources": resources, "mcp": mcp, "warnings": warnings
         }))
     }
 
@@ -973,6 +975,33 @@ fn replace(
     });
     let _ = fs::remove_file(staged);
     result
+}
+
+fn provider_details(definition: &Value) -> Value {
+    let endpoint = definition["baseUrl"]
+        .as_str()
+        .filter(|value| !value.is_empty());
+    let origin = endpoint
+        .and_then(|value| url::Url::parse(value).ok())
+        .filter(|url| matches!(url.scheme(), "http" | "https"))
+        .map(|url| url.origin().ascii_serialization());
+    let model_ids: Vec<_> = definition["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|model| model["id"].as_str())
+        .collect();
+    json!({
+        "endpoint_origin": origin,
+        "endpoint_configured": endpoint.is_some(),
+        "api": definition["api"].as_str(),
+        "auth": definition["auth"].as_str(),
+        "api_key_configured": definition["apiKey"].as_str().is_some_and(|value| !value.is_empty()),
+        "auth_header": definition["authHeader"].as_bool(),
+        "disable_strict_tools": definition["disableStrictTools"].as_bool(),
+        "discovery": definition["discovery"]["type"].as_str(),
+        "model_ids": model_ids,
+    })
 }
 
 fn provider_document(
@@ -1769,12 +1798,51 @@ fn native_profile_edits_without_workspace_or_host() {
     profile_settings(&management,"config",Some(provider(json!({"baseUrl":"http://127.0.0.1:1/v1","api":"openai-completions","apiKey":"synthetic-only","models":[{"id":"fixture","name":"Fixture"}]})))).unwrap();
     let snapshot = profile_settings(&management, "inspect", None).unwrap();
     assert_eq!(snapshot["providers"], json!(["demo"]));
+    assert_eq!(
+        snapshot["provider_details"]["demo"],
+        json!({
+            "endpoint_origin":"http://127.0.0.1:1","endpoint_configured":true,
+            "api":"openai-completions","api_key_configured":true,"auth":null,
+            "auth_header":null,"disable_strict_tools":null,"discovery":null,
+            "model_ids":["fixture"]
+        })
+    );
     assert!(!snapshot.to_string().contains("synthetic-only"));
     let models = config.with_file_name("models.yml");
+    profile_settings(
+        &management,
+        "config",
+        Some(provider(json!({"auth":"none","disableStrictTools":true}))),
+    )
+    .unwrap();
+    let updated = profile_settings(&management, "inspect", None).unwrap();
+    assert_eq!(updated["provider_details"]["demo"]["auth"], "none");
+    assert_eq!(
+        updated["provider_details"]["demo"]["disable_strict_tools"],
+        true
+    );
+    let on_disk: Value = serde_yaml_ng::from_slice(&fs::read(&models).unwrap()).unwrap();
+    assert_eq!(on_disk["providers"]["demo"]["apiKey"], "synthetic-only");
+    assert_eq!(on_disk["providers"]["demo"]["models"][0]["id"], "fixture");
     let before = fs::read(&models).unwrap();
     assert!(profile_settings(&management, "config", Some(provider(json!({"models":42})))).is_err());
     assert_eq!(fs::read(&models).unwrap(), before);
     profile_settings(&management, "config", Some(provider(Value::Null))).unwrap();
     assert!(profile_settings(&management, "resource", Some(json!({"scope":"project"}))).is_err());
     assert!(!temp.path().join(".omp").exists());
+}
+
+#[test]
+fn provider_details_exclude_secret_fields_and_endpoint_components() {
+    let summary = provider_details(&json!({
+        "baseUrl":"https://fixture-user:fixture-password@example.test:8443/fixture-path?key=fixture-query#fixture-fragment",
+        "apiKey":"!fixture-command", "headers":{"Authorization":"fixture-header"},
+        "api":"openai-completions", "auth":"oauth", "disableStrictTools":false,
+        "models":[{"id":"demo","headers":{"Authorization":"fixture-model-secret"}}]
+    }));
+    assert_eq!(summary["endpoint_origin"], "https://example.test:8443");
+    assert_eq!(summary["api_key_configured"], true);
+    assert_eq!(summary["auth"], "oauth");
+    assert_eq!(summary["model_ids"], json!(["demo"]));
+    assert!(!summary.to_string().contains("fixture-"));
 }

@@ -748,6 +748,39 @@ fn marketplace_catalog_installs_a_qualified_plugin_without_a_checkout() {
 }
 
 #[test]
+fn existing_provider_shows_configured_fields_and_writes_only_the_change() {
+    let (mut app, requests) = fixture(egui::Context::default(), "empty", state::Theme::Light);
+    app.hello = None;
+    click(&mut app, "Settings");
+    frame(&mut app, vec![]);
+    let id = requests
+        .try_iter()
+        .find_map(|r| match r {
+            Request::ProfileSettings { id, edit: None, .. } => Some(id),
+            _ => None,
+        })
+        .unwrap();
+    app.apply_management(id, Ok(json!({
+        "providers":["fixture"],
+        "provider_details":{"fixture":{"api":"openai-completions","auth":"apiKey",
+            "endpoint_origin":"https://example.test","api_key_configured":true,"model_ids":["fixture-model"]}}
+    })));
+    click(&mut app, "Providers");
+    click(&mut app, "Edit");
+    let output = frame(&mut app, vec![]);
+    assert!(label(&output, "Configured models · fixture-model").is_some());
+    assert!(label(&output, "https://example.test").is_some());
+    click(&mut app, "Keep · API key");
+    click(&mut app, "None");
+    click(&mut app, "Review save");
+    click(&mut app, "Confirm and apply");
+    assert!(requests.try_iter().any(
+        |r| matches!(r, Request::ProfileSettings {route:"config", edit:Some(body), ..}
+        if body["key"] == "fixture" && body["value"] == json!({"auth":"none"}))
+    ));
+}
+
+#[test]
 fn footer_rows_accept_clicks_at_the_far_edge_of_the_narrowest_sidebar() {
     let (mut app, _requests) = fixture(egui::Context::default(), "discussion", state::Theme::Light);
     app.local.view.navigator_width = 175.0;

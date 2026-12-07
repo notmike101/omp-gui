@@ -34,6 +34,23 @@ const SKILL_ACTIONS: &[(&str, &str)] = &[
     ("skill_update", "Update"),
     ("skill_uninstall", "Uninstall"),
 ];
+const PROVIDER_PROTOCOLS: &[&str] = &[
+    "openai-completions",
+    "openai-responses",
+    "openai-codex-responses",
+    "azure-openai-responses",
+    "anthropic-messages",
+    "bedrock-converse-stream",
+    "google-generative-ai",
+    "google-vertex",
+    "openrouter-decisions",
+    "openai-decisions",
+    "google-decisions",
+    "workers-ai-systemone",
+    "liquid-systemone",
+    "nace-systemone",
+    "typesafe",
+];
 const PLUGIN_ACTIONS: &[(&str, &str)] = &[
     ("install", "Install"),
     ("link", "Link"),
@@ -124,6 +141,8 @@ struct Draft {
     key: String,
     value: String,
     provider_fields: [String; 3],
+    provider_details: Option<Value>,
+    provider_options: [String; 3],
     plugin_option: String,
     plugin_schema: Value,
     revision: Option<String>,
@@ -138,6 +157,8 @@ impl Draft {
             key: key.into(),
             value: String::new(),
             provider_fields: Default::default(),
+            provider_details: None,
+            provider_options: Default::default(),
             plugin_option: String::new(),
             plugin_schema: Value::Null,
             revision: None,
@@ -212,6 +233,20 @@ impl Draft {
                     {
                         if !text.trim().is_empty() {
                             fields.insert(key.into(), json!(text.trim()));
+                        }
+                    }
+                    for (key, value) in ["auth", "authHeader", "disableStrictTools"]
+                        .into_iter()
+                        .zip(&self.provider_options)
+                    {
+                        match value.as_str() {
+                            "" => {}
+                            "true" | "false" => {
+                                fields.insert(key.into(), json!(value == "true"));
+                            }
+                            _ => {
+                                fields.insert(key.into(), json!(value));
+                            }
                         }
                     }
                     if fields.is_empty() {
@@ -321,7 +356,7 @@ pub(super) struct ManagementWindow {
 
 enum Operation {
     Inspect,
-    Read(Draft),
+    Read(Box<Draft>),
     Write(Write),
 }
 
@@ -408,7 +443,7 @@ impl ManagementWindow {
                     .map(|resource| {
                         draft.value = resource.content;
                         draft.revision = Some(resource.revision);
-                        self.draft = Some(draft);
+                        self.draft = Some(*draft);
                     })
                     .map_err(|_| "The host returned an invalid resource.".into())
             }
@@ -564,7 +599,7 @@ impl ManagementWindow {
                                 draft.scope = "user".into();
                             }
                             if read {
-                                next = Some(Operation::Read(draft));
+                                next = Some(Operation::Read(Box::new(draft)));
                             } else {
                                 self.draft = Some(draft);
                             }
@@ -813,7 +848,7 @@ fn edit(ui: &mut egui::Ui, draft: &mut Draft, has_project: bool) -> Option<Edit>
         Tab::Plugins => "Target",
     };
     ui.label(key_label);
-    if existing_resource || declared_option {
+    if existing_resource || declared_option || draft.provider_details.is_some() {
         ui.monospace(&draft.key);
     } else {
         ui.add(TextEdit::singleline(&mut draft.key).desired_width(f32::INFINITY));
@@ -830,33 +865,100 @@ fn edit(ui: &mut egui::Ui, draft: &mut Draft, has_project: bool) -> Option<Edit>
             );
         }
         Tab::Providers => {
-            for ((label, hint), field) in [
-                ("Base URL", "https://example.com/v1"),
-                ("API protocol", "openai-completions"),
-                ("API key or environment variable", "MY_API_KEY"),
+            let details = draft.provider_details.as_ref().unwrap_or(&Value::Null);
+            let endpoint_hint = details["endpoint_origin"].as_str().unwrap_or_else(|| {
+                if details["endpoint_configured"] == true {
+                    "Configured endpoint · enter replacement"
+                } else {
+                    "https://example.com/v1"
+                }
+            });
+            let [endpoint, protocol, api_key] = &mut draft.provider_fields;
+            ui.label("Base URL");
+            ui.add(
+                TextEdit::singleline(endpoint)
+                    .desired_width(f32::INFINITY)
+                    .hint_text(endpoint_hint),
+            );
+            if details["endpoint_origin"].is_string() {
+                ui.weak("The endpoint preview shows its origin. Enter the full URL to replace it.");
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.label("API protocol");
+                let keep = format!(
+                    "Keep · {}",
+                    details["api"].as_str().unwrap_or("Provider default")
+                );
+                let mut choices = vec![("", keep.as_str())];
+                choices.extend(PROVIDER_PROTOCOLS.iter().map(|api| (*api, *api)));
+                select(ui, "provider-protocol", protocol, &choices);
+            });
+            ui.label("API key or environment variable");
+            ui.add(
+                TextEdit::singleline(api_key)
+                    .desired_width(f32::INFINITY)
+                    .password(true)
+                    .hint_text(if details["api_key_configured"] == true {
+                        "Configured · enter replacement"
+                    } else {
+                        "MY_API_KEY"
+                    }),
+            );
+            let defaults = [("true", "On"), ("false", "Off")];
+            let auth = [("apiKey", "API key"), ("oauth", "OAuth"), ("none", "None")];
+            for ((key, label, options), value) in [
+                ("auth", "Authentication", auth.as_slice()),
+                (
+                    "auth_header",
+                    "Send authentication header",
+                    defaults.as_slice(),
+                ),
+                (
+                    "disable_strict_tools",
+                    "Disable strict tool schemas",
+                    defaults.as_slice(),
+                ),
             ]
             .into_iter()
-            .zip(&mut draft.provider_fields)
+            .zip(&mut draft.provider_options)
             {
-                ui.label(label);
-                ui.add(
-                    TextEdit::singleline(field)
-                        .desired_width(f32::INFINITY)
-                        .password(label.starts_with("API key"))
-                        .hint_text(hint),
-                );
+                let current = if let Some(on) = details[key].as_bool() {
+                    if on { "On" } else { "Off" }
+                } else {
+                    match details[key].as_str() {
+                        Some("apiKey") => "API key",
+                        Some("oauth") => "OAuth",
+                        Some("none") => "None",
+                        _ => "Provider default",
+                    }
+                };
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(label);
+                    let keep = format!("Keep · {current}");
+                    let mut choices = vec![("", keep.as_str())];
+                    choices.extend_from_slice(options);
+                    select(ui, key, value, &choices);
+                });
             }
-            ui.label("Additional fields (JSON)");
-            ui.add(
-                TextEdit::multiline(&mut draft.value)
-                    .code_editor()
-                    .desired_rows(4)
-                    .desired_width(f32::INFINITY)
-                    .hint_text(r#"{"models":[{"id":"model-id","name":"Model"}]}"#),
-            );
-            ui.weak(
-                "Leave fields blank to keep them. Use null in the JSON object to clear a field.",
-            );
+            if let Some(discovery) = details["discovery"].as_str() {
+                ui.label(format!("Model discovery · {discovery}"));
+            }
+            let models: Vec<_> = items(&details["model_ids"])
+                .filter_map(Value::as_str)
+                .collect();
+            if !models.is_empty() {
+                ui.weak(format!("Configured models · {}", models.join(", ")));
+            }
+            egui::CollapsingHeader::new("Additional fields (JSON)").show(ui, |ui| {
+                ui.add(
+                    TextEdit::multiline(&mut draft.value)
+                        .code_editor()
+                        .desired_rows(4)
+                        .desired_width(f32::INFINITY)
+                        .hint_text(r#"{"models":[{"id":"model-id","name":"Model"}]}"#),
+                );
+                ui.weak("Omit a field to keep its value. Use null to clear it.");
+            });
         }
         Tab::Mcp if !policy => {
             ui.label("JSON patch. Omitted fields are kept. Set a field to null to clear it.");
@@ -1244,11 +1346,15 @@ fn inventory(
         Tab::Settings => unreachable!("settings render their own controls"),
         Tab::Providers => {
             for name in items(&data["providers"]).filter_map(Value::as_str) {
-                row(
-                    name,
-                    "Global provider definition",
-                    Some(Draft::new(tab, "user", kind, name)),
-                );
+                let details = &data["provider_details"][name];
+                let summary = [details["api"].as_str(), details["endpoint_origin"].as_str()]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                let mut draft = Draft::new(tab, "user", kind, name);
+                draft.provider_details = Some(details.clone());
+                row(name, &summary, Some(draft));
             }
         }
         Tab::Roles => {
@@ -1587,7 +1693,7 @@ mod tests {
             ..ManagementWindow::default()
         };
         let draft = Draft::new(Tab::Resources, "project", "skill", "demo");
-        window.send(&worker, Operation::Read(draft));
+        window.send(&worker, Operation::Read(Box::new(draft)));
         let Request::Http {
             reply: Reply::Management(id),
             query,
