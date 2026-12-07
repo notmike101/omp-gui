@@ -892,7 +892,9 @@ fn rpc(action: &Action) -> Result<Value> {
         | "get_thinking_levels"
         | "get_available_thinking_levels"
         | "get_tree"
-        | "get_subagents" => &[],
+        | "get_subagents"
+        | "get_agents" => &[],
+        "set_agent" => &["name", "property", "value"],
         "get_messages_page" => &["cursor", "limit"],
         "get_entries" => &["since"],
         "fork" | "navigate_tree" => &["entryId"],
@@ -1138,6 +1140,12 @@ pub(super) async fn action(
         return Err(ApiError(
             StatusCode::FORBIDDEN,
             "Manage vibe mode on the workstation".into(),
+        ));
+    }
+    if input.action == "set_agent" && remote.is_some() {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Manage agent settings on the workstation".into(),
         ));
     }
     if input.action == "delete_session" && remote.is_some() {

@@ -13,7 +13,7 @@ The desktop plan-review dialog (`src/desktop/view.rs`, companion `src/modes/rpc/
 - Context choice: execute with fresh, compacted, or cancelled context (`contextChoices`). "Approve and keep context" is disabled while the selected tier's context window cannot hold the current usage.
 - Pause/resume/discard: `set_plan_mode` with `enabled: false` pauses an active plan (`planPaused` in state and the desktop transcript); enabling again resumes; a second disable discards. The desktop transcript shows a "Plan paused" badge with a **Discard** button for that second disable. Goal create/replace/guide operations are blocked while a plan is enabled or paused.
 - Deferred execution: execution runs after the planning turn settles (`#afterTurn`), matching the TUI's post-turn handoff.
-- Plan review annotations: notes anchor to selected plan text or to the line under a collapsed cursor (the TUI review's line annotations); sections can be marked for removal ("Remove sections"). Refine/Save merge notes and removals into the TUI's feedback format (`Refinement feedback on the plan:` with `## section`, `> "quote"` / `> Line: ...`, `- note`, fenced multi-line notes). Notes are keyed by the plan's save path (they survive refine → re-review of the same path) and are cleared when a decision leaves the dialog.
+- Plan review annotations: notes anchor to selected plan text or to the line under a collapsed cursor (the TUI review's line annotations); sections can be marked for removal ("Remove sections"). Refine/Save merge notes and removals into the TUI's feedback format (`Refinement feedback on the plan:` with `## section`, `> "quote"` / `> Line: ...`, `- note`, fenced multi-line notes). Notes are keyed by the plan's save path: refine re-anchors them against the refined plan — a note survives when its quote or line still occurs, and is dropped when it no longer does — while approve/execute/compact clear them.
 - Session-name seeding: the companion seeds the session name from the plan title (`humanizePlanTitle`); set `PI_NO_TITLE` to opt out.
 
 Verified by `tests/mcp_e2e.py` against a synthetic provider: tier assertion (`default`/`slow` from `modelRoles`), execute-with-role switching the active model, inline edit reaching the plan file, and pause/resume/discard transitions.
@@ -31,7 +31,7 @@ Verified by `tests/mcp_e2e.py --vibes` against a synthetic provider: the plan ga
 ## Slash-command coverage
 
 - Modes: security **N** (Settings), settings **N**, setup **N** (Providers), plan **N** (plan review dialog), plan-review **N**, vibe **N** (worker-director toggle), goal **N** (goals dialog), guided-goal **N** (guided-goal button), loop **P**, queue **P**, model/switch/fast/ultrafast/slow/skillful/extended-context/computer/ratchet/prewalk/modelpreset/effort **P**.
-- Session: todo/session/jobs/usage/stats/changelog/tools/context/hub **P**, hotkeys **N** (native hotkeys sheet), extensions **N** (native extension views + passthrough), agents **N** (subagents panel), git **P** (native Git review button), local/branch/fork/tree/login/logout **P**, mcp **N** (management MCP kinds).
+- Session: todo/session/jobs/usage/stats/changelog/tools/context/hub **P**, hotkeys **N** (native hotkeys sheet), extensions **N** (native extension views + passthrough), agents **N** (subagents panel + native `/agents` hub sheet), git **P** (native Git review button), local/branch/fork/tree/login/logout **P**, mcp **N** (management MCP kinds).
 - Collab: advisor/export/trace/dump/share/collab/join/leave **P**.
 - Control: force/live/record/pause/forget-approvals **P**, quit **N** (window close).
 - Lifecycle: ssh **P**, new/clear/resume **N** (desktop owns sessions; excluded from passthrough), delete **P**, compact/shake/handoff **P**.
@@ -42,10 +42,8 @@ Passthrough mechanics: `src/host/session.rs` fetches `get_available_commands` fr
 
 ## Settings, overrides, plugins, skills, providers
 
-Covered natively. The Settings tab reads the full OMP settings registry (659 keys) with global `%USERPROFILE%\.omp\agent\config.yml` and per-checkout project override (`docs/desktop-management.md`). Providers (15 protocols), Resources (13 kinds), Plugins (13 actions) and Roles (15) are native. The CLI flag tables are the argv surface, not a config screen.
+Covered natively. The Settings tab reads the full OMP settings registry (659 keys) with global `%USERPROFILE%\.omp\agent\config.yml` and per-checkout project override (`docs/desktop-management.md`). Providers (15 protocols), Resources (13 kinds), Plugins (13 actions) and Roles (15) are native. The `/agents` hub is a native sheet: it lists every discovered agent with its enabled state and model/prewalk/advisor overrides, edited as raw text and persisted through the companion's `set_agent`; the TUI's scope sidebar, model browser and AI-create flow are not reproduced. The CLI flag tables are the argv surface, not a config screen.
 
 ## Gaps and known deviations
 
-1. Agents hub per-agent editing — the TUI's `/agents` hub edits per-agent model, prewalk, advisor and account-pool overrides in a dedicated editor. The desktop exposes the same keys (`task.disabledAgents`, `task.agentModelOverrides`, `task.agentPrewalk`, `task.agentAdvisor`, …) in the Settings tab's effective registry — they are protocol-default entries with no `ui:` block, so the TUI settings screen does not surface them either — but has no dedicated per-agent editor. Subagent observation is native.
-2. Plan annotation re-anchoring — the TUI keeps per-path annotation state and re-anchors notes against the refined plan; the desktop keys notes by save path but clears them when a decision leaves the dialog.
-3. Role-tier execution switching (applying the selected role's model after execution) is companion behavior kept for RPC parity; the TUI has no separate RPC concept for it.
+1. Role-tier execution switching (applying the selected role's model after execution) is companion behavior kept for RPC parity; the TUI has no separate RPC concept for it.

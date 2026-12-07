@@ -46,6 +46,7 @@ impl Desktop {
         self.session_usage_window(ui.ctx());
         self.model_picker_window(ui.ctx());
         self.hotkeys_window(ui.ctx());
+        self.agents_window(ui.ctx());
         self.terminal_stop_confirmation(ui.ctx());
         self.terminals.show_screen_text(ui.ctx());
     }
@@ -2399,10 +2400,20 @@ impl Desktop {
                         if let Some(notice) = options["notice"].as_str() {
                             ui.label(notice);
                         }
-                        if self.plan_text.0 != id {
-                            self.plan_text = (id.to_owned(), message.to_owned(), message.to_owned());
-                        }
                         let save_path = field(options, "savePath");
+                        if self.plan_text.0 != id {
+                            // A refine lands as a new dialog for the same plan: keep the
+                            // retained notes and re-anchor them against the refined text
+                            // (the TUI review's #restore). Section removals do not survive
+                            // the review (the TUI's annotation state excludes them).
+                            let reanchor =
+                                self.plan_notes.0 == save_path && !self.plan_notes.1.is_empty();
+                            self.plan_text = (id.to_owned(), message.to_owned(), message.to_owned());
+                            if reanchor {
+                                reanchor_plan_notes(&mut self.plan_notes.1, &self.plan_text.2);
+                                self.plan_deleted.clear();
+                            }
+                        }
                         if self.plan_notes.0 != save_path {
                             self.plan_notes = (save_path.to_owned(), Vec::new());
                             self.plan_note_draft = String::new();
@@ -2605,7 +2616,6 @@ impl Desktop {
                                     refine["content"] = json!(content);
                                 }
                                 response = Some(json!({"data": refine}));
-                                self.clear_plan_annotations();
                             }
                             if ui.button("Decline").clicked() {
                                 response = Some(json!({"confirmed":false}));
@@ -3234,10 +3244,29 @@ fn line_at(text: &str, byte: usize) -> &str {
     &text[start..end]
 }
 
+/// Re-anchor retained notes against a refined plan (the TUI review's
+/// `#restore`): a quote survives when the refined plan still contains it and
+/// a line note when a line still matches its context (equality or either
+/// containing the other); the rest are dropped.
+fn reanchor_plan_notes(notes: &mut Vec<(PlanNoteTarget, String)>, plan: &str) {
+    notes.retain(|(target, _)| match target {
+        PlanNoteTarget::Quote(quote) => plan.contains(quote.as_str()),
+        PlanNoteTarget::Line(context) => {
+            let want = quote_line(context);
+            !want.is_empty()
+                && plan.lines().any(|line| {
+                    let text = quote_line(line);
+                    !text.is_empty()
+                        && (text == want || text.contains(&want) || want.contains(&text))
+                })
+        }
+    });
+}
+
 impl Desktop {
-    /// Annotations are consumed when a decision leaves the dialog: the next
-    /// review of the same plan starts fresh. (The TUI re-anchors its state
-    /// against the new plan instead; the desktop has no re-anchoring.)
+    /// Annotations are consumed when an approve/execute/compact decision
+    /// leaves the dialog; Refine re-anchors them against the refined plan
+    /// instead (the TUI review's `#restore`).
     fn clear_plan_annotations(&mut self) {
         self.plan_notes.1.clear();
         self.plan_target = None;
@@ -3464,6 +3493,43 @@ mod tests {
         assert_eq!(line_at(text, 0), "alpha");
         assert_eq!(line_at(text, text.find('\n').unwrap() + 1), "beta");
         assert_eq!(line_at(text, text.len()), "gamma");
+    }
+
+    #[test]
+    fn reanchor_keeps_surviving_targets_and_drops_stale_ones() {
+        let mut notes = vec![
+            (
+                PlanNoteTarget::Quote("Do the thing.".to_owned()),
+                "keep me".to_owned(),
+            ),
+            (
+                PlanNoteTarget::Quote("gone now".to_owned()),
+                "drop me".to_owned(),
+            ),
+            (
+                PlanNoteTarget::Line("1. First".to_owned()),
+                "line keep".to_owned(),
+            ),
+            (
+                PlanNoteTarget::Line("old line".to_owned()),
+                "line drop".to_owned(),
+            ),
+        ];
+        reanchor_plan_notes(
+            &mut notes,
+            "# Goal\nDo the thing.\n\n## Steps\n1. First, then\n",
+        );
+        let kept: Vec<(String, String)> = notes
+            .iter()
+            .map(|(target, note)| (target_anchor(target), note.clone()))
+            .collect();
+        assert_eq!(
+            kept,
+            vec![
+                ("Do the thing.".to_owned(), "keep me".to_owned()),
+                ("1. First".to_owned(), "line keep".to_owned())
+            ],
+        );
     }
 
     #[test]

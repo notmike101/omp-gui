@@ -1,3 +1,4 @@
+mod agents;
 mod api;
 mod dialogs;
 mod extension_custom;
@@ -134,6 +135,7 @@ struct Desktop {
     palette: palette::Palette,
     model_picker: Option<model_picker::Picker>,
     hotkeys: Option<hotkeys::HotkeySheet>,
+    agents: Option<agents::AgentsSheet>,
     focus_composer: bool,
     history: history::History,
     pending: HashMap<String, (String, Draft)>,
@@ -245,6 +247,7 @@ impl Desktop {
             palette: Default::default(),
             model_picker: None,
             hotkeys: None,
+            agents: None,
             focus_composer: false,
             history: Default::default(),
             hello: None,
@@ -619,6 +622,16 @@ impl Desktop {
             self.drafts_dirty = true;
             return;
         }
+        if command.0 == "/agents" {
+            if !args.is_empty() || !images.is_empty() {
+                self.error = Some("Run /agents on its own.".into());
+                return;
+            }
+            self.open_agents(session);
+            self.local.drafts.remove(session);
+            self.drafts_dirty = true;
+            return;
+        }
         if command.0 == "/resume" {
             let opened = match args {
                 "@claude" => self.browse_foreign_history("claude"),
@@ -862,6 +875,9 @@ impl Desktop {
                             picker.event(&session, &event.event);
                         }
                         if let Some(sheet) = &mut self.hotkeys {
+                            sheet.event(&session, &event.event);
+                        }
+                        if let Some(sheet) = &mut self.agents {
                             sheet.event(&session, &event.event);
                         }
                         if let Some(usage) = &mut self.session_usage {
