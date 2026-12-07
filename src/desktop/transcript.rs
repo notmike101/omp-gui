@@ -88,6 +88,9 @@ impl Transcript {
             "response" if event["command"] != "get_messages_page" => self.response(&event),
             "available_commands_update" => self.load_commands(&event),
             "goal_updated" => self.goal = super::goals::Goal::from_value(&event["goal"]),
+            "notice" if event["source"] == "plan-mode" => {
+                self.notice = event["message"].as_str().map(str::to_owned);
+            }
             "loop_update" => {
                 self.apply_loop_state(&event);
                 if let Some(message) = event["message"].as_str() {

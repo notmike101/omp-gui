@@ -2396,6 +2396,14 @@ impl Desktop {
                             if ui.button("Approve and keep context").clicked() {
                                 response = Some(json!({"confirmed":true}));
                             }
+                            if options["contextChoices"] == true {
+                                if ui.button("Approve and execute").clicked() {
+                                    response = Some(json!({"data":{"action":"execute"}}));
+                                }
+                                if ui.button("Approve and compact context").clicked() {
+                                    response = Some(json!({"data":{"action":"compact"}}));
+                                }
+                            }
                             if ui.add_enabled(!self.dialog_value.1.trim().is_empty(), egui::Button::new("Refine plan")).clicked() {
                                 response = Some(json!({"data":{"action":"refine","feedback":self.dialog_value.1}}));
                             }

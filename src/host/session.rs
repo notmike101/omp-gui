@@ -1500,6 +1500,9 @@ fn validate_dialog(pending: &Value, data: &Map<String, Value>) -> Result<()> {
             .filter(|text| text.len() <= 8192);
         let fields = answer.as_object().map_or(0, Map::len);
         let valid = match (answer["action"].as_str(), feedback) {
+            (Some("execute" | "compact"), None) => {
+                fields == 1 && pending["planOptions"]["contextChoices"] == true
+            }
             (Some("refine"), Some(text)) => fields == 2 && !text.trim().is_empty(),
             (Some("save"), Some(_)) => {
                 fields == 3

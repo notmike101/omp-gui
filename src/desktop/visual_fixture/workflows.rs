@@ -136,12 +136,14 @@ fn plan_mode_routes_the_slash_command_and_requires_an_answer() {
     transcript.dialogs.push_back(json!({
         "id":"plan-review","method":"confirm","planReview":true,
         "title":"Review plan","message":"# Synthetic plan\n\n".repeat(32),
-        "planOptions":{"savePath":"SYNTHETIC_PLAN.md","feedback":"Add test coverage"}
+        "planOptions":{"savePath":"SYNTHETIC_PLAN.md","feedback":"Add test coverage","contextChoices":true}
     }));
     frame(&mut app, vec![]);
     let output = frame(&mut app, vec![]);
     assert!(label(&output, "Plan mode").is_some());
     assert!(label(&output, "Approve and keep context").is_some());
+    assert!(label(&output, "Approve and execute").is_some());
+    assert!(label(&output, "Approve and compact context").is_some());
     assert!(label(&output, "Copy plan").is_some());
     assert!(label(&output, "Save plan").is_some());
     assert!(requests.try_iter().all(|request| !matches!(request,

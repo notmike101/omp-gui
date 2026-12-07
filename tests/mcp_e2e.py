@@ -146,17 +146,24 @@ class EchoModel(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         assert self.path == "/v1/chat/completions" and body["model"] == "fixture-model"
-        session_turn = any(
-            message["role"] == "user" and PROMPT in json.dumps(message["content"])
-            for message in body["messages"]
-        )
         last_user = next((message["content"] for message in reversed(body["messages"])
                           if message["role"] == "user"), None)
         last_user_text = json.dumps(last_user)
+        session_turn = PROMPT in last_user_text
         looping = next((marker for marker in (LOOP_COUNTED, LOOP_GATED, LOOP_REARMED, LOOP_DURATION,
                                               LOOP_SKILL, LOOP_BUILTIN)
                         if marker in last_user_text), None)
-        if getattr(self.server, "plan_fixture", False):
+        if getattr(self.server, "plan_fixture", False) and "Plan approved." in last_user_text and "<plan path=" in last_user_text:
+            self.server.plan_execution_inputs.append(json.dumps(body["messages"]))
+            delta, reason = {"role": "assistant", "content": "Synthetic approved plan executed."}, "stop"
+        elif getattr(self.server, "plan_fixture", False) and "<conversation>" in last_user_text:
+            if (gate := getattr(self.server, "plan_compaction_gate", None)) is not None:
+                arrived, release = gate
+                arrived.set()
+                assert release.wait(20), "Synthetic plan compaction fixture did not release the model"
+                return
+            delta, reason = {"role": "assistant", "content": "Synthetic plan context summary."}, "stop"
+        elif getattr(self.server, "plan_fixture", False):
             names = {tool["function"]["name"] for tool in body.get("tools", [])}
             messages = body["messages"]
             prompt = self.server.plan_fixture
@@ -973,6 +980,72 @@ def run(host_exe, omp, root, model, live_lifecycle, oauth, goals, plans):
                 assert not (project / "fixture-plan-guard.txt").exists()
             model.plan_fixture = False
             print("Native plan review blocked agent checkout writes, restored after detach, saved without overwriting, delivered refinement, and resumed the same session on approval", flush=True)
+            main_base = base
+            assert host.request(route + "/config", {
+                "scope": "project", "kind": "setting", "key": "compaction.keepRecentTokens", "value": 1, "confirmed": True,
+            }) == {"ok": True}
+            for mode in ("execute", "compact", "compact-cancel"):
+                context_session = host.request("/v1/sessions", {
+                    **ids, "name": f"Plan {mode} fixture", "model": "fixture/fixture-model",
+                })
+                base = f"/v1/sessions/{context_session['id']}"
+                seed_id = action("prompt", {"message": LOOP_CONTEXT_SEED})
+                wait_for(lambda: find_event(lambda event: event.get("type") == "prompt_result"
+                                            and event.get("id") == seed_id and event.get("status") == "completed"),
+                         "context seed to settle")
+                before = state()
+                assert engine_reply("set_plan_mode", {"enabled": True}) == {"enabled": True}
+                model.plan_execution_inputs = []
+                model.plan_fixture = f"Synthetic plan mode request {mode}"
+                action("prompt", {"message": model.plan_fixture})
+                review = wait_for(pending_plan, f"plan review for {mode}")
+                assert review["planOptions"]["contextChoices"]
+                assert not model.plan_execution_inputs
+                if mode == "compact-cancel":
+                    arrived, release = threading.Event(), threading.Event()
+                    model.plan_compaction_gate = arrived, release
+                    try:
+                        action("extension_ui_response", {"id": review["id"], "data": {"action": "compact"}})
+                        assert arrived.wait(15), "Approved plan did not start compaction"
+                        engine_reply("abort", {})
+                    finally:
+                        release.set()
+                        model.plan_compaction_gate = None
+                    after = wait_for(lambda: (current := state())["isSettled"] and current, "cancelled plan execution to settle")
+                    assert not model.plan_execution_inputs
+                    assert after["planMode"] is True and after["sessionId"] == before["sessionId"], after
+                    assert host.request(base + "/detach", {})["detached"]
+                    model.plan_fixture = False
+                    print("Stopping plan compaction preserved the planning session and skipped execution", flush=True)
+                    continue
+                action("extension_ui_response", {"id": review["id"], "data": {"action": mode}})
+                execution = wait_for(lambda: find_event(lambda event: (
+                    event.get("type") == "message_end" and "Synthetic approved plan executed." in json.dumps(event)
+                ) or (
+                    event.get("type") == "notice" and event.get("source") == "plan-mode"
+                )), f"approved plan execution ({mode})")
+                assert execution["type"] == "message_end", execution
+                wait_for(lambda: host.request(base + "/events")["status"] == "idle", "the execution to settle")
+                after = state()
+                [executed] = model.plan_execution_inputs
+                assert "Inspect the fixture." in executed and LOOP_CONTEXT_SEED not in executed
+                assert after["planMode"] is False
+                assert (after["sessionId"] != before["sessionId"]) == (mode == "execute"), after
+                if mode == "execute":
+                    assert find_event(lambda event: event.get("command") == "new_session" and event.get("success"))
+                    assert LOOP_CONTEXT_SEED in Path(before["sessionFile"]).read_text(encoding="utf-8")
+                    assert any(path.read_text(encoding="utf-8") == review["message"]
+                               for path in root.rglob("fixture-plan.md") if after["sessionId"] in str(path))
+                else:
+                    assert "Synthetic plan context summary." in executed
+                    assert find_event(lambda event: event.get("type") == "manual_compaction_end" and event.get("result"))
+                assert host.request(base + "/detach", {})["detached"]
+                model.plan_fixture = False
+                print(f"Approved plan executed with {mode} context and a verified provider payload", flush=True)
+            base = main_base
+            assert host.request(route + "/config", {
+                "scope": "project", "kind": "setting", "key": "compaction.keepRecentTokens", "value": None, "confirmed": True,
+            }) == {"ok": True}
         if goals:
             goal_lifecycle(host, base, model, engine_reply, state)
             if host.request(base + "/events")["goal_editing"]:
