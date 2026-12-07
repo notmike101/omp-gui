@@ -90,6 +90,11 @@ enum Form {
     ClearContext {
         session: String,
     },
+    DeleteSession {
+        session: String,
+        session_id: String,
+        submitted: Option<state::Draft>,
+    },
     McpConnection {
         session: String,
         server: String,
@@ -554,6 +559,14 @@ impl Desktop {
             .map(|image| json!({"type":"image","data":image.data,"mimeType":image.mime}))
             .collect();
         let text = draft.text.trim();
+        if omp_gui::host::is_session_delete_command(text) {
+            if images.is_empty() {
+                self.open_delete_session(session, Some(draft));
+            } else {
+                self.error = Some("Remove attachments before running this session command.".into());
+            }
+            return;
+        }
         let command = text.split_once(char::is_whitespace).unwrap_or((text, ""));
         let args = command.1.trim();
         if matches!(command.0, "/new" | "/clear" | "/fresh" | "/resume") && !images.is_empty() {
@@ -751,6 +764,7 @@ impl Desktop {
                 transcript.goal_editing = page.goal_editing;
                 transcript.guided_goal = page.guided_goal;
                 transcript.loop_supported = page.loop_supported;
+                transcript.deletable_session_id = page.deletable_session_id;
                 if !page.attached {
                     transcript.repeat_loop = None;
                 }

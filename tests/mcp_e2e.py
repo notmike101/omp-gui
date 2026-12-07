@@ -834,6 +834,33 @@ def run(host_exe, omp, root, model, live_lifecycle, oauth, goals):
         assert any(candidate["id"] == state_after_clear["sessionId"]
                    and Path(candidate["path"]) == Path(state_after_clear["sessionFile"])
                    for candidate in previous)
+        rejects(400, lambda: host.request(base + "/actions", {
+            "id": str(uuid.uuid4()), "action": "prompt", "data": {"message": "/session:DeLeTe"},
+        }))
+        if live_lifecycle:
+            wait_for(lambda: host.request(base + "/events").get("deletable_session_id") == fresh["sessionId"],
+                     "known saved OMP deletion target")
+            assert engine_reply("loop", {"op": "toggle", "args": "1 /session delete"})["status"] == "paused"
+            engine_reply("loop", {"op": "disable"})
+            assert Path(fresh["sessionFile"]).exists(), fresh["sessionFile"]
+            for status, target, confirmed in [(400, fresh["sessionId"], False),
+                                               (409, state_after_clear["sessionId"], True)]:
+                rejects(status, lambda: host.request(base + "/actions", {
+                    "id": str(uuid.uuid4()), "action": "delete_session",
+                    "data": {"sessionId": target, "confirmed": confirmed},
+                }))
+            deleted = engine_reply("delete_session", {"sessionId": fresh["sessionId"], "confirmed": True})
+            assert deleted == {"cancelled": False, "deleted": True}, deleted
+            successor = state()
+            assert successor["sessionId"] != fresh["sessionId"] and successor["sessionFile"] != fresh["sessionFile"]
+            assert not Path(fresh["sessionFile"]).exists()
+            assert "Fixture echo verified." in Path(state_after_clear["sessionFile"]).read_text(encoding="utf-8")
+            print("Native Delete removed only the confirmed OMP history and bound the desktop chat to its successor", flush=True)
+        else:
+            rejects(409, lambda: host.request(base + "/actions", {
+                "id": str(uuid.uuid4()), "action": "delete_session",
+                "data": {"sessionId": fresh["sessionId"], "confirmed": True},
+            }))
         assert host.request(base + "/detach", {})["detached"]
         assert host.request(base + "/saved-history", {"limit": 32})["messages"] == []
         print("Native New starts an empty OMP conversation while preserving the previous saved history", flush=True)

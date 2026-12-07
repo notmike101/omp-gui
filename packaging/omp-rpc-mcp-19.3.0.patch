@@ -16,7 +16,7 @@
  	type ExtensionUIContext,
  	type ExtensionUIDialogOptions,
  	type ExtensionUISelectItem,
-@@ -61,7 +64,8 @@
+@@ -61,13 +64,15 @@
  import type { AgentSessionHandle } from "../../session/agent-session-handle";
  import { disposeLocalMcpHost } from "../../mcp/host/local";
  import type { MCPManager } from "../../mcp/manager";
@@ -26,7 +26,14 @@
  import type { RestoredQueuedMessage } from "../../session/agent-session-types";
  import { CACHE_WARMING_MODES } from "../../session/cache-warmer";
  import { findMostRecentNonEmptySession, findRecentSessionContinuation } from "../../session/session-listing";
-@@ -81,7 +85,7 @@
+ import { probeSessionLeases } from "../../session/session-storage";
+ import { SKILL_PROMPT_MESSAGE_TYPE, USER_INTERRUPT_LABEL } from "../../session/messages";
+ import { executeAcpBuiltinSlashCommand } from "../../slash-commands/acp-builtins";
++import { parseSlashCommand, parseSubcommand } from "../../slash-commands/helpers/parse";
+ import { buildAvailableSlashCommands } from "../../slash-commands/available-commands";
+ import { listLogoutAccounts, logoutCredential } from "../../slash-commands/helpers/logout";
+ import { cfgSttEnabled } from "../../stt/settings";
+@@ -81,7 +86,7 @@
  	formatPersistenceNotice,
  } from "../persistence-failure";
  import { initializeExtensions } from "../runtime-init";
@@ -35,7 +42,7 @@
  import { isRpcHostToolResult, isRpcHostToolUpdate, RpcHostToolBridge } from "./host-tools";
  import { isRpcHostUriResult, RpcHostUriBridge } from "./host-uris";
  import { MAX_RPC_FRAME_BYTES, MAX_RPC_REASSEMBLED_BYTES, RpcFrameEncoder } from "./rpc-frame";
-@@ -89,6 +93,8 @@
+@@ -89,6 +94,8 @@
  import { pageRpcMessages, RPC_MESSAGES_PAGE_BUSY_ERROR, RpcMessagesPageError } from "./rpc-messages";
  import { RpcBtwController } from "./rpc-btw";
  import { RpcGoalController } from "./rpc-goal";
@@ -44,7 +51,7 @@
  import { DEFAULT_MODEL_PICKER_LIMIT, RpcModelPicker } from "./rpc-model-picker";
  import { RpcDictationBridge, type RpcDictationControllerFactory } from "./rpc-dictation";
  import { RpcLiveBridge, type RpcLiveSessionFactory } from "./rpc-live";
-@@ -117,6 +123,7 @@
+@@ -117,6 +124,7 @@
  	RpcHostUriCancelRequest,
  	RpcHostUriRequest,
  	RpcHostUriResult,
@@ -52,7 +59,16 @@
  	RpcOpenSessionResult,
  	RpcRemoveQueuedMessageResult,
  	RpcResponse,
-@@ -342,6 +349,7 @@
+@@ -259,7 +267,7 @@
+ >;
+ 
+ export type RpcSessionChangeResult =
+-	| { type: "new_session"; data: { cancelled: boolean } }
++	| { type: "new_session"; data: { cancelled: boolean; deleted?: boolean; deletionError?: string } }
+ 	| { type: "switch_session"; data: { cancelled: boolean } }
+ 	| { type: "branch"; data: { text: string; cancelled: boolean } }
+ 	| { type: "fork"; data: { cancelled: boolean } };
+@@ -342,6 +350,7 @@
  	extensionUserMessageTracker: RpcExtensionUserMessageTracker;
  	images?: ImageContent[];
  	isCurrent?: () => boolean | Promise<boolean>;
@@ -60,7 +76,7 @@
  }): Promise<RpcSkillCommandResult | "cancelled" | null> {
  	const invocation = resolveRpcSkillInvocation(input.session, input.message);
  	if (!invocation) return null;
-@@ -362,7 +370,10 @@
+@@ -362,7 +371,10 @@
  				invocation,
  				input.streamingBehavior ?? "steer",
  				built,
@@ -72,7 +88,7 @@
  				input.images,
  			),
  		results: input.results,
-@@ -508,6 +519,7 @@
+@@ -508,6 +520,7 @@
  		command.type === "dictation_start" ||
  		command.type === "follow_up" ||
  		command.type === "steer_subagent" ||
@@ -80,7 +96,7 @@
  		command.type === "handoff"
  	) {
  		const task = (async () => {
-@@ -1568,6 +1580,7 @@
+@@ -1568,6 +1581,7 @@
  	createDictationController?: RpcDictationControllerFactory;
  	/** The session's MCP manager, so `/mcp` builtins resolve and reconnect live servers. */
  	mcpManager?: MCPManager;
@@ -88,7 +104,7 @@
  }
  
  /**
-@@ -1615,6 +1628,13 @@
+@@ -1615,6 +1629,14 @@
  			maxFrameBytes: MAX_RPC_FRAME_BYTES,
  			maxReassembledFrameBytes: MAX_RPC_REASSEMBLED_BYTES,
  			supportsBashExcludeFromContext: true,
@@ -98,11 +114,12 @@
 +			supportsGoalEditing: true,
 +			supportsGuidedGoal: true,
 +			supportsLoop: true,
++			supportsSessionDelete: true,
 +			supportsSessionDiagnostics: true,
  		}),
  	);
  	const output = (obj: RpcResponse | RpcExtensionUIRequest | object) => {
-@@ -1643,11 +1663,45 @@
+@@ -1643,11 +1665,45 @@
  	const wordPredictor = new RpcWordPredictor();
  	const btw = new RpcBtwController(session, output);
  	// A continuation abandoned while waiting leaves nothing to end the activity stretch: re-check settlement.
@@ -150,7 +167,7 @@
  		() => settleWatcher,
  	);
  	const settleWatcher = new RpcSessionSettleWatcher(session, output, goalTurnScheduled);
-@@ -1696,6 +1750,7 @@
+@@ -1696,6 +1752,7 @@
  			return await change();
  		} finally {
  			sessionChangesInProgress--;
@@ -158,7 +175,7 @@
  		}
  	};
  	const subagentRegistry = subagentEventBus ? new RpcSubagentRegistry(subagentEventBus, output) : undefined;
-@@ -1844,9 +1899,12 @@
+@@ -1844,9 +1901,12 @@
  			} as RpcExtensionUIRequest);
  		}
  
@@ -174,7 +191,7 @@
  		}
  
  		pasteToEditor(text: string): void {
-@@ -1982,6 +2040,7 @@
+@@ -1982,6 +2042,7 @@
  		},
  		onShutdown: () => {
  			shutdownState.requested = true;
@@ -182,7 +199,7 @@
  			dictationBridge.dispose();
  		},
  		trackAgentInvokingMessage: task => {
-@@ -1994,6 +2053,7 @@
+@@ -1994,6 +2055,7 @@
  	// Output all agent events as JSON; prompt results follow the frame that settled them.
  	session.subscribe(event => {
  		sessionEvents.forward(event);
@@ -190,7 +207,7 @@
  		// Before the prompt-result and settle reports: a goal continuation decided at this
  		// agent_end is scheduled (and reported as pending) before either reads settlement.
  		goalController.observe(event);
-@@ -2098,11 +2158,21 @@
+@@ -2098,11 +2160,21 @@
  	const dispatchOrderedUserInput = (
  		command: OrderedUserInput,
  		ticket: RpcPromptTicket | undefined,
@@ -214,9 +231,18 @@
  			if (!(await isCurrent())) return "cancelled";
  			let text = command.message;
  			let images = command.images;
-@@ -2117,11 +2187,15 @@
+@@ -2116,12 +2188,24 @@
+ 			}
  			if (!(await isCurrent())) return "cancelled";
  			if (!text.trim() && !images?.length) return "local";
++			const slash = parseSlashCommand(text.trim());
++			if (slash) {
++				const { verb, rest } = parseSubcommand(slash.args);
++				if ((slash.name === "delete" && !slash.args) || (slash.name === "session" && verb === "delete" && !rest)) {
++					output({ type: "command_output", text: "Confirm deletion through the session deletion action." });
++					return "local";
++				}
++			}
  			if (command.type === "steer") {
 -				await session.steer(text, images);
 +				await session.steer(text, images, { onPromptQueued: () => {
@@ -232,7 +258,7 @@
  				return "admitted";
  			}
  			if (command.type === "prompt") {
-@@ -2132,7 +2206,8 @@
+@@ -2132,7 +2216,8 @@
  					message: text,
  					streamingBehavior: command.streamingBehavior,
  					results: promptResults,
@@ -242,7 +268,7 @@
  					extensionUserMessageTracker,
  					images,
  					isCurrent,
-@@ -2164,7 +2239,7 @@
+@@ -2164,7 +2249,7 @@
  								return state;
  							}
  						: undefined,
@@ -251,7 +277,7 @@
  					runCommandInBackground: task => {
  						backgroundedBuiltin = true;
  						shutdownCoordinator.track(task().finally(() => builtinCommandAborts.delete(builtinAbort)));
-@@ -2201,16 +2276,21 @@
+@@ -2201,16 +2286,21 @@
  				}
  			}
  			if (!(await isCurrent()) || !ticket) return "cancelled";
@@ -275,7 +301,7 @@
  				extensionUserMessageTracker,
  			});
  			return "admitted";
-@@ -2293,6 +2373,7 @@
+@@ -2293,6 +2383,7 @@
  			}
  
  			case "abort": {
@@ -283,7 +309,7 @@
  				goalController.stopForHostAbort();
  				abortBuiltinCommands("RPC command aborted by host");
  				await session.abort({ reason: USER_INTERRUPT_LABEL });
-@@ -2300,6 +2381,7 @@
+@@ -2300,6 +2391,7 @@
  			}
  
  			case "abort_and_restore_queue": {
@@ -291,7 +317,7 @@
  				// Mirrors the TUI Esc restore: withdraw queued user input (including input the run
  				// dequeued but never recorded) before aborting, so neither the aborted turn nor
  				// abort()'s stranded-queue drain can run it.
-@@ -2340,6 +2422,7 @@
+@@ -2340,6 +2432,7 @@
  			}
  
  			case "abort_and_prompt": {
@@ -299,7 +325,37 @@
  				goalController.stopForHostAbort();
  				abortBuiltinCommands("RPC command aborted by host");
  				await session.abort({ reason: USER_INTERRUPT_LABEL });
-@@ -2515,6 +2598,91 @@
+@@ -2399,7 +2492,29 @@
+ 				await goalController.beginSessionChange();
+ 				let result: RpcSessionChangeResult | undefined;
+ 				try {
++					const deletion = command.type === "new_session" ? command.deleteSessionId : undefined;
++					const previousFile = deletion !== undefined ? session.sessionFile : undefined;
++					if (deletion !== undefined) {
++						if (!previousFile || session.sessionManager.getSessionId() !== deletion) {
++							return error(id, command.type, "The saved conversation changed. Review it again before deleting.");
++						}
++						if (command.type === "new_session" && command.parentSession) {
++							return error(id, command.type, "Deletion cannot set a parent session.");
++						}
++						if (session.isBusyForSnapshot || session.isSessionTransitioning) {
++							return error(id, command.type, "Wait for the session to finish before deleting it.", "session_busy");
++						}
++					}
+ 					result = await handleRpcSessionChange(session, command, subagentRegistry, requestedModel);
++					// The durable successor exists before the previous file is removed.
++					if (previousFile && result.type === "new_session" && !result.data.cancelled) {
++						try {
++							await session.sessionManager.dropSession(previousFile);
++							result.data.deleted = true;
++						} catch (deleteError) {
++							result.data.deletionError = toError(deleteError).message;
++						}
++					}
+ 				} catch (err) {
+ 					// fork() refuses when work started while its transition awaited.
+ 					if (err instanceof SessionBusyError) return error(id, command.type, err.message, "session_busy");
+@@ -2515,6 +2630,91 @@
  			// =================================================================
  			// State
  			// =================================================================
@@ -391,7 +447,7 @@
  
  			case "get_state": {
  				// A goal exit triggered by the last turn restores tools asynchronously; report after it.
-@@ -2560,6 +2728,7 @@
+@@ -2560,6 +2760,7 @@
  						examples: tool.examples,
  					})),
  					contextUsage: session.getContextUsage(),
@@ -399,7 +455,7 @@
  					goal: session.getGoalModeState() ?? null,
  				};
  				return success(id, "get_state", state);
-@@ -2586,6 +2755,19 @@
+@@ -2586,6 +2787,19 @@
  					return error(id, "set_slow_mode", "Slow mode is unavailable for the current model.");
  				}
  				return success(id, "set_slow_mode", { enabled: session.isSlowModeEnabled() });
@@ -419,7 +475,7 @@
  			}
  
  			case "goal": {
-@@ -2932,7 +3114,9 @@
+@@ -2932,7 +3146,9 @@
  				// A resumed session's persisted subagents count toward its credits from the first call.
  				await session.hydratePersistedSubagents();
  				const stats = session.getSessionStats();
@@ -430,7 +486,7 @@
  			}
  
  			case "get_session_lease": {
-@@ -3224,6 +3408,7 @@
+@@ -3224,6 +3440,7 @@
  	heldFrames = undefined;
  	for (const parsed of held) inputDispatcher.dispatch(parsed);
  	await inputRead;
@@ -454,7 +510,14 @@
  	| { id?: string; type: "remove_queued_message"; message: string; queue: "steering" | "followUp" }
  	| { id?: string; type: "promote_queued_message"; message: string }
  	| { id?: string; type: "abort" }
-@@ -69,6 +70,10 @@
+@@ -63,12 +64,16 @@
+ 	| { id?: string; type: "abort_and_restore_queue" }
+ 	| { id?: string; type: "abort_and_deliver_queue" }
+ 	| { id?: string; type: "resume" }
+-	| { id?: string; type: "new_session"; parentSession?: string }
++	| { id?: string; type: "new_session"; parentSession?: string; deleteSessionId?: string }
+ 	| { id?: string; type: "clear_context" }
+ 	| { id?: string; type: "open_session"; sessionDir: string; provider?: string; modelId?: string }
  
  	// State
  	| { id?: string; type: "get_state" }
@@ -512,7 +575,7 @@
  	model?: Model;
  	thinkingLevel: ThinkingLevel | undefined;
  	/** The user's thinking selector: `auto` while auto mode picks the effort. */
-@@ -401,6 +436,13 @@
+@@ -401,6 +436,14 @@
  	maxReassembledFrameBytes: number;
  	/** `bash` accepts `excludeFromContext`; older runtimes omit this capability. Require exactly `true`. */
  	supportsBashExcludeFromContext?: boolean;
@@ -522,11 +585,19 @@
 +	supportsGoalEditing?: boolean;
 +	supportsGuidedGoal?: boolean;
 +	supportsLoop?: boolean;
++	supportsSessionDelete?: boolean;
 +	supportsSessionDiagnostics?: boolean;
  }
  
  export interface RpcChunkFrame {
-@@ -486,6 +528,10 @@
+@@ -480,12 +523,16 @@
+ 	  }
+ 	| { id?: string; type: "response"; command: "abort_and_deliver_queue"; success: true; data: { aborted: boolean } }
+ 	| { id?: string; type: "response"; command: "resume"; success: true }
+-	| { id?: string; type: "response"; command: "new_session"; success: true; data: { cancelled: boolean } }
++	| { id?: string; type: "response"; command: "new_session"; success: true; data: { cancelled: boolean; deleted?: boolean; deletionError?: string } }
+ 	| { id?: string; type: "response"; command: "clear_context"; success: true; data: { droppedCount: number } }
+ 	| { id?: string; type: "response"; command: "open_session"; success: true; data: RpcOpenSessionResult }
  
  	// State
  	| { id?: string; type: "response"; command: "get_state"; success: true; data: RpcSessionState }
@@ -537,7 +608,7 @@
  	| {
  			id?: string;
  			type: "response";
-@@ -495,6 +541,7 @@
+@@ -495,6 +542,7 @@
  	  }
  	| { id?: string; type: "response"; command: "set_slow_mode"; success: true; data: { enabled: boolean } }
  	| { id?: string; type: "response"; command: "goal"; success: true; data: RpcGoalResult }
@@ -545,7 +616,7 @@
  	| { id?: string; type: "response"; command: "set_ask_dialog"; success: true; data: { enabled: boolean } }
  	| {
  			id?: string;
-@@ -625,7 +672,7 @@
+@@ -625,7 +673,7 @@
  	| { id?: string; type: "response"; command: "abort_bash"; success: true }
  
  	// Session
@@ -554,7 +625,7 @@
  	| { id?: string; type: "response"; command: "get_session_lease"; success: true; data: SessionLeaseReport }
  	| { id?: string; type: "response"; command: "export_html"; success: true; data: { path: string } }
  	| { id?: string; type: "response"; command: "switch_session"; success: true; data: { cancelled: boolean } }
-@@ -870,6 +917,19 @@
+@@ -870,6 +918,19 @@
  	/** The whole HTML form of one `ui.formDialog` call (the `ask` tool or an extension); no opt-in is required. */
  	| { type: "extension_ui_request"; id: string; method: "form"; html: string; timeout?: number }
  	| { type: "extension_ui_request"; id: string; method: "cancel"; targetId: string }
@@ -1392,6 +1463,19 @@
  	{
  		name: "remove_queued_message",
  		doc: "Remove one pending queued message by its queue-chip text.",
+@@ -82,9 +99,9 @@
+ 	},
+ 	{
+ 		name: "new_session",
+-		doc: "Start a new session.",
+-		params: { "parentSession?": "string" },
+-		result: "CancellationResult",
++		doc: "Start a new session. With ready.supportsSessionDelete, deleteSessionId names the current saved session to delete after the successor is durable.",
++		params: { "parentSession?": "string", "deleteSessionId?": "string" },
++		result: "NewSessionResult",
+ 	},
+ 	{
+ 		name: "clear_context",
 @@ -114,9 +131,39 @@
  	},
  	{
@@ -1450,7 +1534,7 @@
  		doc: "Which of these sessions a running process (this one included) owns, probed without taking ownership. Ids in neither list are free; `unknown` could not be probed.",
 --- a/packages/coding-agent/src/modes/rpc/wire/frames.ts
 +++ b/packages/coding-agent/src/modes/rpc/wire/frames.ts
-@@ -19,6 +19,13 @@
+@@ -19,6 +19,14 @@
  				"boolean",
  				"`bash` accepts `excludeFromContext`; require exactly true before sending excluded commands.",
  			),
@@ -1460,11 +1544,12 @@
 +			"supportsGoalEditing?": "boolean",
 +			"supportsGuidedGoal?": "boolean",
 +			"supportsLoop?": "boolean",
++			"supportsSessionDelete?": "boolean",
 +			"supportsSessionDiagnostics?": "boolean",
  		},
  		"First frame after startup; transport fields are absent on servers without protocol v2.",
  	),
-@@ -132,6 +139,14 @@
+@@ -132,6 +140,14 @@
  		"Full side-question record on every lifecycle change (started, complete, cancelled, error); the last one per id wins.",
  	),
  	CommandOutputEvent: doc({ type: "'command_output'", text: "string" }, "Output of a builtin slash command."),
@@ -1479,7 +1564,7 @@
  	SessionInfoUpdateEvent: doc(
  		{ type: "'session_info_update'", "title?": "string", sessionId: "string" },
  		"A builtin slash command changed the session title.",
-@@ -239,6 +254,24 @@
+@@ -239,6 +255,24 @@
  	},
  	SetTitleUiRequest: { type: UI, id: "string", method: "'setTitle'", title: "string" },
  	SetEditorTextUiRequest: { type: UI, id: "string", method: "'set_editor_text'", text: "string" },
@@ -1504,7 +1589,7 @@
  	OpenUrlUiRequest: {
  		type: UI,
  		id: "string",
-@@ -248,7 +281,7 @@
+@@ -248,7 +282,7 @@
  		"instructions?": "string",
  	},
  	ExtensionUiRequest: doc(
@@ -1534,7 +1619,15 @@
  	},
  
  	BashResult: {
-@@ -321,6 +324,8 @@
+@@ -263,6 +266,7 @@
+ 	ModelCycleResult: { model: "ModelInfo", "thinkingLevel?": "ThinkingLevel", isScoped: "boolean" },
+ 	ThinkingLevelCycleResult: { level: "Effort" },
+ 	CancellationResult: { cancelled: "boolean" },
++	NewSessionResult: { cancelled: "boolean", "deleted?": "boolean", "deletionError?": "string" },
+ 	OpenSessionResult: doc(
+ 		{ cancelled: "boolean", resumed: "boolean", sessionId: "string", "sessionFile?": "string" },
+ 		"`open_session` outcome; `resumed` is false when a fresh session was started.",
+@@ -321,6 +325,8 @@
  			"Calls whose billing frame never arrived; positive makes `nano` a lower bound.",
  		),
  	},
@@ -1543,7 +1636,7 @@
  	SessionStats: {
  		"sessionFile?": "string",
  		sessionId: "string",
-@@ -337,6 +342,7 @@
+@@ -337,6 +343,7 @@
  		"routedModels?": "Record<string, number>",
  		"editRejections?": doc("Record<string, number>", "Failed edits by the engine's `errorKind`."),
  		"contextUsage?": "ContextUsage",
@@ -1564,6 +1657,18 @@
  			"RpcFrameErrorEvent",
 --- a/packages/coding-agent/src/modes/rpc/wire/rpc-wire.schema.json
 +++ b/packages/coding-agent/src/modes/rpc/wire/rpc-wire.schema.json
+@@ -132,9 +132,9 @@
+ 			},
+ 			{
+ 				"name": "new_session",
+-				"doc": "Start a new session.",
++				"doc": "Start a new session. With ready.supportsSessionDelete, deleteSessionId names the current saved session to delete after the successor is durable.",
+ 				"params": "NewSessionParams",
+-				"result": "CancellationResult",
++				"result": "NewSessionResult",
+ 				"nullable": false,
+ 				"unwrap": null,
+ 				"timeoutMs": null,
 @@ -198,9 +198,64 @@
  			},
  			{
@@ -1698,10 +1803,36 @@
  				}
  			},
  			"required": [
-@@ -3379,6 +3465,39 @@
- 				"unknownCalls"
+@@ -3159,6 +3245,23 @@
+ 				"cancelled"
  			]
  		},
++		"NewSessionResult": {
++			"type": "object",
++			"properties": {
++				"cancelled": {
++					"type": "boolean"
++				},
++				"deleted": {
++					"type": "boolean"
++				},
++				"deletionError": {
++					"type": "string"
++				}
++			},
++			"required": [
++				"cancelled"
++			]
++		},
+ 		"OpenSessionResult": {
+ 			"type": "object",
+ 			"properties": {
+@@ -3377,6 +3480,39 @@
+ 			"required": [
+ 				"nano",
+ 				"unknownCalls"
++			]
++		},
 +		"DiagnosticRow": {
 +			"type": "object",
 +			"properties": {
@@ -1733,12 +1864,10 @@
 +			"required": [
 +				"title",
 +				"rows"
-+			]
-+		},
+ 			]
+ 		},
  		"SessionStats": {
- 			"type": "object",
- 			"properties": {
-@@ -3436,6 +3555,12 @@
+@@ -3436,6 +3572,12 @@
  				},
  				"contextUsage": {
  					"$ref": "#/$defs/ContextUsage"
@@ -1751,7 +1880,7 @@
  				}
  			},
  			"required": [
-@@ -4811,6 +4936,27 @@
+@@ -4811,6 +4953,30 @@
  				"supportsBashExcludeFromContext": {
  					"type": "boolean",
  					"description": "`bash` accepts `excludeFromContext`; require exactly true before sending excluded commands."
@@ -1774,12 +1903,15 @@
 +				"supportsLoop": {
 +					"type": "boolean"
 +				},
++				"supportsSessionDelete": {
++					"type": "boolean"
++				},
 +				"supportsSessionDiagnostics": {
 +					"type": "boolean"
  				}
  			},
  			"required": [
-@@ -5312,6 +5458,47 @@
+@@ -5312,6 +5478,47 @@
  			],
  			"description": "Output of a builtin slash command."
  		},
@@ -1827,7 +1959,7 @@
  		"SessionInfoUpdateEvent": {
  			"type": "object",
  			"properties": {
-@@ -5800,6 +5987,82 @@
+@@ -5800,6 +6007,82 @@
  				"text"
  			]
  		},
@@ -1910,7 +2042,7 @@
  		"OpenUrlUiRequest": {
  			"type": "object",
  			"properties": {
-@@ -5870,6 +6133,9 @@
+@@ -5870,6 +6153,9 @@
  				},
  				{
  					"$ref": "#/$defs/OpenUrlUiRequest"
@@ -1920,7 +2052,7 @@
  				}
  			],
  			"description": "Extension UI request, discriminated by `method`."
-@@ -6428,6 +6694,12 @@
+@@ -6428,6 +6714,12 @@
  					"$ref": "#/$defs/CommandOutputEvent"
  				},
  				{
@@ -1933,7 +2065,7 @@
  					"$ref": "#/$defs/SessionInfoUpdateEvent"
  				},
  				{
-@@ -6493,6 +6765,10 @@
+@@ -6493,6 +6785,10 @@
  				},
  				"streamingBehavior": {
  					"$ref": "#/$defs/StreamingBehavior"
@@ -1944,7 +2076,7 @@
  				}
  			},
  			"required": [
-@@ -6511,6 +6787,10 @@
+@@ -6511,6 +6807,10 @@
  						"$ref": "#/$defs/ImageContent"
  					},
  					"description": "Images attached to the message."
@@ -1955,7 +2087,7 @@
  				}
  			},
  			"required": [
-@@ -6529,6 +6809,10 @@
+@@ -6529,6 +6829,10 @@
  						"$ref": "#/$defs/ImageContent"
  					},
  					"description": "Images attached to the message."
@@ -1966,7 +2098,17 @@
  				}
  			},
  			"required": [
-@@ -6674,6 +6958,141 @@
+@@ -6595,6 +6899,9 @@
+ 			"properties": {
+ 				"parentSession": {
+ 					"type": "string"
++				},
++				"deleteSessionId": {
++					"type": "string"
+ 				}
+ 			}
+ 		},
+@@ -6674,6 +6981,141 @@
  			},
  			"required": [
  				"op"
@@ -2108,7 +2250,7 @@
  			]
  		},
  		"SetAskDialogParams": {
-@@ -7209,6 +7628,14 @@
+@@ -7209,6 +7651,14 @@
  				"command"
  			]
  		},
@@ -2149,10 +2291,25 @@
  }
  
  export interface BashResult {
-@@ -726,6 +734,16 @@
- 	unknownCalls: number;
+@@ -650,6 +658,12 @@
+ 	cancelled: boolean;
  }
  
++export interface NewSessionResult {
++	cancelled: boolean;
++	deleted?: boolean;
++	deletionError?: string;
++}
++
+ /** `open_session` outcome; `resumed` is false when a fresh session was started. */
+ export interface OpenSessionResult {
+ 	cancelled: boolean;
+@@ -724,6 +738,16 @@
+ 	nano: number;
+ 	/** Calls whose billing frame never arrived; positive makes `nano` a lower bound. */
+ 	unknownCalls: number;
++}
++
 +export interface DiagnosticRow {
 +	label: string;
 +	value: string;
@@ -2161,12 +2318,10 @@
 +export interface DiagnosticSection {
 +	title: string;
 +	rows: DiagnosticRow[];
-+}
-+
+ }
+ 
  export interface SessionStats {
- 	sessionId: string;
- 	userMessages: number;
-@@ -744,6 +762,7 @@
+@@ -744,6 +768,7 @@
  	/** Failed edits by the engine's `errorKind`. */
  	editRejections?: Record<string, number>;
  	contextUsage?: ContextUsage;
@@ -2174,7 +2329,7 @@
  }
  
  export interface MessagesPage {
-@@ -1153,6 +1172,13 @@
+@@ -1153,6 +1178,14 @@
  	maxReassembledFrameBytes?: number;
  	/** `bash` accepts `excludeFromContext`; require exactly true before sending excluded commands. */
  	supportsBashExcludeFromContext?: boolean;
@@ -2184,11 +2339,12 @@
 +	supportsGoalEditing?: boolean;
 +	supportsGuidedGoal?: boolean;
 +	supportsLoop?: boolean;
++	supportsSessionDelete?: boolean;
 +	supportsSessionDiagnostics?: boolean;
  }
  
  export type PromptStatus = "completed" | "aborted" | "error";
-@@ -1319,6 +1345,21 @@
+@@ -1319,6 +1352,21 @@
  export interface CommandOutputEvent {
  	type: "command_output";
  	text: string;
@@ -2210,7 +2366,7 @@
  }
  
  /** A builtin slash command changed the session title. */
-@@ -1477,6 +1518,29 @@
+@@ -1477,6 +1525,29 @@
  	text: string;
  }
  
@@ -2240,7 +2396,7 @@
  export interface OpenUrlUiRequest {
  	type: "extension_ui_request";
  	id: string;
-@@ -1488,7 +1552,7 @@
+@@ -1488,7 +1559,7 @@
  }
  
  /** Extension UI request, discriminated by `method`. */
@@ -2249,7 +2405,7 @@
  
  /** Answer to one `ui.askDialog` question: exact option labels, plus optional free text. */
  export interface AskAnswer {
-@@ -1646,7 +1710,7 @@
+@@ -1646,7 +1717,7 @@
  }
  
  /** Unsolicited outbound frame (everything except responses and host tool/URI requests), discriminated by `type`. */
@@ -2258,7 +2414,7 @@
  
  /** Any frame the server writes to stdout (after reassembling `rpc_chunk` sequences), discriminated by `type`. */
  export type RpcServerFrame = RpcResponse | RpcHostRequest | RpcNotification;
-@@ -1664,18 +1728,24 @@
+@@ -1664,18 +1735,24 @@
  	/** Images attached to the message. */
  	images?: ImageContent[];
  	streamingBehavior?: StreamingBehavior;
@@ -2283,7 +2439,15 @@
  }
  
  export interface RemoveQueuedMessageParams {
-@@ -1727,6 +1797,46 @@
+@@ -1699,6 +1776,7 @@
+ 
+ export interface NewSessionParams {
+ 	parentSession?: string;
++	deleteSessionId?: string;
+ }
+ 
+ export interface ClearContextResult {
+@@ -1727,6 +1805,46 @@
  	op: GoalOp;
  	objective?: string;
  	token_budget?: number;
@@ -2330,7 +2494,7 @@
  }
  
  export interface SetAskDialogParams {
-@@ -1910,6 +2020,10 @@
+@@ -1910,6 +2028,10 @@
  export interface BashParams {
  	command: string;
  	excludeFromContext?: boolean;
@@ -2341,7 +2505,15 @@
  }
  
  export interface GetSessionLeaseParams {
-@@ -2068,6 +2182,11 @@
+@@ -2061,13 +2183,18 @@
+ 	abort_and_restore_queue: { params: undefined; result: AbortAndRestoreQueueResult };
+ 	abort_and_deliver_queue: { params: undefined; result: AbortAndDeliverQueueResult };
+ 	resume: { params: undefined; result: undefined };
+-	new_session: { params: NewSessionParams; result: CancellationResult };
++	new_session: { params: NewSessionParams; result: NewSessionResult };
+ 	clear_context: { params: undefined; result: ClearContextResult };
+ 	open_session: { params: OpenSessionParams; result: OpenSessionResult };
+ 	get_state: { params: undefined; result: SessionState };
  	set_fast_mode: { params: SetFastModeParams; result: FastModeResult };
  	set_slow_mode: { params: SetSlowModeParams; result: SetSlowModeResult };
  	goal: { params: GoalParams; result: GoalResult };
@@ -2353,7 +2525,7 @@
  	set_ask_dialog: { params: SetAskDialogParams; result: SetAskDialogResult };
  	get_available_commands: { params: undefined; result: GetAvailableCommandsResult };
  	get_entries: { params: GetEntriesParams; result: SessionEntries };
-@@ -2104,7 +2223,7 @@
+@@ -2104,7 +2231,7 @@
  	abort_retry: { params: undefined; result: undefined };
  	bash: { params: BashParams; result: BashResult };
  	abort_bash: { params: undefined; result: undefined };
@@ -2485,10 +2657,47 @@
  	if d.err != nil {
  		return d.err
  	}
-@@ -3214,6 +3262,48 @@
+@@ -2952,6 +3000,29 @@
  	return nil
  }
  
++type NewSessionResult struct {
++	Cancelled     bool    `json:"cancelled"`
++	Deleted       *bool   `json:"deleted,omitempty"`
++	DeletionError *string `json:"deletionError,omitempty"`
++}
++
++func (v *NewSessionResult) UnmarshalJSON(data []byte) error {
++	return decodeWith(data, "NewSessionResult", v.decodeFrom)
++}
++
++func (v *NewSessionResult) decodeFrom(raw map[string]json.RawMessage) error {
++	var out NewSessionResult
++	d := fieldDecoder{raw: raw, owner: "NewSessionResult"}
++	d.required("cancelled", &out.Cancelled)
++	d.optional("deleted", &out.Deleted)
++	d.optional("deletionError", &out.DeletionError)
++	if d.err != nil {
++		return d.err
++	}
++	*v = out
++	return nil
++}
++
+ // `open_session` outcome; `resumed` is false when a fresh session was started.
+ type OpenSessionResult struct {
+ 	Cancelled   bool    `json:"cancelled"`
+@@ -3207,6 +3278,48 @@
+ 	d := fieldDecoder{raw: raw, owner: "SessionAiu"}
+ 	d.required("nano", &out.Nano)
+ 	d.required("unknownCalls", &out.UnknownCalls)
++	if d.err != nil {
++		return d.err
++	}
++	*v = out
++	return nil
++}
++
 +type DiagnosticRow struct {
 +	Label string `json:"label"`
 +	Value string `json:"value"`
@@ -2524,17 +2733,10 @@
 +	d := fieldDecoder{raw: raw, owner: "DiagnosticSection"}
 +	d.required("title", &out.Title)
 +	d.required("rows", &out.Rows)
-+	if d.err != nil {
-+		return d.err
-+	}
-+	*v = out
-+	return nil
-+}
-+
- type SessionStats struct {
- 	SessionID         string          `json:"sessionId"`
- 	UserMessages      int64           `json:"userMessages"`
-@@ -3230,8 +3320,9 @@
+ 	if d.err != nil {
+ 		return d.err
+ 	}
+@@ -3230,8 +3343,9 @@
  	Aiu          *SessionAiu        `json:"aiu,omitempty"`
  	RoutedModels map[string]float64 `json:"routedModels,omitempty"`
  	// Failed edits by the engine's `errorKind`.
@@ -2546,7 +2748,7 @@
  }
  
  func (v *SessionStats) UnmarshalJSON(data []byte) error {
-@@ -3256,6 +3347,7 @@
+@@ -3256,6 +3370,7 @@
  	d.optional("routedModels", &out.RoutedModels)
  	d.optional("editRejections", &out.EditRejections)
  	d.optional("contextUsage", &out.ContextUsage)
@@ -2554,7 +2756,7 @@
  	if d.err != nil {
  		return d.err
  	}
-@@ -4966,6 +5058,13 @@
+@@ -4966,6 +5081,14 @@
  	MaxReassembledFrameBytes  *int64  `json:"maxReassembledFrameBytes,omitempty"`
  	// `bash` accepts `excludeFromContext`; require exactly true before sending excluded commands.
  	SupportsBashExcludeFromContext *bool `json:"supportsBashExcludeFromContext,omitempty"`
@@ -2564,11 +2766,12 @@
 +	SupportsGoalEditing            *bool `json:"supportsGoalEditing,omitempty"`
 +	SupportsGuidedGoal             *bool `json:"supportsGuidedGoal,omitempty"`
 +	SupportsLoop                   *bool `json:"supportsLoop,omitempty"`
++	SupportsSessionDelete          *bool `json:"supportsSessionDelete,omitempty"`
 +	SupportsSessionDiagnostics     *bool `json:"supportsSessionDiagnostics,omitempty"`
  }
  
  func (v *ReadyEvent) UnmarshalJSON(data []byte) error {
-@@ -4981,6 +5080,13 @@
+@@ -4981,6 +5104,14 @@
  	d.optional("maxFrameBytes", &out.MaxFrameBytes)
  	d.optional("maxReassembledFrameBytes", &out.MaxReassembledFrameBytes)
  	d.optional("supportsBashExcludeFromContext", &out.SupportsBashExcludeFromContext)
@@ -2578,11 +2781,12 @@
 +	d.optional("supportsGoalEditing", &out.SupportsGoalEditing)
 +	d.optional("supportsGuidedGoal", &out.SupportsGuidedGoal)
 +	d.optional("supportsLoop", &out.SupportsLoop)
++	d.optional("supportsSessionDelete", &out.SupportsSessionDelete)
 +	d.optional("supportsSessionDiagnostics", &out.SupportsSessionDiagnostics)
  	if d.err != nil {
  		return d.err
  	}
-@@ -5711,6 +5817,64 @@
+@@ -5711,6 +5842,64 @@
  func (v CommandOutputEvent) MarshalJSON() ([]byte, error) {
  	type plain CommandOutputEvent
  	return encodeObject(plain(v), `"type":"command_output"`, nil)
@@ -2647,7 +2851,7 @@
  }
  
  // A builtin slash command changed the session title.
-@@ -6303,6 +6467,96 @@
+@@ -6303,6 +6492,96 @@
  	return encodeObject(plain(v), `"type":"extension_ui_request","method":"set_editor_text"`, nil)
  }
  
@@ -2744,7 +2948,7 @@
  type OpenUrlUiRequest struct {
  	ID  string `json:"id"`
  	URL string `json:"url"`
-@@ -6360,6 +6614,7 @@
+@@ -6360,6 +6639,7 @@
  func (SetTitleUiRequest) isExtensionUiRequest()      {}
  func (SetEditorTextUiRequest) isExtensionUiRequest() {}
  func (OpenUrlUiRequest) isExtensionUiRequest()       {}
@@ -2752,7 +2956,7 @@
  
  func (v ExtensionUiRequest) MarshalJSON() ([]byte, error) {
  	return encodeVariant("ExtensionUiRequest", v.Value)
-@@ -6402,6 +6657,8 @@
+@@ -6402,6 +6682,8 @@
  		value, err = decodeVariant[SetEditorTextUiRequest](raw)
  	case "open_url":
  		value, err = decodeVariant[OpenUrlUiRequest](raw)
@@ -2761,7 +2965,7 @@
  	default:
  		return unknownValue("ExtensionUiRequest.method", tag)
  	}
-@@ -7101,6 +7358,8 @@
+@@ -7101,6 +7383,8 @@
  func (BtwDeltaEvent) isRpcNotification()                {}
  func (BtwRecordEvent) isRpcNotification()               {}
  func (CommandOutputEvent) isRpcNotification()           {}
@@ -2770,7 +2974,7 @@
  func (SessionInfoUpdateEvent) isRpcNotification()       {}
  func (ConfigUpdateEvent) isRpcNotification()            {}
  func (RpcFrameErrorEvent) isRpcNotification()           {}
-@@ -7189,6 +7448,10 @@
+@@ -7189,6 +7473,10 @@
  		value, err = decodeVariant[BtwRecordEvent](raw)
  	case "command_output":
  		value, err = decodeVariant[CommandOutputEvent](raw)
@@ -2781,7 +2985,7 @@
  	case "session_info_update":
  		value, err = decodeVariant[SessionInfoUpdateEvent](raw)
  	case "config_update":
-@@ -7306,6 +7569,8 @@
+@@ -7306,6 +7594,8 @@
  func (BtwDeltaEvent) isRpcServerFrame()                {}
  func (BtwRecordEvent) isRpcServerFrame()               {}
  func (CommandOutputEvent) isRpcServerFrame()           {}
@@ -2790,7 +2994,7 @@
  func (SessionInfoUpdateEvent) isRpcServerFrame()       {}
  func (ConfigUpdateEvent) isRpcServerFrame()            {}
  func (RpcFrameErrorEvent) isRpcServerFrame()           {}
-@@ -7404,6 +7669,10 @@
+@@ -7404,6 +7694,10 @@
  		value, err = decodeVariant[BtwRecordEvent](raw)
  	case "command_output":
  		value, err = decodeVariant[CommandOutputEvent](raw)
@@ -2801,7 +3005,7 @@
  	case "session_info_update":
  		value, err = decodeVariant[SessionInfoUpdateEvent](raw)
  	case "config_update":
-@@ -7562,6 +7831,92 @@
+@@ -7562,6 +7856,92 @@
  	return nil
  }
  
@@ -2894,7 +3098,7 @@
  type SetAskDialogResult struct {
  	Enabled bool `json:"enabled"`
  }
-@@ -8139,6 +8494,8 @@
+@@ -8139,6 +8519,8 @@
  	// Images attached to the message.
  	Images            []ImageContent     `json:"images,omitempty"`
  	StreamingBehavior *StreamingBehavior `json:"streamingBehavior,omitempty"`
@@ -2903,7 +3107,7 @@
  }
  
  // Prompt sends "prompt": Submit a prompt; acknowledged once admitted, completed by its `prompt_result`.
-@@ -8154,6 +8511,8 @@
+@@ -8154,6 +8536,8 @@
  	Message string `json:"message"`
  	// Images attached to the message.
  	Images []ImageContent `json:"images,omitempty"`
@@ -2912,7 +3116,7 @@
  }
  
  // Steer sends "steer": Queue a steering message.
-@@ -8166,6 +8525,8 @@
+@@ -8166,6 +8550,8 @@
  	Message string `json:"message"`
  	// Images attached to the message.
  	Images []ImageContent `json:"images,omitempty"`
@@ -2921,7 +3125,27 @@
  }
  
  // FollowUp sends "follow_up": Queue a follow-up message.
-@@ -8306,10 +8667,89 @@
+@@ -8237,12 +8623,13 @@
+ 
+ // NewSessionCommand holds the parameters of "new_session".
+ type NewSessionCommand struct {
+-	ParentSession *string `json:"parentSession,omitempty"`
+-}
+-
+-// NewSession sends "new_session": Start a new session.
+-func (c Commands) NewSession(ctx context.Context, p NewSessionCommand) (CancellationResult, error) {
+-	var out CancellationResult
++	ParentSession   *string `json:"parentSession,omitempty"`
++	DeleteSessionID *string `json:"deleteSessionId,omitempty"`
++}
++
++// NewSession sends "new_session": Start a new session. With ready.supportsSessionDelete, deleteSessionId names the current saved session to delete after the successor is durable.
++func (c Commands) NewSession(ctx context.Context, p NewSessionCommand) (NewSessionResult, error) {
++	var out NewSessionResult
+ 	err := c.call(ctx, "new_session", p, 0, &out)
+ 	return out, err
+ }
+@@ -8306,10 +8693,89 @@
  	TokenBudget *int64  `json:"token_budget,omitempty"`
  }
  
@@ -3012,7 +3236,7 @@
  	return out, err
  }
  
-@@ -8684,7 +9124,7 @@
+@@ -8684,7 +9150,7 @@
  	return c.call(ctx, "abort_bash", nil, 0, nil)
  }
  
@@ -3091,10 +3315,29 @@
  }
  
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-@@ -3451,6 +3493,18 @@
+@@ -3346,6 +3388,15 @@
+ 	pub cancelled: bool,
  }
  
++#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
++pub struct NewSessionResult {
++	pub cancelled: bool,
++	#[serde(default, skip_serializing_if = "Option::is_none")]
++	pub deleted: Option<bool>,
++	#[serde(rename = "deletionError", default, skip_serializing_if = "Option::is_none")]
++	pub deletion_error: Option<String>,
++}
++
+ /// `open_session` outcome; `resumed` is false when a fresh session was started.
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+ pub struct OpenSessionResult {
+@@ -3448,6 +3499,18 @@
+ 	/// Calls whose billing frame never arrived; positive makes `nano` a lower bound.
+ 	#[serde(rename = "unknownCalls")]
+ 	pub unknown_calls: i64,
++}
++
++#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 +pub struct DiagnosticRow {
 +	pub label: String,
 +	pub value: String,
@@ -3104,13 +3347,10 @@
 +pub struct DiagnosticSection {
 +	pub title: String,
 +	pub rows: Vec<DiagnosticRow>,
-+}
-+
-+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
- pub struct SessionStats {
- 	#[serde(rename = "sessionId")]
- 	pub session_id: String,
-@@ -3482,6 +3536,8 @@
+ }
+ 
+ #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+@@ -3482,6 +3545,8 @@
  	pub edit_rejections: Option<BTreeMap<String, f64>>,
  	#[serde(rename = "contextUsage", default, skip_serializing_if = "Option::is_none")]
  	pub context_usage: Option<ContextUsage>,
@@ -3119,7 +3359,7 @@
  }
  
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-@@ -4276,6 +4332,20 @@
+@@ -4276,6 +4341,22 @@
  	/// `bash` accepts `excludeFromContext`; require exactly true before sending excluded commands.
  	#[serde(rename = "supportsBashExcludeFromContext", default, skip_serializing_if = "Option::is_none")]
  	pub supports_bash_exclude_from_context: Option<bool>,
@@ -3135,12 +3375,14 @@
 +	pub supports_guided_goal: Option<bool>,
 +	#[serde(rename = "supportsLoop", default, skip_serializing_if = "Option::is_none")]
 +	pub supports_loop: Option<bool>,
++	#[serde(rename = "supportsSessionDelete", default, skip_serializing_if = "Option::is_none")]
++	pub supports_session_delete: Option<bool>,
 +	#[serde(rename = "supportsSessionDiagnostics", default, skip_serializing_if = "Option::is_none")]
 +	pub supports_session_diagnostics: Option<bool>,
  }
  
  #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-@@ -4555,6 +4625,24 @@
+@@ -4555,6 +4636,24 @@
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
  pub struct CommandOutputEvent {
  	pub text: String,
@@ -3165,7 +3407,7 @@
  }
  
  /// A builtin slash command changed the session title.
-@@ -4781,6 +4869,35 @@
+@@ -4781,6 +4880,35 @@
  pub struct SetEditorTextUiRequest {
  	pub id: String,
  	pub text: String,
@@ -3201,7 +3443,7 @@
  }
  
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-@@ -4813,6 +4930,7 @@
+@@ -4813,6 +4941,7 @@
  	SetTitle(SetTitleUiRequest),
  	SetEditorText(SetEditorTextUiRequest),
  	OpenUrl(OpenUrlUiRequest),
@@ -3209,7 +3451,7 @@
  }
  
  impl ExtensionUiRequest {
-@@ -4832,6 +4950,7 @@
+@@ -4832,6 +4961,7 @@
  			Some("setTitle") => |value| serde_json::from_value(value).map(Self::SetTitle),
  			Some("set_editor_text") => |value| serde_json::from_value(value).map(Self::SetEditorText),
  			Some("open_url") => |value| serde_json::from_value(value).map(Self::OpenUrl),
@@ -3217,7 +3459,7 @@
  			other => {
  				return Err(serde_json::Error::custom(format!("unknown ExtensionUiRequest method {other:?}")));
  			}
-@@ -4856,6 +4975,7 @@
+@@ -4856,6 +4986,7 @@
  			Self::SetTitle(member) => serialize_tagged(member, &[("type", "extension_ui_request"), ("method", "setTitle")], serializer),
  			Self::SetEditorText(member) => serialize_tagged(member, &[("type", "extension_ui_request"), ("method", "set_editor_text")], serializer),
  			Self::OpenUrl(member) => serialize_tagged(member, &[("type", "extension_ui_request"), ("method", "open_url")], serializer),
@@ -3225,7 +3467,7 @@
  		}
  	}
  }
-@@ -5261,6 +5381,10 @@
+@@ -5261,6 +5392,10 @@
  	BtwRecord(BtwRecordEvent),
  	/// Output of a builtin slash command.
  	CommandOutput(CommandOutputEvent),
@@ -3236,7 +3478,7 @@
  	/// A builtin slash command changed the session title.
  	SessionInfoUpdate(SessionInfoUpdateEvent),
  	/// A builtin slash command changed the model configuration.
-@@ -5296,6 +5420,8 @@
+@@ -5296,6 +5431,8 @@
  			Some("btw_delta") => |value| serde_json::from_value(value).map(Self::BtwDelta),
  			Some("btw_record") => |value| serde_json::from_value(value).map(Self::BtwRecord),
  			Some("command_output") => |value| serde_json::from_value(value).map(Self::CommandOutput),
@@ -3245,7 +3487,7 @@
  			Some("session_info_update") => |value| serde_json::from_value(value).map(Self::SessionInfoUpdate),
  			Some("config_update") => |value| serde_json::from_value(value).map(Self::ConfigUpdate),
  			Some("rpc_frame_error") => |value| serde_json::from_value(value).map(Self::RpcFrameError),
-@@ -5328,6 +5454,8 @@
+@@ -5328,6 +5465,8 @@
  			Self::BtwDelta(member) => serialize_tagged(member, &[("type", "btw_delta")], serializer),
  			Self::BtwRecord(member) => serialize_tagged(member, &[("type", "btw_record")], serializer),
  			Self::CommandOutput(member) => serialize_tagged(member, &[("type", "command_output")], serializer),
@@ -3254,7 +3496,7 @@
  			Self::SessionInfoUpdate(member) => serialize_tagged(member, &[("type", "session_info_update")], serializer),
  			Self::ConfigUpdate(member) => serialize_tagged(member, &[("type", "config_update")], serializer),
  			Self::RpcFrameError(member) => serialize_tagged(member, &[("type", "rpc_frame_error")], serializer),
-@@ -5362,7 +5490,7 @@
+@@ -5362,7 +5501,7 @@
  		let decode: fn(Value) -> Result<Self, serde_json::Error> = match value.get("type").and_then(Value::as_str) {
  			Some("response") => |value| serde_json::from_value(value).map(Self::Response),
  			Some("host_tool_call" | "host_tool_cancel" | "host_uri_request" | "host_uri_cancel") => |value| serde_json::from_value(value).map(Self::RpcHostRequest),
@@ -3263,7 +3505,7 @@
  			_ => |value| Ok(Self::Unknown(value)),
  		};
  		decode(value)
-@@ -5406,6 +5534,9 @@
+@@ -5406,6 +5545,9 @@
  	pub images: Option<Vec<ImageContent>>,
  	#[serde(rename = "streamingBehavior", default, skip_serializing_if = "Option::is_none")]
  	pub streaming_behavior: Option<StreamingBehavior>,
@@ -3273,7 +3515,7 @@
  }
  
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-@@ -5414,6 +5545,9 @@
+@@ -5414,6 +5556,9 @@
  	/// Images attached to the message.
  	#[serde(default, skip_serializing_if = "Option::is_none")]
  	pub images: Option<Vec<ImageContent>>,
@@ -3283,7 +3525,7 @@
  }
  
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-@@ -5422,6 +5556,9 @@
+@@ -5422,6 +5567,9 @@
  	/// Images attached to the message.
  	#[serde(default, skip_serializing_if = "Option::is_none")]
  	pub images: Option<Vec<ImageContent>>,
@@ -3293,7 +3535,16 @@
  }
  
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-@@ -5492,6 +5629,56 @@
+@@ -5452,6 +5600,8 @@
+ pub struct NewSessionParams {
+ 	#[serde(rename = "parentSession", default, skip_serializing_if = "Option::is_none")]
+ 	pub parent_session: Option<String>,
++	#[serde(rename = "deleteSessionId", default, skip_serializing_if = "Option::is_none")]
++	pub delete_session_id: Option<String>,
+ }
+ 
+ #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+@@ -5492,6 +5642,56 @@
  	pub objective: Option<String>,
  	#[serde(default, skip_serializing_if = "Option::is_none")]
  	pub token_budget: Option<i64>,
@@ -3350,7 +3601,7 @@
  }
  
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-@@ -5743,6 +5930,12 @@
+@@ -5743,6 +5943,12 @@
  	pub command: String,
  	#[serde(rename = "excludeFromContext", default, skip_serializing_if = "Option::is_none")]
  	pub exclude_from_context: Option<bool>,
@@ -3363,7 +3614,7 @@
  }
  
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-@@ -6240,6 +6433,30 @@
+@@ -6240,6 +6446,30 @@
  	}
  }
  
@@ -3394,7 +3645,7 @@
  /// The constant `true`.
  #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
  pub struct LitTrue;
-@@ -6282,6 +6499,27 @@
+@@ -6282,6 +6512,27 @@
  	}
  }
  
@@ -3422,7 +3673,7 @@
  fn default_queued_messages_state_live_steered() -> i64 {
  	serde_json::from_str("0").expect("valid wire default")
  }
-@@ -6411,6 +6649,9 @@
+@@ -6411,6 +6662,9 @@
  	pub images: Option<Vec<ImageContent>>,
  	#[serde(rename = "streamingBehavior", default, skip_serializing_if = "Option::is_none")]
  	pub streaming_behavior: Option<StreamingBehavior>,
@@ -3432,7 +3683,7 @@
  }
  
  impl Command for PromptCommand {
-@@ -6430,6 +6671,9 @@
+@@ -6430,6 +6684,9 @@
  	/// Images attached to the message.
  	#[serde(default, skip_serializing_if = "Option::is_none")]
  	pub images: Option<Vec<ImageContent>>,
@@ -3442,7 +3693,7 @@
  }
  
  impl Command for SteerCommand {
-@@ -6450,6 +6694,9 @@
+@@ -6450,6 +6707,9 @@
  	/// Images attached to the message.
  	#[serde(default, skip_serializing_if = "Option::is_none")]
  	pub images: Option<Vec<ImageContent>>,
@@ -3452,7 +3703,35 @@
  }
  
  impl Command for FollowUpCommand {
-@@ -6675,7 +6922,7 @@
+@@ -6577,20 +6837,22 @@
+ 	}
+ }
+ 
+-/// Start a new session.
++/// Start a new session. With ready.supportsSessionDelete, deleteSessionId names the current saved session to delete after the successor is durable.
+ #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+ pub struct NewSessionCommand {
+ 	#[serde(rename = "parentSession", default, skip_serializing_if = "Option::is_none")]
+ 	pub parent_session: Option<String>,
++	#[serde(rename = "deleteSessionId", default, skip_serializing_if = "Option::is_none")]
++	pub delete_session_id: Option<String>,
+ }
+ 
+ impl Command for NewSessionCommand {
+ 	const NAME: &'static str = "new_session";
+ 	const TIMEOUT_MS: Option<u64> = None;
+-	type Output = CancellationResult;
+-
+-	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
+-		serde_json::from_value::<CancellationResult>(data.unwrap_or_else(|| Value::Object(Map::new())))
++	type Output = NewSessionResult;
++
++	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
++		serde_json::from_value::<NewSessionResult>(data.unwrap_or_else(|| Value::Object(Map::new())))
+ 	}
+ }
+ 
+@@ -6675,7 +6937,7 @@
  	}
  }
  
@@ -3461,7 +3740,7 @@
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
  pub struct GoalCommand {
  	pub op: GoalOp,
-@@ -6692,6 +6939,89 @@
+@@ -6692,6 +6954,89 @@
  
  	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
  		serde_json::from_value::<GoalResult>(data.unwrap_or_else(|| Value::Object(Map::new())))
@@ -3551,7 +3830,7 @@
  	}
  }
  
-@@ -7303,7 +7633,7 @@
+@@ -7303,7 +7648,7 @@
  	}
  }
  
@@ -3611,10 +3890,27 @@
  
  
  @dataclass(slots=True, frozen=True, kw_only=True)
-@@ -907,6 +919,18 @@
+@@ -820,6 +832,13 @@
  
  
  @dataclass(slots=True, frozen=True, kw_only=True)
++class NewSessionResult:
++    cancelled: bool
++    deleted: bool | None = None
++    deletion_error: str | None = None
++
++
++@dataclass(slots=True, frozen=True, kw_only=True)
+ class OpenSessionResult:
+     """`open_session` outcome; `resumed` is false when a fresh session was started."""
+     cancelled: bool
+@@ -904,6 +923,18 @@
+     """Reported charge in nano-AIU (1e9 = 1 AI credit)."""
+     unknown_calls: int
+     """Calls whose billing frame never arrived; positive makes `nano` a lower bound."""
++
++
++@dataclass(slots=True, frozen=True, kw_only=True)
 +class DiagnosticRow:
 +    label: str
 +    value: str
@@ -3624,13 +3920,10 @@
 +class DiagnosticSection:
 +    title: str
 +    rows: tuple[DiagnosticRow, ...]
-+
-+
-+@dataclass(slots=True, frozen=True, kw_only=True)
- class SessionStats:
-     session_id: str
-     user_messages: int
-@@ -925,6 +949,7 @@
+ 
+ 
+ @dataclass(slots=True, frozen=True, kw_only=True)
+@@ -925,6 +956,7 @@
      edit_rejections: dict[str, float] | None = None
      """Failed edits by the engine's `errorKind`."""
      context_usage: ContextUsage | None = None
@@ -3638,7 +3931,7 @@
  
  
  @dataclass(slots=True, frozen=True, kw_only=True)
-@@ -1366,6 +1391,13 @@
+@@ -1366,6 +1398,14 @@
      max_reassembled_frame_bytes: int | None = None
      supports_bash_exclude_from_context: bool | None = None
      """`bash` accepts `excludeFromContext`; require exactly true before sending excluded commands."""
@@ -3648,11 +3941,12 @@
 +    supports_goal_editing: bool | None = None
 +    supports_guided_goal: bool | None = None
 +    supports_loop: bool | None = None
++    supports_session_delete: bool | None = None
 +    supports_session_diagnostics: bool | None = None
  
  
  @dataclass(slots=True, frozen=True, kw_only=True)
-@@ -1545,6 +1577,23 @@
+@@ -1545,6 +1585,23 @@
      """Output of a builtin slash command."""
      type: Literal["command_output"] = "command_output"
      text: str
@@ -3676,7 +3970,7 @@
  
  
  @dataclass(slots=True, frozen=True, kw_only=True)
-@@ -1711,6 +1760,31 @@
+@@ -1711,6 +1768,31 @@
      id: str
      method: Literal["set_editor_text"] = "set_editor_text"
      text: str
@@ -3708,7 +4002,7 @@
  
  
  @dataclass(slots=True, frozen=True, kw_only=True)
-@@ -1761,6 +1835,16 @@
+@@ -1761,6 +1843,16 @@
      launch_url: str | None = None
      """Short loopback redirect to `url`; the truncation-safe copy target."""
      instructions: str | None = None
@@ -3725,7 +4019,7 @@
  
  
  @dataclass(slots=True, frozen=True, kw_only=True)
-@@ -1806,6 +1890,31 @@
+@@ -1806,6 +1898,31 @@
  
  
  @dataclass(slots=True, frozen=True, kw_only=True)
@@ -3757,7 +4051,7 @@
  class LiveConnectResult:
      voice: str
      sdp_answer: str
-@@ -1845,7 +1954,7 @@
+@@ -1845,7 +1962,7 @@
  """A session event, discriminated by `type`; `set_event_filter` selects which are sent."""
  
  
@@ -3766,7 +4060,7 @@
  """Unsolicited outbound frame (everything except responses and host tool/URI requests), discriminated by `type`."""
  
  
-@@ -2059,6 +2168,14 @@
+@@ -2059,6 +2176,14 @@
          priority=optional(payload, "priority", decode_int, path),
          thinking=optional(payload, "thinking", parse_thinking_config, path),
          compat=optional(payload, "compat", decode_json_object, path),
@@ -3781,7 +4075,7 @@
      )
  
  
-@@ -2191,6 +2308,7 @@
+@@ -2191,6 +2316,7 @@
          dump_tools=defaulted(payload, "dumpTools", array(parse_tool_descriptor), path, ()),
          context_usage=optional(payload, "contextUsage", parse_context_usage, path),
          goal=defaulted(payload, "goal", nullable(parse_goal_mode_state), path, None),
@@ -3789,10 +4083,29 @@
      )
  
  
-@@ -2416,6 +2534,22 @@
+@@ -2318,6 +2444,15 @@
      )
  
  
++def parse_new_session_result(value: object, path: str = "NewSessionResult") -> NewSessionResult:
++    payload = expect_object(value, path)
++    return NewSessionResult(
++        cancelled=required(payload, "cancelled", decode_bool, path),
++        deleted=optional(payload, "deleted", decode_bool, path),
++        deletion_error=optional(payload, "deletionError", decode_str, path),
++    )
++
++
+ def parse_open_session_result(value: object, path: str = "OpenSessionResult") -> OpenSessionResult:
+     payload = expect_object(value, path)
+     return OpenSessionResult(
+@@ -2413,6 +2548,22 @@
+     return SessionAiu(
+         nano=required(payload, "nano", decode_float, path),
+         unknown_calls=required(payload, "unknownCalls", decode_int, path),
++    )
++
++
 +def parse_diagnostic_row(value: object, path: str = "DiagnosticRow") -> DiagnosticRow:
 +    payload = expect_object(value, path)
 +    return DiagnosticRow(
@@ -3806,13 +4119,10 @@
 +    return DiagnosticSection(
 +        title=required(payload, "title", decode_str, path),
 +        rows=required(payload, "rows", array(parse_diagnostic_row), path),
-+    )
-+
-+
- def parse_session_stats(value: object, path: str = "SessionStats") -> SessionStats:
-     payload = expect_object(value, path)
-     return SessionStats(
-@@ -2434,6 +2568,7 @@
+     )
+ 
+ 
+@@ -2434,6 +2585,7 @@
          routed_models=optional(payload, "routedModels", record(decode_float), path),
          edit_rejections=optional(payload, "editRejections", record(decode_float), path),
          context_usage=optional(payload, "contextUsage", parse_context_usage, path),
@@ -3820,7 +4130,7 @@
      )
  
  
-@@ -2929,6 +3064,13 @@
+@@ -2929,6 +3081,14 @@
          max_frame_bytes=optional(payload, "maxFrameBytes", decode_int, path),
          max_reassembled_frame_bytes=optional(payload, "maxReassembledFrameBytes", decode_int, path),
          supports_bash_exclude_from_context=optional(payload, "supportsBashExcludeFromContext", decode_bool, path),
@@ -3830,11 +4140,12 @@
 +        supports_goal_editing=optional(payload, "supportsGoalEditing", decode_bool, path),
 +        supports_guided_goal=optional(payload, "supportsGuidedGoal", decode_bool, path),
 +        supports_loop=optional(payload, "supportsLoop", decode_bool, path),
++        supports_session_delete=optional(payload, "supportsSessionDelete", decode_bool, path),
 +        supports_session_diagnostics=optional(payload, "supportsSessionDiagnostics", decode_bool, path),
      )
  
  
-@@ -3129,6 +3271,25 @@
+@@ -3129,6 +3289,25 @@
      required(payload, "type", cast('Decoder[Literal["command_output"]]', literal(frozenset({"command_output"}))), path)
      return CommandOutputEvent(
          text=required(payload, "text", decode_str, path),
@@ -3860,7 +4171,7 @@
      )
  
  
-@@ -3317,6 +3478,32 @@
+@@ -3317,6 +3496,32 @@
      return SetEditorTextUiRequest(
          id=required(payload, "id", decode_str, path),
          text=required(payload, "text", decode_str, path),
@@ -3893,7 +4204,7 @@
      )
  
  
-@@ -3364,6 +3551,14 @@
+@@ -3364,6 +3569,14 @@
          url=optional(payload, "url", decode_str, path),
          launch_url=optional(payload, "launchUrl", decode_str, path),
          instructions=optional(payload, "instructions", decode_str, path),
@@ -3908,7 +4219,7 @@
      )
  
  
-@@ -3417,6 +3612,39 @@
+@@ -3417,6 +3630,39 @@
      payload = expect_object(value, path)
      return ClearContextResult(
          dropped_count=required(payload, "droppedCount", decode_float, path),
@@ -3948,7 +4259,7 @@
      )
  
  
-@@ -3524,6 +3752,8 @@
+@@ -3524,6 +3770,8 @@
          "btw_delta": parse_btw_delta_event,
          "btw_record": parse_btw_record_event,
          "command_output": parse_command_output_event,
@@ -3957,7 +4268,7 @@
          "session_info_update": parse_session_info_update_event,
          "config_update": parse_config_update_event,
          "rpc_frame_error": parse_rpc_frame_error_event,
-@@ -3574,20 +3804,24 @@
+@@ -3574,20 +3822,24 @@
      def _listen(self, frame_type: str, listener: Callable[..., None]) -> Callable[[], None]:
          raise NotImplementedError
  
@@ -3984,7 +4295,25 @@
          self._command("follow_up", params)
  
      def remove_queued_message(self, message: str, queue: QueuedMessageQueue) -> RemoveQueuedMessageResult:
-@@ -3663,7 +3897,7 @@
+@@ -3623,12 +3875,14 @@
+         params: dict[str, object] = {}
+         self._command("resume", params)
+ 
+-    def new_session(self, parent_session: str | None = None) -> CancellationResult:
+-        """Start a new session."""
++    def new_session(self, *, parent_session: str | None = None, delete_session_id: str | None = None) -> NewSessionResult:
++        """Start a new session. With ready.supportsSessionDelete, deleteSessionId names the current saved session to delete after the successor is durable."""
+         params: dict[str, object] = {}
+         if parent_session is not None:
+             params["parentSession"] = parent_session
+-        return parse_cancellation_result(self._command("new_session", params), "new_session")
++        if delete_session_id is not None:
++            params["deleteSessionId"] = delete_session_id
++        return parse_new_session_result(self._command("new_session", params), "new_session")
+ 
+     def clear_context(self) -> ClearContextResult:
+         """Clear the conversation in place, as the TUI's `/clear` does: the session id, title, model, settings and transcript file survive. Fails with `session_busy` while a response streams or a foreground bash/eval runs."""
+@@ -3663,7 +3917,7 @@
          return required(expect_object(self._command("set_slow_mode", params), "set_slow_mode"), "enabled", decode_bool, "set_slow_mode")
  
      def goal(self, op: GoalOp, *, objective: str | None = None, token_budget: int | None = None) -> GoalResult:
@@ -3993,7 +4322,7 @@
          params: dict[str, object] = {}
          params["op"] = op
          if objective is not None:
-@@ -3671,6 +3905,39 @@
+@@ -3671,6 +3925,39 @@
          if token_budget is not None:
              params["token_budget"] = token_budget
          return parse_goal_result(self._command("goal", params), "goal")
@@ -4033,7 +4362,7 @@
  
      def set_ask_dialog(self, enabled: bool) -> bool:
          """Opt in to `ask` UI requests; returns the applied setting."""
-@@ -3888,7 +4155,7 @@
+@@ -3888,7 +4175,7 @@
          self._command("abort_bash", params)
  
      def get_session_stats(self) -> SessionStats:
@@ -4042,7 +4371,7 @@
          params: dict[str, object] = {}
          return parse_session_stats(self._command("get_session_stats", params), "get_session_stats")
  
-@@ -4119,6 +4386,14 @@
+@@ -4119,6 +4406,14 @@
      def on_command_output(self, listener: Callable[[CommandOutputEvent], None]) -> Callable[[], None]:
          """Subscribe to `command_output`: Output of a builtin slash command."""
          return self._listen("command_output", listener)
@@ -4057,7 +4386,7 @@
  
      def on_session_info_update(self, listener: Callable[[SessionInfoUpdateEvent], None]) -> Callable[[], None]:
          """Subscribe to `session_info_update`: A builtin slash command changed the session title."""
-@@ -4332,7 +4607,11 @@
+@@ -4332,7 +4627,11 @@
      "ConfirmUiRequest",
      "ContextUsage",
      "CustomMessage",
@@ -4069,7 +4398,7 @@
      "DictationEndEvent",
      "DictationStateEvent",
      "DictationTranscriptEvent",
-@@ -4374,8 +4653,16 @@
+@@ -4374,8 +4673,16 @@
      "LogoutAccountConnection",
      "LogoutAccountLink",
      "LogoutResult",
@@ -4086,7 +4415,15 @@
      "MessageContent",
      "MessageEndEvent",
      "MessageStartEvent",
-@@ -4535,7 +4822,11 @@
+@@ -4391,6 +4698,7 @@
+     "ModelPickerRow",
+     "NavigateTreeResult",
+     "NegotiateProtocolResult",
++    "NewSessionResult",
+     "NoticeEvent",
+     "NotifyType",
+     "NotifyUiRequest",
+@@ -4535,7 +4843,11 @@
      "parse_confirm_ui_request",
      "parse_context_usage",
      "parse_custom_message",
@@ -4098,7 +4435,7 @@
      "parse_dictation_end_event",
      "parse_dictation_state_event",
      "parse_dictation_transcript_event",
-@@ -4570,8 +4861,15 @@
+@@ -4570,8 +4882,15 @@
      "parse_logout_account_connection",
      "parse_logout_account_link",
      "parse_logout_result",
@@ -4114,6 +4451,14 @@
      "parse_message_end_event",
      "parse_message_start_event",
      "parse_message_update_event",
+@@ -4585,6 +4904,7 @@
+     "parse_model_picker_row",
+     "parse_navigate_tree_result",
+     "parse_negotiate_protocol_result",
++    "parse_new_session_result",
+     "parse_notice_event",
+     "parse_notification",
+     "parse_notify_ui_request",
 --- a/sdk/python/omp-rpc/src/omp_rpc/_extension_ui.py
 +++ b/sdk/python/omp-rpc/src/omp_rpc/_extension_ui.py
 @@ -10,7 +10,7 @@

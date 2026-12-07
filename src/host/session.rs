@@ -249,6 +249,8 @@ pub(super) fn ensure_live(app: &App, host: &mut Host, session: &store::Session) 
             supports_goal_editing: false,
             supports_guided_goal: false,
             supports_loop: false,
+            supports_session_delete: false,
+            saved_session_id: None,
             supports_session_diagnostics: false,
             supports_mcp_unauth: false,
             mcp_auth: None,
@@ -417,6 +419,7 @@ fn receive(host: &mut Host, id: &str, generation: Uuid, event: EngineEvent) {
             live.supports_goal_editing = frame["supportsGoalEditing"] == true;
             live.supports_guided_goal = frame["supportsGuidedGoal"] == true;
             live.supports_loop = frame["supportsLoop"] == true;
+            live.supports_session_delete = frame["supportsSessionDelete"] == true;
             live.supports_session_diagnostics = frame["supportsSessionDiagnostics"] == true;
             live.supports_mcp_unauth = frame["supportsMcpUnauth"] == true;
             if frame["supportedProtocolVersions"]
@@ -443,6 +446,7 @@ fn receive(host: &mut Host, id: &str, generation: Uuid, event: EngineEvent) {
                 && frame["success"] == true
                 && frame["data"]["cancelled"] != true =>
         {
+            live.saved_session_id = None;
             let _ = live
                 .engine
                 .send(&json!({"type":"get_state","id":"host:new-session-state"}));
@@ -552,6 +556,9 @@ fn receive(host: &mut Host, id: &str, generation: Uuid, event: EngineEvent) {
                 .as_str()
                 .zip(state["model"]["id"].as_str())
                 .map(|(provider, model)| format!("{provider}/{model}"));
+            live.saved_session_id = path
+                .as_ref()
+                .and_then(|_| state["sessionId"].as_str().map(str::to_owned));
             let _ = host.db.execute(
                 "UPDATE session SET omp_file = COALESCE(?2,omp_file), model = ?3, omp_environment=?4,
                     execution_cwd = COALESCE(execution_cwd,(SELECT path FROM root WHERE id=session.root_id)) WHERE id = ?1",
@@ -722,6 +729,7 @@ pub(super) async fn events(
         "goal_editing": local_auth.is_some_and(|live| live.supports_goal_editing),
         "guided_goal": local_auth.is_some_and(|live| live.supports_guided_goal),
         "loop_supported": local_auth.is_some_and(|live| live.supports_loop),
+        "deletable_session_id": local_auth.filter(|live| live.supports_session_delete).and_then(|live| live.saved_session_id.as_deref()),
         "session_diagnostics": local_auth.is_some_and(|live| live.supports_session_diagnostics),
         "mcp_unauth": local_auth.is_some_and(|live| live.supports_mcp_unauth),
         "mcp_auth_url": local_auth.and_then(|live| live.mcp_auth.as_ref()?.url.as_deref()),
@@ -805,6 +813,7 @@ fn rpc(action: &Action) -> Result<Value> {
         "mcp_reload" => &[],
         "prompt" => &["message", "images", "streamingBehavior"],
         "steer" | "follow_up" => &["message", "images"],
+        "delete_session" => &["sessionId", "confirmed"],
         "remove_queued_message" => &["message", "queue"],
         "promote_queued_message" => &["message"],
         "abort"
@@ -919,6 +928,18 @@ fn rpc(action: &Action) -> Result<Value> {
             return Err(ApiError::bad("Invalid loop action or arguments"));
         }
     }
+    if action.action == "delete_session" {
+        let target = action
+            .data
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control))
+            .ok_or_else(|| ApiError::bad("Choose a saved OMP session to delete"))?;
+        if action.data.get("confirmed") != Some(&Value::Bool(true)) {
+            return Err(ApiError::bad("Confirm deletion of this saved OMP session"));
+        }
+        return Ok(json!({"type":"new_session","id":action.id,"deleteSessionId":target}));
+    }
     let mut data = action.data.clone();
     if let Some(images) = data.get("images") {
         validate_images(images)?;
@@ -962,6 +983,14 @@ fn rpc(action: &Action) -> Result<Value> {
             .is_none_or(Vec::is_empty)
     {
         return Err(ApiError::bad("Enter a prompt or attach an image"));
+    }
+    if matches!(action.action.as_str(), "prompt" | "steer" | "follow_up")
+        && data
+            .get("message")
+            .and_then(Value::as_str)
+            .is_some_and(is_session_delete_command)
+    {
+        return Err(ApiError::bad("Use the confirmed session deletion action"));
     }
     Ok(Value::Object(data))
 }
@@ -1026,6 +1055,12 @@ pub(super) async fn action(
         return Err(ApiError(
             StatusCode::FORBIDDEN,
             "Manage repeat loops on the workstation".into(),
+        ));
+    }
+    if input.action == "delete_session" && remote.is_some() {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Delete saved OMP sessions on the workstation".into(),
         ));
     }
     let mut frame = rpc(&input)?;
@@ -1187,6 +1222,26 @@ pub(super) async fn action(
         return Err(ApiError::conflict(
             "Open the OMP engine and resolve any pending dialog before starting a new conversation",
         ));
+    }
+    if input.action == "delete_session" {
+        let live = host
+            .live
+            .get(&id)
+            .filter(|live| live.supports_session_delete)
+            .ok_or_else(|| {
+                ApiError::conflict("Attach the companion OMP engine before deleting a session")
+            })?;
+        if !live.ready || !live.is_settled() || !live.pending.is_empty() || !live.prompts.is_empty()
+        {
+            return Err(ApiError::conflict(
+                "Wait for the OMP session to settle before deleting it",
+            ));
+        }
+        if live.saved_session_id.as_deref() != frame["deleteSessionId"].as_str() {
+            return Err(ApiError::conflict(
+                "The saved OMP session changed. Review it again before deleting",
+            ));
+        }
     }
     let lifecycle = authorizing
         || clearing_auth

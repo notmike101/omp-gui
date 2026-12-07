@@ -686,6 +686,20 @@ impl Desktop {
             self.action(&session.id, "compact", json!({}));
             ui.close();
         }
+        if self
+            .transcripts
+            .get(&session.id)
+            .is_some_and(|transcript| transcript.deletable_session_id.is_some())
+            && ui
+                .add_enabled(
+                    attached && !held && !busy(&session.status),
+                    Button::new("Delete saved session…"),
+                )
+                .clicked()
+        {
+            self.open_delete_session(&session.id, None);
+            ui.close();
+        }
         if ui
             .add_enabled(
                 attached && !busy(&session.status),
@@ -2063,6 +2077,28 @@ impl Desktop {
         self.form_focus = true;
     }
 
+    pub(super) fn open_delete_session(
+        &mut self,
+        session: &str,
+        submitted: Option<super::state::Draft>,
+    ) {
+        if let Some(session_id) = self
+            .transcripts
+            .get(session)
+            .and_then(|transcript| transcript.deletable_session_id.clone())
+        {
+            self.open_form(Form::DeleteSession {
+                session: session.into(),
+                session_id,
+                submitted,
+            });
+        } else {
+            self.error = Some(
+                "Open a saved session with the companion OMP engine before deleting it.".into(),
+            );
+        }
+    }
+
     fn forms(&mut self, ctx: &egui::Context) {
         let Some(mut form) = self.form.take() else {
             return;
@@ -2072,12 +2108,14 @@ impl Desktop {
         let mut rename = None;
         let mut mcp_connection = None;
         let mut clear_context = None;
+        let mut delete_session = None;
         let mut edit = None;
         let title = match form {
             Form::Workspace { .. } => "Add workspace",
             Form::Session { .. } => "New session",
             Form::Rename { .. } => "Rename session",
             Form::ClearContext { .. } => "Clear conversation",
+            Form::DeleteSession { .. } => "Delete saved session",
             Form::McpConnection {
                 operation: "reauthorize",
                 ..
@@ -2159,6 +2197,16 @@ impl Desktop {
                         ui.label("Start with empty context in this session. Earlier messages remain in saved history.");
                         if ui.button("Clear conversation").clicked() {
                             clear_context = Some(session.clone());
+                        }
+                    }
+                    Form::DeleteSession { session, session_id, submitted } => {
+                        if let Some(row) = self.sessions.iter().find(|row| row.id == *session) {
+                            ui.strong(&row.name);
+                        }
+                        ui.label("Delete this saved OMP conversation and start a new one in the current chat.");
+                        ui.monospace(session_id.as_str());
+                        if ui.button("Delete history").clicked() {
+                            delete_session = Some((session.clone(), session_id.clone(), submitted.clone()));
                         }
                     }
                     Form::McpConnection { session, server, operation } => {
@@ -2253,6 +2301,18 @@ impl Desktop {
         }
         if let Some(session) = clear_context {
             open &= self.action(&session, "clear_context", json!({})).is_none();
+        }
+        if let Some((session, session_id, submitted)) = delete_session
+            && let Some(id) = self.action(
+                &session,
+                "delete_session",
+                json!({"sessionId":session_id, "confirmed":true}),
+            )
+        {
+            if let Some(draft) = submitted {
+                self.pending.insert(id, (session, draft));
+            }
+            open = false;
         }
         if let Some((session, server, operation)) = mcp_connection {
             let sent = if operation == "reauthorize"

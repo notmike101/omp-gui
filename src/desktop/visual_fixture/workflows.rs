@@ -257,6 +257,29 @@ fn session_boundary_drops_a_stale_history_page_in_the_same_poll() {
 }
 
 #[test]
+fn session_delete_confirms_the_saved_identity_before_sending() {
+    let (mut app, requests) = fixture(egui::Context::default(), "discussion", state::Theme::Light);
+    let saved = uuid::Uuid::new_v4().to_string();
+    app.transcripts
+        .get_mut(SESSION)
+        .unwrap()
+        .deletable_session_id = Some(saved.clone());
+    app.local.drafts.get_mut(SESSION).unwrap().text = "/session:delete".into();
+    app.submit_message(SESSION);
+    assert!(requests.try_iter().all(|request| !matches!(request,
+        Request::Http {body:Some(body), ..} if body["action"] == "delete_session" || body["action"] == "prompt")));
+    assert!(
+        matches!(&app.form, Some(Form::DeleteSession {session_id, ..}) if session_id == &saved)
+    );
+    frame(&mut app, vec![]);
+    assert!(label(&frame(&mut app, vec![]), &saved).is_some());
+    click(&mut app, "Delete history");
+    assert!(requests.try_iter().any(|request| matches!(request,
+        Request::Http {body:Some(body), ..} if body["action"] == "delete_session"
+            && body["data"] == json!({"sessionId":saved,"confirmed":true}))));
+}
+
+#[test]
 fn guided_goal_returns_to_the_composer_without_consuming_the_draft() {
     let (mut app, requests) = fixture(egui::Context::default(), "discussion", state::Theme::Light);
     let draft = app.local.drafts[SESSION].text.clone();

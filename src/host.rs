@@ -212,11 +212,22 @@ struct Live {
     supports_goal_editing: bool,
     supports_guided_goal: bool,
     supports_loop: bool,
+    supports_session_delete: bool,
+    saved_session_id: Option<String>,
     supports_session_diagnostics: bool,
     supports_mcp_unauth: bool,
     mcp_auth: Option<session::McpAuth>,
     extension_presentation: crate::extension_presentation::ExtensionPresentation,
     view_history: Option<(String, std::time::Instant)>,
+}
+
+pub fn is_session_delete_command(text: &str) -> bool {
+    let text = text.trim();
+    let (name, args) = text
+        .split_once(|character: char| character == ':' || character.is_whitespace())
+        .unwrap_or((text, ""));
+    (name == "/delete" && args.trim().is_empty())
+        || (name == "/session" && args.trim().eq_ignore_ascii_case("delete"))
 }
 
 impl Live {

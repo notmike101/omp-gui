@@ -31,6 +31,7 @@ pub(super) struct Transcript {
     pub goal_editing: bool,
     pub guided_goal: bool,
     pub loop_supported: bool,
+    pub deletable_session_id: Option<String>,
     pub repeat_loop: Option<(String, Option<String>)>,
     pub effort: Option<String>,
     pub queued: [Vec<String>; 2],
@@ -275,7 +276,13 @@ impl Transcript {
                 self.queued.iter_mut().for_each(Vec::clear);
                 self.context_usage = None;
                 self.command_output.clear();
-                self.notice = Some(if event["command"] == "new_session" {
+                self.notice = Some(if let Some(error) = data["deletionError"].as_str() {
+                    format!(
+                        "New OMP session started. Could not delete the previous saved history: {error}"
+                    )
+                } else if data["deleted"] == true {
+                    "Saved OMP session deleted. New session started.".into()
+                } else if event["command"] == "new_session" {
                     "New OMP session started.".into()
                 } else {
                     "Conversation cleared.".into()

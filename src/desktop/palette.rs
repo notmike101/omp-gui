@@ -153,6 +153,13 @@ impl Desktop {
                     Command::Slash("loop".into()),
                 ));
             }
+            if self.transcripts[session].deletable_session_id.is_some() {
+                all.push((
+                    "/delete".into(),
+                    "Delete the saved OMP conversation and start a new one".into(),
+                    Command::Slash("delete".into()),
+                ));
+            }
         }
 
         for workspace in &self.workspaces {
