@@ -177,6 +177,34 @@ fn guided_goal_returns_to_the_composer_without_consuming_the_draft() {
 }
 
 #[test]
+fn inline_extension_replaces_composer_and_returns_to_its_draft() {
+    let (mut app, requests) = fixture(egui::Context::default(), "discussion", state::Theme::Light);
+    let draft = app.local.drafts[SESSION].text.clone();
+    app.transcripts
+        .get_mut(SESSION)
+        .unwrap()
+        .dialogs
+        .push_back(json!({
+            "type":"extension_ui_request","id":"fixture-inline","method":"custom","overlay":false,
+            "lines":["Fixture inline control"]
+        }));
+    frame(&mut app, vec![]);
+    let output = frame(&mut app, vec![Event::Text("q".into())]);
+    assert!(label(&output, "Fixture inline control").is_some());
+    assert!(label(&output, "Coalesce within one batch").is_some());
+    assert!(label(&output, &draft).is_none());
+    assert!(requests.try_iter().any(
+        |request| matches!(request, Request::Http { body:Some(body), .. }
+        if body["action"] == "extension_ui_response" && body["data"]["id"] == "fixture-inline"
+        && body["data"]["data"]["input"] == "q")
+    ));
+    app.transcripts.get_mut(SESSION).unwrap().dialogs.clear();
+    frame(&mut app, vec![]);
+    frame(&mut app, vec![Event::Text("!".into())]);
+    assert_eq!(app.local.drafts[SESSION].text, format!("{draft}!"));
+}
+
+#[test]
 fn custom_extension_keeps_raw_keys_out_of_the_composer() {
     let (mut app, requests) = fixture(egui::Context::default(), "discussion", state::Theme::Light);
     let draft = app.local.drafts[SESSION].text.clone();

@@ -22,13 +22,13 @@ pub(super) enum SettingsPage {
 impl Desktop {
     pub(super) fn draw(&mut self, ui: &mut Ui) {
         self.validate_management_target();
-        let interactive_extension = self.extension_custom_window(ui.ctx());
+        let extension_overlay = self.prepare_custom_dialog(ui.ctx());
         if let Some(page) = self.settings {
             self.settings_area(ui, page);
         } else {
             self.workbench(ui);
         }
-        if interactive_extension {
+        if extension_overlay {
             return;
         }
         if let Some(id) = self.local.view.session.clone() {
@@ -1179,7 +1179,9 @@ impl Desktop {
             .show_separator_line(false)
             .frame(render::frame(ui, BASE, 0).inner_margin(egui::Margin::symmetric(0, 5)))
             .show(ui, |ui| {
-                self.composer(ui, &session, attached);
+                if !self.inline_custom_view(ui, &session.id) {
+                    self.composer(ui, &session, attached);
+                }
             });
         render::frame(ui, BASE, 0)
             .inner_margin(egui::Margin::symmetric(0, 8))
@@ -2318,6 +2320,9 @@ impl Desktop {
         };
         let id = field(&request, "id");
         let kind = field(&request, "method");
+        if kind == "custom" {
+            return;
+        }
         let structured = matches!(kind, "form" | "ask");
         if structured {
             self.dialog_form.prepare(&request);

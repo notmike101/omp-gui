@@ -35,16 +35,25 @@ export default function (pi) {
   });
   pi.registerCommand("fixture-tui", {
     description: "Open the disposable native terminal control",
-    async handler(_args, ctx) {
+    async handler(args, ctx) {
+      const programmatic = args.trim() === "close";
       let observed = false;
+      let handle;
       await ctx.ui.custom((_ui, _theme, _keys, done) => ({
         render: (width) => ["Fixture terminal control. Press q.", observed ? "Fixture received arrow up" : `Fixture width: ${width}`],
         handleInput: (input) => {
           if (input === "\x1b[A") observed = true;
+          if (input === "q" && programmatic) {
+            if (!handle.isFocused()) throw new Error("Fixture overlay lacks focus");
+            handle.close();
+            if (!handle.closed || handle.isFocused()) throw new Error("Fixture overlay did not close");
+            queueMicrotask(() => done());
+            return;
+          }
           if (input === "q") done();
         },
-      }), { overlay: true });
-      ctx.ui.notify("Fixture terminal control handled q", "info");
+      }), { overlay: true, onHandle: value => { handle = value; } });
+      ctx.ui.notify(programmatic ? "Fixture closed the overlay and then completed" : "Fixture terminal control handled q", "info");
     },
   });
 }

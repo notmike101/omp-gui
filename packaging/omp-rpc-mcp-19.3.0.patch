@@ -385,7 +385,7 @@
  	/** The whole HTML form of one `ui.formDialog` call (the `ask` tool or an extension); no opt-in is required. */
  	| { type: "extension_ui_request"; id: string; method: "form"; html: string; timeout?: number }
  	| { type: "extension_ui_request"; id: string; method: "cancel"; targetId: string }
-+	| { type: "extension_ui_request"; id: string; method: "custom"; lines: string[]; fullscreen: boolean }
++	| { type: "extension_ui_request"; id: string; method: "custom"; lines: string[]; fullscreen: boolean; overlay?: boolean }
  	| {
  			type: "extension_ui_request";
  			id: string;
@@ -495,7 +495,7 @@
  			this.#showMessage(
 --- /dev/null
 +++ b/packages/coding-agent/src/modes/rpc/rpc-custom-ui.ts
-@@ -0,0 +1,101 @@
+@@ -0,0 +1,145 @@
 +import { createRoot, effect, signal } from "@oh-my-pi/pi-tui";
 +import { bubbleKey, bubblePaste } from "@oh-my-pi/pi-tui/dispatch";
 +import { decodeInput } from "@oh-my-pi/pi-tui/driver/input/decoder";
@@ -520,16 +520,26 @@
 +	const size = signal({ columns: 80, rows: 24 });
 +	let closed = false;
 +	let published = false;
++	let visible = true;
 +	let dispose: (() => void) | undefined;
 +	let deliver: ((bytes: string) => void) | undefined;
 +
++	const hide = () => {
++		if (!visible) return;
++		visible = false;
++		if (published) output({ type: "extension_ui_request", id, method: "cancel", targetId: id });
++		dispose?.();
++	};
 +	const finish = (settle: () => void) => {
 +		if (closed) return;
 +		closed = true;
 +		options?.signal?.removeEventListener("abort", onAbort);
 +		pending.delete(id);
-+		if (published) output({ type: "extension_ui_request", id, method: "cancel", targetId: id });
-+		try { dispose?.(); } finally { settle(); }
++		try {
++			hide();
++		} finally {
++			settle();
++		}
 +	};
 +	const fail = (error: unknown) => finish(() => result.reject(error));
 +	const cancel = () => fail(new DOMException("Extension control cancelled", "AbortError"));
@@ -543,6 +553,7 @@
 +	options?.signal?.addEventListener("abort", onAbort, { once: true });
 +	pending.set(id, {
 +		resolve(response) {
++			if (!visible) return;
 +			if ("cancelled" in response && response.cancelled) return cancel();
 +			if (!("data" in response) || !isRecord(response.data)) return;
 +			const { input, columns, rows } = response.data;
@@ -551,50 +562,83 @@
 +					deliver?.(input);
 +					revision.set(revision.peek() + 1);
 +				} else if (
-+					typeof columns === "number" && Number.isInteger(columns) && columns >= 20 && columns <= 240 &&
-+					typeof rows === "number" && Number.isInteger(rows) && rows >= 4 && rows <= 80
++					typeof columns === "number" &&
++					Number.isInteger(columns) &&
++					columns >= 20 &&
++					columns <= 240 &&
++					typeof rows === "number" &&
++					Number.isInteger(rows) &&
++					rows >= 4 &&
++					rows <= 80
 +				) {
 +					size.set({ columns, rows });
 +				}
-+			} catch (error) { fail(error); }
++			} catch (error) {
++				fail(error);
++			}
 +		},
 +		reject: fail,
 +	});
 +
-+	Promise.try(() => factory({
-+		requestRender: () => revision.set(revision.peek() + 1),
-+		size: () => size(),
-+		suspend: async () => { throw new Error("Suspending the terminal is unavailable in this desktop control"); },
-+	}, extensionTheme(currentTheme()), getKeybindings(), done)).then(view => {
-+		if (closed) {
-+			if (view && typeof view === "object" && "dispose" in view) view.dispose?.();
-+			return;
-+		}
-+		createRoot(cleanup => {
-+			dispose = cleanup;
-+			const node = singleNode(extensionOutput(view, { revision, input: true, onError: fail }) ?? []);
-+			const env = staticEnvironment(currentTheme(), { focus: node });
-+			deliver = bytes => {
-+				for (const input of decodeInput(bytes)) {
-+					if (closed) break;
-+					if (input.type === "key") bubbleKey([node], input.key);
-+					else if (input.type === "paste") bubblePaste([node], input.paste);
-+				}
-+			};
-+			effect(() => {
-+				revision();
-+				const { columns, rows } = size();
-+				const lines = renderBlock(node, columns, { env, height: rows }).rows.slice(0, rows)
-+					.map(line => line.slice(0, 2048));
-+				if (closed) return;
-+				published = true;
-+				output({ type: "extension_ui_request", id, method: "custom", lines, fullscreen: options?.fullscreen === true });
++	Promise.try(() =>
++		factory(
++			{
++				requestRender: () => revision.set(revision.peek() + 1),
++				size: () => size(),
++				suspend: async () => {
++					throw new Error("Suspending the terminal is unavailable in this desktop control");
++				},
++			},
++			extensionTheme(currentTheme()),
++			getKeybindings(),
++			done,
++		),
++	)
++		.then(view => {
++			if (closed) {
++				if (view && typeof view === "object" && "dispose" in view) view.dispose?.();
++				return;
++			}
++			createRoot(cleanup => {
++				dispose = cleanup;
++				const node = singleNode(extensionOutput(view, { revision, input: true, onError: fail }) ?? []);
++				const env = staticEnvironment(currentTheme(), { focus: node });
++				deliver = bytes => {
++					for (const input of decodeInput(bytes)) {
++						if (closed) break;
++						if (input.type === "key") bubbleKey([node], input.key);
++						else if (input.type === "paste") bubblePaste([node], input.paste);
++					}
++				};
++				effect(() => {
++					revision();
++					const { columns, rows } = size();
++					const lines = renderBlock(node, columns, { env, height: rows })
++						.rows.slice(0, rows)
++						.map(line => line.slice(0, 2048));
++					if (!visible) return;
++					published = true;
++					output({
++						type: "extension_ui_request",
++						id,
++						method: "custom",
++						lines,
++						overlay: options?.overlay === true,
++						fullscreen: options?.overlay === true && options.fullscreen === true,
++					});
++				});
 +			});
-+		});
-+		if (options?.overlay && !closed) {
-+			options.onHandle?.({ get closed() { return closed; }, close: cancel, isFocused: () => !closed });
-+		}
-+	}).catch(fail);
++			if (options?.overlay && !closed) {
++				options.onHandle?.({
++					get closed() {
++						return !visible;
++					},
++					close: hide,
++					isFocused: () => visible,
++				});
++			}
++		})
++		.catch(fail);
 +	return result.promise;
 +}
 --- a/packages/coding-agent/src/modes/rpc/rpc-goal.ts
@@ -1070,7 +1114,7 @@
  	SessionInfoUpdateEvent: doc(
  		{ type: "'session_info_update'", "title?": "string", sessionId: "string" },
  		"A builtin slash command changed the session title.",
-@@ -239,6 +253,13 @@
+@@ -239,6 +253,14 @@
  	},
  	SetTitleUiRequest: { type: UI, id: "string", method: "'setTitle'", title: "string" },
  	SetEditorTextUiRequest: { type: UI, id: "string", method: "'set_editor_text'", text: "string" },
@@ -1080,11 +1124,12 @@
 +		method: "'custom'",
 +		lines: "string[]",
 +		fullscreen: "boolean",
++		"overlay?": doc("boolean", "When false, the view replaces the composer. Omitted frames use overlay placement."),
 +	},
  	OpenUrlUiRequest: {
  		type: UI,
  		id: "string",
-@@ -248,7 +269,7 @@
+@@ -248,7 +270,7 @@
  		"instructions?": "string",
  	},
  	ExtensionUiRequest: doc(
@@ -1314,7 +1359,7 @@
  		"SessionInfoUpdateEvent": {
  			"type": "object",
  			"properties": {
-@@ -5800,6 +5943,36 @@
+@@ -5800,6 +5943,40 @@
  				"text"
  			]
  		},
@@ -1338,6 +1383,10 @@
 +				},
 +				"fullscreen": {
 +					"type": "boolean"
++				},
++				"overlay": {
++					"type": "boolean",
++					"description": "When false, the view replaces the composer. Omitted frames use overlay placement."
 +				}
 +			},
 +			"required": [
@@ -1351,7 +1400,7 @@
  		"OpenUrlUiRequest": {
  			"type": "object",
  			"properties": {
-@@ -5870,6 +6043,9 @@
+@@ -5870,6 +6047,9 @@
  				},
  				{
  					"$ref": "#/$defs/OpenUrlUiRequest"
@@ -1361,7 +1410,7 @@
  				}
  			],
  			"description": "Extension UI request, discriminated by `method`."
-@@ -6428,6 +6604,12 @@
+@@ -6428,6 +6608,12 @@
  					"$ref": "#/$defs/CommandOutputEvent"
  				},
  				{
@@ -1374,7 +1423,7 @@
  					"$ref": "#/$defs/SessionInfoUpdateEvent"
  				},
  				{
-@@ -6493,6 +6675,10 @@
+@@ -6493,6 +6679,10 @@
  				},
  				"streamingBehavior": {
  					"$ref": "#/$defs/StreamingBehavior"
@@ -1385,7 +1434,7 @@
  				}
  			},
  			"required": [
-@@ -6511,6 +6697,10 @@
+@@ -6511,6 +6701,10 @@
  						"$ref": "#/$defs/ImageContent"
  					},
  					"description": "Images attached to the message."
@@ -1396,7 +1445,7 @@
  				}
  			},
  			"required": [
-@@ -6529,6 +6719,10 @@
+@@ -6529,6 +6723,10 @@
  						"$ref": "#/$defs/ImageContent"
  					},
  					"description": "Images attached to the message."
@@ -1407,7 +1456,7 @@
  				}
  			},
  			"required": [
-@@ -6674,6 +6868,141 @@
+@@ -6674,6 +6872,141 @@
  			},
  			"required": [
  				"op"
@@ -1610,7 +1659,7 @@
  }
  
  /** A builtin slash command changed the session title. */
-@@ -1477,6 +1506,14 @@
+@@ -1477,6 +1506,16 @@
  	text: string;
  }
  
@@ -1620,12 +1669,14 @@
 +	method: "custom";
 +	lines: string[];
 +	fullscreen: boolean;
++	/** When false, the view replaces the composer. Omitted frames use overlay placement. */
++	overlay?: boolean;
 +}
 +
  export interface OpenUrlUiRequest {
  	type: "extension_ui_request";
  	id: string;
-@@ -1488,7 +1525,7 @@
+@@ -1488,7 +1527,7 @@
  }
  
  /** Extension UI request, discriminated by `method`. */
@@ -1634,7 +1685,7 @@
  
  /** Answer to one `ui.askDialog` question: exact option labels, plus optional free text. */
  export interface AskAnswer {
-@@ -1646,7 +1683,7 @@
+@@ -1646,7 +1685,7 @@
  }
  
  /** Unsolicited outbound frame (everything except responses and host tool/URI requests), discriminated by `type`. */
@@ -1643,7 +1694,7 @@
  
  /** Any frame the server writes to stdout (after reassembling `rpc_chunk` sequences), discriminated by `type`. */
  export type RpcServerFrame = RpcResponse | RpcHostRequest | RpcNotification;
-@@ -1664,18 +1701,24 @@
+@@ -1664,18 +1703,24 @@
  	/** Images attached to the message. */
  	images?: ImageContent[];
  	streamingBehavior?: StreamingBehavior;
@@ -1668,7 +1719,7 @@
  }
  
  export interface RemoveQueuedMessageParams {
-@@ -1727,6 +1770,46 @@
+@@ -1727,6 +1772,46 @@
  	op: GoalOp;
  	objective?: string;
  	token_budget?: number;
@@ -1715,7 +1766,7 @@
  }
  
  export interface SetAskDialogParams {
-@@ -2068,6 +2151,11 @@
+@@ -2068,6 +2153,11 @@
  	set_fast_mode: { params: SetFastModeParams; result: FastModeResult };
  	set_slow_mode: { params: SetSlowModeParams; result: SetSlowModeResult };
  	goal: { params: GoalParams; result: GoalResult };
@@ -1941,7 +1992,7 @@
  }
  
  // A builtin slash command changed the session title.
-@@ -6303,6 +6421,36 @@
+@@ -6303,6 +6421,39 @@
  	return encodeObject(plain(v), `"type":"extension_ui_request","method":"set_editor_text"`, nil)
  }
  
@@ -1949,6 +2000,8 @@
 +	ID         string   `json:"id"`
 +	Lines      []string `json:"lines"`
 +	Fullscreen bool     `json:"fullscreen"`
++	// When false, the view replaces the composer. Omitted frames use overlay placement.
++	Overlay *bool `json:"overlay,omitempty"`
 +}
 +
 +func (v *CustomUiRequest) UnmarshalJSON(data []byte) error {
@@ -1963,6 +2016,7 @@
 +	d.constant("method", "custom")
 +	d.required("lines", &out.Lines)
 +	d.required("fullscreen", &out.Fullscreen)
++	d.optional("overlay", &out.Overlay)
 +	if d.err != nil {
 +		return d.err
 +	}
@@ -1978,7 +2032,7 @@
  type OpenUrlUiRequest struct {
  	ID  string `json:"id"`
  	URL string `json:"url"`
-@@ -6360,6 +6508,7 @@
+@@ -6360,6 +6511,7 @@
  func (SetTitleUiRequest) isExtensionUiRequest()      {}
  func (SetEditorTextUiRequest) isExtensionUiRequest() {}
  func (OpenUrlUiRequest) isExtensionUiRequest()       {}
@@ -1986,7 +2040,7 @@
  
  func (v ExtensionUiRequest) MarshalJSON() ([]byte, error) {
  	return encodeVariant("ExtensionUiRequest", v.Value)
-@@ -6402,6 +6551,8 @@
+@@ -6402,6 +6554,8 @@
  		value, err = decodeVariant[SetEditorTextUiRequest](raw)
  	case "open_url":
  		value, err = decodeVariant[OpenUrlUiRequest](raw)
@@ -1995,7 +2049,7 @@
  	default:
  		return unknownValue("ExtensionUiRequest.method", tag)
  	}
-@@ -7101,6 +7252,8 @@
+@@ -7101,6 +7255,8 @@
  func (BtwDeltaEvent) isRpcNotification()                {}
  func (BtwRecordEvent) isRpcNotification()               {}
  func (CommandOutputEvent) isRpcNotification()           {}
@@ -2004,7 +2058,7 @@
  func (SessionInfoUpdateEvent) isRpcNotification()       {}
  func (ConfigUpdateEvent) isRpcNotification()            {}
  func (RpcFrameErrorEvent) isRpcNotification()           {}
-@@ -7189,6 +7342,10 @@
+@@ -7189,6 +7345,10 @@
  		value, err = decodeVariant[BtwRecordEvent](raw)
  	case "command_output":
  		value, err = decodeVariant[CommandOutputEvent](raw)
@@ -2015,7 +2069,7 @@
  	case "session_info_update":
  		value, err = decodeVariant[SessionInfoUpdateEvent](raw)
  	case "config_update":
-@@ -7306,6 +7463,8 @@
+@@ -7306,6 +7466,8 @@
  func (BtwDeltaEvent) isRpcServerFrame()                {}
  func (BtwRecordEvent) isRpcServerFrame()               {}
  func (CommandOutputEvent) isRpcServerFrame()           {}
@@ -2024,7 +2078,7 @@
  func (SessionInfoUpdateEvent) isRpcServerFrame()       {}
  func (ConfigUpdateEvent) isRpcServerFrame()            {}
  func (RpcFrameErrorEvent) isRpcServerFrame()           {}
-@@ -7404,6 +7563,10 @@
+@@ -7404,6 +7566,10 @@
  		value, err = decodeVariant[BtwRecordEvent](raw)
  	case "command_output":
  		value, err = decodeVariant[CommandOutputEvent](raw)
@@ -2035,7 +2089,7 @@
  	case "session_info_update":
  		value, err = decodeVariant[SessionInfoUpdateEvent](raw)
  	case "config_update":
-@@ -7562,6 +7725,92 @@
+@@ -7562,6 +7728,92 @@
  	return nil
  }
  
@@ -2128,7 +2182,7 @@
  type SetAskDialogResult struct {
  	Enabled bool `json:"enabled"`
  }
-@@ -8139,6 +8388,8 @@
+@@ -8139,6 +8391,8 @@
  	// Images attached to the message.
  	Images            []ImageContent     `json:"images,omitempty"`
  	StreamingBehavior *StreamingBehavior `json:"streamingBehavior,omitempty"`
@@ -2137,7 +2191,7 @@
  }
  
  // Prompt sends "prompt": Submit a prompt; acknowledged once admitted, completed by its `prompt_result`.
-@@ -8154,6 +8405,8 @@
+@@ -8154,6 +8408,8 @@
  	Message string `json:"message"`
  	// Images attached to the message.
  	Images []ImageContent `json:"images,omitempty"`
@@ -2146,7 +2200,7 @@
  }
  
  // Steer sends "steer": Queue a steering message.
-@@ -8166,6 +8419,8 @@
+@@ -8166,6 +8422,8 @@
  	Message string `json:"message"`
  	// Images attached to the message.
  	Images []ImageContent `json:"images,omitempty"`
@@ -2155,7 +2209,7 @@
  }
  
  // FollowUp sends "follow_up": Queue a follow-up message.
-@@ -8306,10 +8561,89 @@
+@@ -8306,10 +8564,89 @@
  	TokenBudget *int64  `json:"token_budget,omitempty"`
  }
  
@@ -2360,7 +2414,7 @@
  }
  
  /// A builtin slash command changed the session title.
-@@ -4781,6 +4853,13 @@
+@@ -4781,6 +4853,16 @@
  pub struct SetEditorTextUiRequest {
  	pub id: String,
  	pub text: String,
@@ -2371,10 +2425,13 @@
 +	pub id: String,
 +	pub lines: Vec<String>,
 +	pub fullscreen: bool,
++	/// When false, the view replaces the composer. Omitted frames use overlay placement.
++	#[serde(default, skip_serializing_if = "Option::is_none")]
++	pub overlay: Option<bool>,
  }
  
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-@@ -4813,6 +4892,7 @@
+@@ -4813,6 +4895,7 @@
  	SetTitle(SetTitleUiRequest),
  	SetEditorText(SetEditorTextUiRequest),
  	OpenUrl(OpenUrlUiRequest),
@@ -2382,7 +2439,7 @@
  }
  
  impl ExtensionUiRequest {
-@@ -4832,6 +4912,7 @@
+@@ -4832,6 +4915,7 @@
  			Some("setTitle") => |value| serde_json::from_value(value).map(Self::SetTitle),
  			Some("set_editor_text") => |value| serde_json::from_value(value).map(Self::SetEditorText),
  			Some("open_url") => |value| serde_json::from_value(value).map(Self::OpenUrl),
@@ -2390,7 +2447,7 @@
  			other => {
  				return Err(serde_json::Error::custom(format!("unknown ExtensionUiRequest method {other:?}")));
  			}
-@@ -4856,6 +4937,7 @@
+@@ -4856,6 +4940,7 @@
  			Self::SetTitle(member) => serialize_tagged(member, &[("type", "extension_ui_request"), ("method", "setTitle")], serializer),
  			Self::SetEditorText(member) => serialize_tagged(member, &[("type", "extension_ui_request"), ("method", "set_editor_text")], serializer),
  			Self::OpenUrl(member) => serialize_tagged(member, &[("type", "extension_ui_request"), ("method", "open_url")], serializer),
@@ -2398,7 +2455,7 @@
  		}
  	}
  }
-@@ -5261,6 +5343,10 @@
+@@ -5261,6 +5346,10 @@
  	BtwRecord(BtwRecordEvent),
  	/// Output of a builtin slash command.
  	CommandOutput(CommandOutputEvent),
@@ -2409,7 +2466,7 @@
  	/// A builtin slash command changed the session title.
  	SessionInfoUpdate(SessionInfoUpdateEvent),
  	/// A builtin slash command changed the model configuration.
-@@ -5296,6 +5382,8 @@
+@@ -5296,6 +5385,8 @@
  			Some("btw_delta") => |value| serde_json::from_value(value).map(Self::BtwDelta),
  			Some("btw_record") => |value| serde_json::from_value(value).map(Self::BtwRecord),
  			Some("command_output") => |value| serde_json::from_value(value).map(Self::CommandOutput),
@@ -2418,7 +2475,7 @@
  			Some("session_info_update") => |value| serde_json::from_value(value).map(Self::SessionInfoUpdate),
  			Some("config_update") => |value| serde_json::from_value(value).map(Self::ConfigUpdate),
  			Some("rpc_frame_error") => |value| serde_json::from_value(value).map(Self::RpcFrameError),
-@@ -5328,6 +5416,8 @@
+@@ -5328,6 +5419,8 @@
  			Self::BtwDelta(member) => serialize_tagged(member, &[("type", "btw_delta")], serializer),
  			Self::BtwRecord(member) => serialize_tagged(member, &[("type", "btw_record")], serializer),
  			Self::CommandOutput(member) => serialize_tagged(member, &[("type", "command_output")], serializer),
@@ -2427,7 +2484,7 @@
  			Self::SessionInfoUpdate(member) => serialize_tagged(member, &[("type", "session_info_update")], serializer),
  			Self::ConfigUpdate(member) => serialize_tagged(member, &[("type", "config_update")], serializer),
  			Self::RpcFrameError(member) => serialize_tagged(member, &[("type", "rpc_frame_error")], serializer),
-@@ -5362,7 +5452,7 @@
+@@ -5362,7 +5455,7 @@
  		let decode: fn(Value) -> Result<Self, serde_json::Error> = match value.get("type").and_then(Value::as_str) {
  			Some("response") => |value| serde_json::from_value(value).map(Self::Response),
  			Some("host_tool_call" | "host_tool_cancel" | "host_uri_request" | "host_uri_cancel") => |value| serde_json::from_value(value).map(Self::RpcHostRequest),
@@ -2436,7 +2493,7 @@
  			_ => |value| Ok(Self::Unknown(value)),
  		};
  		decode(value)
-@@ -5406,6 +5496,9 @@
+@@ -5406,6 +5499,9 @@
  	pub images: Option<Vec<ImageContent>>,
  	#[serde(rename = "streamingBehavior", default, skip_serializing_if = "Option::is_none")]
  	pub streaming_behavior: Option<StreamingBehavior>,
@@ -2446,7 +2503,7 @@
  }
  
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-@@ -5414,6 +5507,9 @@
+@@ -5414,6 +5510,9 @@
  	/// Images attached to the message.
  	#[serde(default, skip_serializing_if = "Option::is_none")]
  	pub images: Option<Vec<ImageContent>>,
@@ -2456,7 +2513,7 @@
  }
  
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-@@ -5422,6 +5518,9 @@
+@@ -5422,6 +5521,9 @@
  	/// Images attached to the message.
  	#[serde(default, skip_serializing_if = "Option::is_none")]
  	pub images: Option<Vec<ImageContent>>,
@@ -2466,7 +2523,7 @@
  }
  
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-@@ -5492,6 +5591,56 @@
+@@ -5492,6 +5594,56 @@
  	pub objective: Option<String>,
  	#[serde(default, skip_serializing_if = "Option::is_none")]
  	pub token_budget: Option<i64>,
@@ -2523,7 +2580,7 @@
  }
  
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-@@ -6282,6 +6431,27 @@
+@@ -6282,6 +6434,27 @@
  	}
  }
  
@@ -2551,7 +2608,7 @@
  fn default_queued_messages_state_live_steered() -> i64 {
  	serde_json::from_str("0").expect("valid wire default")
  }
-@@ -6411,6 +6581,9 @@
+@@ -6411,6 +6584,9 @@
  	pub images: Option<Vec<ImageContent>>,
  	#[serde(rename = "streamingBehavior", default, skip_serializing_if = "Option::is_none")]
  	pub streaming_behavior: Option<StreamingBehavior>,
@@ -2561,7 +2618,7 @@
  }
  
  impl Command for PromptCommand {
-@@ -6430,6 +6603,9 @@
+@@ -6430,6 +6606,9 @@
  	/// Images attached to the message.
  	#[serde(default, skip_serializing_if = "Option::is_none")]
  	pub images: Option<Vec<ImageContent>>,
@@ -2571,7 +2628,7 @@
  }
  
  impl Command for SteerCommand {
-@@ -6450,6 +6626,9 @@
+@@ -6450,6 +6629,9 @@
  	/// Images attached to the message.
  	#[serde(default, skip_serializing_if = "Option::is_none")]
  	pub images: Option<Vec<ImageContent>>,
@@ -2581,7 +2638,7 @@
  }
  
  impl Command for FollowUpCommand {
-@@ -6675,7 +6854,7 @@
+@@ -6675,7 +6857,7 @@
  	}
  }
  
@@ -2590,7 +2647,7 @@
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
  pub struct GoalCommand {
  	pub op: GoalOp,
-@@ -6692,6 +6871,89 @@
+@@ -6692,6 +6874,89 @@
  
  	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
  		serde_json::from_value::<GoalResult>(data.unwrap_or_else(|| Value::Object(Map::new())))
@@ -2768,7 +2825,7 @@
  
  
  @dataclass(slots=True, frozen=True, kw_only=True)
-@@ -1711,6 +1746,15 @@
+@@ -1711,6 +1746,17 @@
      id: str
      method: Literal["set_editor_text"] = "set_editor_text"
      text: str
@@ -2781,19 +2838,23 @@
 +    method: Literal["custom"] = "custom"
 +    lines: tuple[str, ...]
 +    fullscreen: bool
++    overlay: bool | None = None
++    """When false, the view replaces the composer. Omitted frames use overlay placement."""
  
  
  @dataclass(slots=True, frozen=True, kw_only=True)
-@@ -1761,6 +1805,8 @@
+@@ -1761,6 +1807,10 @@
      launch_url: str | None = None
      """Short loopback redirect to `url`; the truncation-safe copy target."""
      instructions: str | None = None
 +    lines: tuple[str, ...] | None = None
 +    fullscreen: bool | None = None
++    overlay: bool | None = None
++    """When false, the view replaces the composer. Omitted frames use overlay placement."""
  
  
  @dataclass(slots=True, frozen=True, kw_only=True)
-@@ -1806,6 +1852,31 @@
+@@ -1806,6 +1856,31 @@
  
  
  @dataclass(slots=True, frozen=True, kw_only=True)
@@ -2825,7 +2886,7 @@
  class LiveConnectResult:
      voice: str
      sdp_answer: str
-@@ -1845,7 +1916,7 @@
+@@ -1845,7 +1920,7 @@
  """A session event, discriminated by `type`; `set_event_filter` selects which are sent."""
  
  
@@ -2834,7 +2895,7 @@
  """Unsolicited outbound frame (everything except responses and host tool/URI requests), discriminated by `type`."""
  
  
-@@ -2059,6 +2130,14 @@
+@@ -2059,6 +2134,14 @@
          priority=optional(payload, "priority", decode_int, path),
          thinking=optional(payload, "thinking", parse_thinking_config, path),
          compat=optional(payload, "compat", decode_json_object, path),
@@ -2849,7 +2910,7 @@
      )
  
  
-@@ -2191,6 +2270,7 @@
+@@ -2191,6 +2274,7 @@
          dump_tools=defaulted(payload, "dumpTools", array(parse_tool_descriptor), path, ()),
          context_usage=optional(payload, "contextUsage", parse_context_usage, path),
          goal=defaulted(payload, "goal", nullable(parse_goal_mode_state), path, None),
@@ -2857,7 +2918,7 @@
      )
  
  
-@@ -2929,6 +3009,12 @@
+@@ -2929,6 +3013,12 @@
          max_frame_bytes=optional(payload, "maxFrameBytes", decode_int, path),
          max_reassembled_frame_bytes=optional(payload, "maxReassembledFrameBytes", decode_int, path),
          supports_bash_exclude_from_context=optional(payload, "supportsBashExcludeFromContext", decode_bool, path),
@@ -2870,7 +2931,7 @@
      )
  
  
-@@ -3129,6 +3215,25 @@
+@@ -3129,6 +3219,25 @@
      required(payload, "type", cast('Decoder[Literal["command_output"]]', literal(frozenset({"command_output"}))), path)
      return CommandOutputEvent(
          text=required(payload, "text", decode_str, path),
@@ -2896,7 +2957,7 @@
      )
  
  
-@@ -3317,6 +3422,17 @@
+@@ -3317,6 +3426,18 @@
      return SetEditorTextUiRequest(
          id=required(payload, "id", decode_str, path),
          text=required(payload, "text", decode_str, path),
@@ -2911,19 +2972,21 @@
 +        id=required(payload, "id", decode_str, path),
 +        lines=required(payload, "lines", array(decode_str), path),
 +        fullscreen=required(payload, "fullscreen", decode_bool, path),
++        overlay=optional(payload, "overlay", decode_bool, path),
      )
  
  
-@@ -3364,6 +3480,8 @@
+@@ -3364,6 +3485,9 @@
          url=optional(payload, "url", decode_str, path),
          launch_url=optional(payload, "launchUrl", decode_str, path),
          instructions=optional(payload, "instructions", decode_str, path),
 +        lines=optional(payload, "lines", array(decode_str), path),
 +        fullscreen=optional(payload, "fullscreen", decode_bool, path),
++        overlay=optional(payload, "overlay", decode_bool, path),
      )
  
  
-@@ -3417,6 +3535,39 @@
+@@ -3417,6 +3541,39 @@
      payload = expect_object(value, path)
      return ClearContextResult(
          dropped_count=required(payload, "droppedCount", decode_float, path),
@@ -2963,7 +3026,7 @@
      )
  
  
-@@ -3524,6 +3675,8 @@
+@@ -3524,6 +3681,8 @@
          "btw_delta": parse_btw_delta_event,
          "btw_record": parse_btw_record_event,
          "command_output": parse_command_output_event,
@@ -2972,7 +3035,7 @@
          "session_info_update": parse_session_info_update_event,
          "config_update": parse_config_update_event,
          "rpc_frame_error": parse_rpc_frame_error_event,
-@@ -3574,20 +3727,24 @@
+@@ -3574,20 +3733,24 @@
      def _listen(self, frame_type: str, listener: Callable[..., None]) -> Callable[[], None]:
          raise NotImplementedError
  
@@ -2999,7 +3062,7 @@
          self._command("follow_up", params)
  
      def remove_queued_message(self, message: str, queue: QueuedMessageQueue) -> RemoveQueuedMessageResult:
-@@ -3663,7 +3820,7 @@
+@@ -3663,7 +3826,7 @@
          return required(expect_object(self._command("set_slow_mode", params), "set_slow_mode"), "enabled", decode_bool, "set_slow_mode")
  
      def goal(self, op: GoalOp, *, objective: str | None = None, token_budget: int | None = None) -> GoalResult:
@@ -3008,7 +3071,7 @@
          params: dict[str, object] = {}
          params["op"] = op
          if objective is not None:
-@@ -3671,6 +3828,39 @@
+@@ -3671,6 +3834,39 @@
          if token_budget is not None:
              params["token_budget"] = token_budget
          return parse_goal_result(self._command("goal", params), "goal")
@@ -3048,7 +3111,7 @@
  
      def set_ask_dialog(self, enabled: bool) -> bool:
          """Opt in to `ask` UI requests; returns the applied setting."""
-@@ -4119,6 +4309,14 @@
+@@ -4119,6 +4315,14 @@
      def on_command_output(self, listener: Callable[[CommandOutputEvent], None]) -> Callable[[], None]:
          """Subscribe to `command_output`: Output of a builtin slash command."""
          return self._listen("command_output", listener)
@@ -3063,7 +3126,7 @@
  
      def on_session_info_update(self, listener: Callable[[SessionInfoUpdateEvent], None]) -> Callable[[], None]:
          """Subscribe to `session_info_update`: A builtin slash command changed the session title."""
-@@ -4332,6 +4530,7 @@
+@@ -4332,6 +4536,7 @@
      "ConfirmUiRequest",
      "ContextUsage",
      "CustomMessage",
@@ -3071,7 +3134,7 @@
      "DeveloperMessage",
      "DictationEndEvent",
      "DictationStateEvent",
-@@ -4374,8 +4573,16 @@
+@@ -4374,8 +4579,16 @@
      "LogoutAccountConnection",
      "LogoutAccountLink",
      "LogoutResult",
@@ -3088,7 +3151,7 @@
      "MessageContent",
      "MessageEndEvent",
      "MessageStartEvent",
-@@ -4535,6 +4742,7 @@
+@@ -4535,6 +4748,7 @@
      "parse_confirm_ui_request",
      "parse_context_usage",
      "parse_custom_message",
@@ -3096,7 +3159,7 @@
      "parse_developer_message",
      "parse_dictation_end_event",
      "parse_dictation_state_event",
-@@ -4570,8 +4778,15 @@
+@@ -4570,8 +4784,15 @@
      "parse_logout_account_connection",
      "parse_logout_account_link",
      "parse_logout_result",
@@ -3134,7 +3197,7 @@
      MessageEndEvent,
      MessageStartEvent,
      MessageUpdateEvent,
-@@ -45,6 +47,24 @@
+@@ -45,6 +47,25 @@
  
  
  class ProtocolParsingTests(unittest.TestCase):
@@ -3149,17 +3212,18 @@
 +
 +        custom = parse_notification({
 +            "type": "extension_ui_request", "id": "view-1", "method": "custom",
-+            "lines": ["Fixture"], "fullscreen": True,
++            "lines": ["Fixture"], "fullscreen": False, "overlay": False,
 +        })
 +        self.assertIsInstance(custom, ExtensionUiRequest)
 +        self.assertEqual(custom.method, "custom")
++        self.assertIs(custom.overlay, False)
 +        self.assertTrue(custom.requires_response())
 +        self.assertEqual(custom.lines, ("Fixture",))
 +
      def test_parse_session_state_goal(self) -> None:
          base = {"sessionId": "s", "goal": None}
          self.assertIsNone(parse_session_state(base).goal)
-@@ -126,6 +146,7 @@
+@@ -126,6 +147,7 @@
                  {
                      "type": "cache_warming_end",
                      "phase": "idle",

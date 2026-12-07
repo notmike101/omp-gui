@@ -458,6 +458,7 @@ def run(host_exe, omp, root, model, live_lifecycle, oauth, goals):
 
             invocation = action("prompt", {"message": "/fixture-tui"})
             initial = wait_for(active_control, "native interactive extension view")
+            assert initial["overlay"] is True, initial
             assert "Fixture terminal control. Press q." in initial["lines"]
             action("extension_ui_response", {"id": initial["id"], "data": {"columns": 67, "rows": 19}})
             wait_for(lambda: "Fixture width: 67" in (active_control() or {}).get("lines", []),
@@ -476,8 +477,16 @@ def run(host_exe, omp, root, model, live_lifecycle, oauth, goals):
             action("extension_ui_response", {"id": cancellation["id"], "cancelled": True})
             wait_for(lambda: not active_control() and host.request(base + "/events")["status"] in ("idle", "error"),
                      "cancel releases the interactive extension")
+            action("prompt", {"message": "/fixture-tui close"})
+            closing = wait_for(active_control, "overlay whose extension closes it")
+            action("extension_ui_response", {"id": closing["id"], "data": {"input": "q"}})
+            wait_for(lambda: find_event(lambda event: event.get("message") ==
+                                       "Fixture closed the overlay and then completed"), "extension finishes after hiding the overlay")
+            wait_for(lambda: not active_control() and host.request(base + "/events")["status"] == "idle",
+                     "programmatically closed extension settles")
             action("prompt", {"message": "/fixture-node"})
             node = wait_for(active_control, "declarative extension view")
+            assert node["overlay"] is False and node["fullscreen"] is False, node
             assert "Fixture node count: 0" in [line.rstrip() for line in node["lines"]]
             action("extension_ui_response", {"id": node["id"], "data": {"input": "\x1b[A"}})
             wait_for(lambda: any("Fixture node count: 1" in line

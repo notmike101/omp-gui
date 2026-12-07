@@ -1079,7 +1079,7 @@ impl eframe::App for Desktop {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.draw(ui);
-        if self.active_custom_dialog().is_some() {
+        if self.custom_input_active(ui.ctx()) {
             self.save_local(false);
             return;
         }
