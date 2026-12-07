@@ -288,6 +288,11 @@ impl Draft {
         };
         let mut body = body;
         body["scope"] = json!(self.scope);
+        if self.tab == Tab::Skills && matches!(self.kind.as_str(), "skill_install" | "skill_update")
+        {
+            // Older hosts accepted the generic confirmation as script approval.
+            body["approval"] = Value::Null;
+        }
         let kind = match self.tab {
             Tab::Skills | Tab::Resources => label(RESOURCE_KINDS, &self.kind),
             Tab::Mcp => label(MCP_KINDS, &self.kind),
@@ -365,6 +370,7 @@ pub(super) struct ManagementWindow {
     pending: Option<(Uuid, Operation)>,
     draft: Option<Draft>,
     confirmation: Option<Write>,
+    script_review: Option<omp_gui::SkillScriptReview>,
     error: Option<String>,
     notice: Option<&'static str>,
 }
@@ -609,6 +615,15 @@ impl ManagementWindow {
                     })
                     .map_err(|_| "The host returned an invalid resource.".into())
             }
+            (Operation::Write(mut write), Ok(value)) if value["script_review"].is_object() => {
+                serde_json::from_value::<omp_gui::SkillScriptReview>(value["script_review"].clone())
+                    .map(|review| {
+                        write.body["approval"] = json!(review.approval);
+                        self.confirmation = Some(write);
+                        self.script_review = Some(review);
+                    })
+                    .map_err(|_| "OMP returned an invalid skill script review.".into())
+            }
             (Operation::Write(write), Ok(value)) if value["ok"] == true => {
                 self.load_skills |= write.body["action"] == "skill_forget";
                 if let Some(key) = write.body["key"].as_str() {
@@ -821,23 +836,49 @@ impl ManagementWindow {
             let modal =
                 egui::Modal::new(egui::Id::unique("omp-management-confirm")).show(&ctx, |ui| {
                     ui.set_width(440.0_f32.min(ctx.content_rect().width() - 40.0));
-                    ui.heading("Confirm OMP change");
+                    let review = self.script_review.as_ref();
+                    ui.heading(if review.is_some() {
+                        "Review skill scripts"
+                    } else {
+                        "Confirm OMP change"
+                    });
                     ui.label(&write.summary);
                     ui.label(&self.root_label);
-                    ui.label(write.trust);
+                    if let Some(review) = review {
+                        ui.label(format!("{}@{}", review.id, review.version));
+                        ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                            for file in &review.files {
+                                ui.monospace(if file.executable {
+                                    format!("{} (executable)", file.path)
+                                } else {
+                                    file.path.clone()
+                                });
+                            }
+                        });
+                    } else {
+                        ui.label(write.trust);
+                    }
                     ui.horizontal(|ui| {
                         let cancel = ui.button("Cancel").clicked();
-                        let confirm = ui.button("Confirm and apply").clicked();
+                        let confirm = ui
+                            .button(if review.is_some() {
+                                "Approve scripts and apply"
+                            } else {
+                                "Confirm and apply"
+                            })
+                            .clicked();
                         (cancel, confirm)
                     })
                     .inner
                 });
             if modal.inner.1 {
+                self.script_review = None;
                 let mut write = self.confirmation.take().expect("visible confirmation");
                 write.confirm();
                 next = Some(Operation::Write(write));
             } else if modal.inner.0 || modal.should_close() {
                 self.confirmation = None;
+                self.script_review = None;
             }
         }
         if let Some(operation) = next {

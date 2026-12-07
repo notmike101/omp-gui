@@ -17,6 +17,8 @@ The companion engine supplies the settings labels and choices from OMP's registr
 
 With the companion engine, skill and command edits and package changes refresh the affected open conversations' skill and command lists. A running conversation keeps its current resources until the turn settles. Global changes refresh open Windows conversations. Project changes refresh the selected checkout and open conversations rooted inside it. Restart OMP to reload extension hooks and tools.
 
+When a registry install or update includes scripts, the companion engine shows the exact package version and files for a separate approval. If the registry changes the selection in the meantime, Settings asks you to review the new selection. OMP checks the downloaded archive against the reviewed files before installing. Stock OMP can still install packages that require no script approval through Settings.
+
 In a conversation, **Session → MCP connections** lists the configured servers, tests a temporary connection, or starts OAuth reauthorization. With the companion engine, the conversation shows an **Open authorization in browser** button with the issuer's host. Use **Stop** to cancel a pending authorization. The official engine opens the workstation browser itself. If a server stays disconnected after reauthorization, its saved credentials apply on the next connection.
 
 ### Live MCP controls on Windows

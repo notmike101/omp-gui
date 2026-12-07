@@ -261,7 +261,9 @@ pub(super) async fn plugin(
                 | PluginAction::SkillUninstall
                 | PluginAction::SkillForget
         );
-        management.edit_plugin(edit)?;
+        if let Some(review) = management.edit_plugin(edit)? {
+            return Ok(json!({"script_review":review}));
+        }
         if refresh && let Some(cwd) = management.windows_cwd() {
             session::resources_changed(&host, cwd, scope);
         }

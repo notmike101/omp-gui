@@ -175,6 +175,22 @@ pub struct PluginEdit {
     #[serde(default)]
     pub value: String,
     pub confirmed: bool,
+    #[serde(default)]
+    pub approval: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct SkillScriptFile {
+    pub path: String,
+    pub executable: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct SkillScriptReview {
+    pub id: String,
+    pub version: String,
+    pub files: Vec<SkillScriptFile>,
+    pub approval: String,
 }
 
 #[derive(Serialize)]
@@ -226,7 +242,11 @@ fn profile_settings(
                 management.edit_resource(serde_json::from_value(body).map_err(bad_request)?)?
             }
             "plugin" => {
-                management.edit_plugin(serde_json::from_value(body).map_err(bad_request)?)?
+                if let Some(review) =
+                    management.edit_plugin(serde_json::from_value(body).map_err(bad_request)?)?
+                {
+                    return Ok(json!({"script_review":review}));
+                }
             }
             "skills" => return management.skills(body["q"].as_str()),
             "plugin_option" => {
@@ -797,7 +817,7 @@ impl Management {
         Ok(())
     }
 
-    pub fn edit_plugin(&self, edit: PluginEdit) -> io::Result<()> {
+    pub fn edit_plugin(&self, edit: PluginEdit) -> io::Result<Option<SkillScriptReview>> {
         let _guard = write_guard(edit.confirmed)?;
         use PluginAction::*;
         let target = edit.target.as_str();
@@ -813,7 +833,7 @@ impl Management {
                 return Err(invalid("Choose a learned skill from the global profile"));
             }
             self.cli(&["skill", "forget", "--yes", "--", target])?;
-            return Ok(());
+            return Ok(None);
         }
         if let Some(action) = skill_action {
             if target.is_empty()
@@ -828,11 +848,28 @@ impl Management {
                 args.push("--global");
             }
             if action != "uninstall" {
-                args.push("--yes");
+                args.push("--json");
+                if let Some(approval) = &edit.approval {
+                    if approval.len() != 64
+                        || !approval.bytes().all(|byte| byte.is_ascii_hexdigit())
+                    {
+                        return Err(invalid("Invalid skill script approval"));
+                    }
+                    args.extend(["--script-approval", approval]);
+                }
             }
             args.extend(["--", target]);
-            run(self.command()?, &args, Duration::from_secs(120))?;
-            return Ok(());
+            let output = run(self.command()?, &args, Duration::from_secs(120))?;
+            if action == "uninstall" || (!output.starts_with(b"{") && edit.approval.is_none()) {
+                return Ok(None);
+            }
+            let result: Value = serde_json::from_slice(&output).map_err(io::Error::other)?;
+            if result["ok"] == true {
+                return Ok(None);
+            }
+            let review = serde_json::from_value(result["script_review"].clone())
+                .map_err(|_| invalid("OMP returned an invalid skill script review"))?;
+            return Ok(Some(review));
         }
         let marketplace = matches!(
             edit.action,
@@ -885,7 +922,7 @@ impl Management {
                 _ => unreachable!(),
             };
             self.cli(&args)?;
-            return Ok(());
+            return Ok(None);
         }
         if project {
             if !marketplace_plugin_id(target) {
@@ -941,7 +978,7 @@ impl Management {
             ]
         };
         run(self.command()?, &args, Duration::from_secs(120))?;
-        Ok(())
+        Ok(None)
     }
 }
 
@@ -1826,6 +1863,7 @@ fn real_omp_management_fixture() {
             option: String::new(),
             value: String::new(),
             confirmed: true,
+            approval: None,
         })
     };
     plugin(Scope::User, PluginAction::MarketplaceAdd, "./marketplace").unwrap();
@@ -1934,6 +1972,7 @@ fn real_omp_management_fixture() {
             option: "token".into(),
             value: "fixture-secret-override".into(),
             confirmed: true,
+            approval: None,
         })
         .unwrap();
     assert_eq!(
@@ -2046,6 +2085,7 @@ fn real_omp_management_fixture() {
                 option: "mode".into(),
                 value: value.into(),
                 confirmed: true,
+                approval: None,
             })
         };
         assert!(edit(Scope::Project, PluginAction::ConfigSet, "global-b").is_err());

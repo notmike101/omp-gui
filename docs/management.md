@@ -88,7 +88,9 @@ The scope values are `user` and `project`. Agent and skill documents require YAM
 
 Actions are `install`, `uninstall`, `upgrade`, `enable`, `disable`, `link`, `marketplace_add`, `marketplace_remove`, and `marketplace_update`. Each call delegates a single target to OMP. Project scope requires a qualified `name@marketplace`. Remaining package sources, local links, and marketplace registry operations use user scope.
 
-All mutations return `{"ok":true}`. Invalid input returns 400, a stale resource revision or missing project-scope installation returns 409, and a timed-out OMP command returns 504. Refresh after a lifecycle operation or a timeout because OMP owns its registry and may make partial progress.
+Skill actions are `skill_install`, `skill_update`, `skill_uninstall`, and `skill_forget`. For install and update, send `approval: null` on the initial request. The companion may reply with `script_review` containing `id`, `version`, `files`, and `approval` before downloading the package. After showing the package and files and getting confirmation, resend the same request with the returned `approval`. A changed script-bearing selection returns a new review. The approval is bound to the operation, scope, destination manifest, registry, and package content.
+
+Successful mutations return `{"ok":true}`. Invalid input returns 400, a stale resource revision or missing project-scope installation returns 409, and a timed-out OMP command returns 504. Refresh after a lifecycle operation or a timeout because OMP owns its registry and may make partial progress.
 
 ## Discovery coverage
 

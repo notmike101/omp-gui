@@ -820,7 +820,62 @@ fn skills_registry_and_learned_rows_route_through_settings() {
     );
     click(&mut app, "Install…");
     assert!(label(&frame(&mut app, vec![]), "@fixture/pdf@1.2.3").is_some());
-    click(&mut app, "Cancel");
+    click(&mut app, "Review save");
+    frame(&mut app, vec![]);
+    click(&mut app, "Confirm and apply");
+    let install = requests
+        .try_iter()
+        .find_map(|request| match request {
+            Request::Http {
+                reply: Reply::Management(id),
+                path,
+                body: Some(body),
+                ..
+            } if path.ends_with("/management/plugin")
+                && body["action"] == "skill_install"
+                && body.get("approval").is_some_and(Value::is_null) =>
+            {
+                Some(id)
+            }
+            _ => None,
+        })
+        .unwrap();
+    let approval = "a".repeat(64);
+    app.apply_management(
+        install,
+        Ok(json!({"script_review":{
+            "id":"@fixture/pdf", "version":"1.2.3", "approval":approval,
+            "files":[{"path":"scripts/preview.sh","executable":true}]
+        }})),
+    );
+    frame(&mut app, vec![]);
+    let painted = frame(&mut app, vec![]);
+    assert!(label(&painted, "@fixture/pdf@1.2.3").is_some());
+    assert!(label(&painted, "scripts/preview.sh (executable)").is_some());
+    assert!(requests.try_iter().all(|request| !matches!(request,
+        Request::Http { body: Some(body), .. } if body["approval"].is_string())));
+    click(&mut app, "Approve scripts and apply");
+    let installed = requests
+        .try_iter()
+        .find_map(|request| match request {
+            Request::Http {
+                reply: Reply::Management(id),
+                path,
+                body: Some(body),
+                ..
+            } if path.ends_with("/management/plugin")
+                && body["action"] == "skill_install"
+                && body["target"] == "@fixture/pdf@1.2.3"
+                && body["approval"] == approval =>
+            {
+                Some(id)
+            }
+            _ => None,
+        })
+        .unwrap();
+    app.apply_management(installed, Ok(json!({"ok":true})));
+    let refresh = response("/management", &[]);
+    app.apply_management(refresh, Ok(json!({})));
     click(&mut app, "Learned");
     let learned = response("/management/skills", &[]);
     app.apply_management(

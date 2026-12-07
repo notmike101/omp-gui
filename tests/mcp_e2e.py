@@ -120,7 +120,6 @@ class EchoModel(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         request = urlsplit(self.path)
-        package = "/api/v1/skills/@fixture/synthetic"
         if request.path == "/api/v1/search":
             assert parse_qs(request.query)["q"] == ["fixture synthetic"]
             result = {"total": 1, "page": 1, "perPage": 20, "hits": [{
@@ -128,17 +127,16 @@ class EchoModel(http.server.BaseHTTPRequestHandler):
                 "description": "Skill registry fixture", "keywords": [],
                 "publisher": {"username": "fixture"}, "updatedAt": 0, "weeklyDownloads": 0,
             }]}
-            body = json.dumps(result).encode()
-            kind = "application/json"
-        elif request.path == package:
-            body = json.dumps(self.server.skill_packument).encode()
-            kind = "application/json"
-        elif request.path == package + "/versions/1.2.3/tarball":
-            body = self.server.skill_archive
-            kind = "application/gzip"
+        elif request.path in self.server.skill_payloads:
+            result = self.server.skill_payloads[request.path]
         else:
             self.send_error(404)
             return
+        if isinstance(result, bytes):
+            body, kind = result, "application/gzip"
+            self.server.skill_downloads.append(request.path)
+        else:
+            body, kind = json.dumps(result).encode(), "application/json"
         self.send_response(200)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(body)))
@@ -412,6 +410,89 @@ def foreign_history(host, route, root, home, project):
     print("Claude Code and Codex copies retained their transcripts and opened in the selected checkout", flush=True)
 
 
+def registry_skill(model, name, version, script=False):
+    skill_markdown = f"---\nname: {name}\ndescription: Registry fixture skill\n---\nFixture content\n".encode()
+    paths = [("SKILL.md", skill_markdown, False)]
+    if script:
+        paths.append((f"scripts/check-{version}.sh", b"#!/bin/sh\n# Fixture only\n", True))
+    archive = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode="w:gz") as bundle:
+        for path, body, executable in paths:
+            entry = tarfile.TarInfo(path)
+            entry.size = len(body)
+            entry.mode = 0o755 if executable else 0o644
+            bundle.addfile(entry, io.BytesIO(body))
+    data = archive.getvalue()
+    integrity = "sha512-" + base64.b64encode(hashlib.sha512(data).digest()).decode()
+    summary = {"version": version, "integrity": integrity, "hasScripts": script, "yanked": False}
+    package = f"/api/v1/skills/@fixture/{name}"
+    entry = model.skill_payloads.setdefault(package, {"scope": "fixture", "name": name, "distTags": {}, "versions": {}})
+    entry["distTags"]["latest"] = version
+    entry["versions"][version] = summary
+    manifest = f"{package}/versions/{version}"
+    model.skill_payloads[manifest] = {**summary, "files": [
+        {"path": path, "executable": executable, "size": len(body), "sha256": hashlib.sha256(body).hexdigest()}
+        for path, body, executable in paths
+    ]}
+    model.skill_payloads[manifest + "/tarball"] = data
+
+
+def skill_script_approval(host, route, model, project, companion):
+    registry_skill(model, "scripted", "1.0.0", script=True)
+    install = {"scope": "project", "action": "skill_install", "target": "@fixture/scripted", "confirmed": True}
+    before = len(model.skill_downloads)
+    if not companion:
+        rejects(400, lambda: host.request(route + "/plugin", install))
+        assert len(model.skill_downloads) == before
+        return
+
+    def review(body, version):
+        result = host.request(route + "/plugin", body)["script_review"]
+        assert result["id"] == "@fixture/scripted" and result["version"] == version
+        assert result["files"] == [{"path": f"scripts/check-{version}.sh", "executable": True}]
+        return result["approval"]
+
+    lock_file = project / ".omp/skills.lock.json"
+    initial = lock_file.read_bytes()
+    first = review(install, "1.0.0")
+    registry_skill(model, "scripted", "1.1.0", script=True)
+    second = review(install | {"approval": first}, "1.1.0")
+    assert first != second and lock_file.read_bytes() == initial
+    assert len(model.skill_downloads) == before
+    assert host.request(route + "/plugin", install | {"approval": second}) == {"ok": True}
+    assert json.loads(lock_file.read_bytes())["skills"]["@fixture/scripted"]["version"] == "1.1.0"
+    registry_skill(model, "scripted", "1.2.0", script=True)
+    update = install | {"action": "skill_update"}
+    approved = review(update, "1.2.0")
+    assert len(model.skill_downloads) == before + 1
+    assert host.request(route + "/plugin", update | {"approval": approved}) == {"ok": True}
+    assert json.loads(lock_file.read_bytes())["skills"]["@fixture/scripted"]["version"] == "1.2.0"
+
+    registry_skill(model, "scripted", "1.3.0", script=True)
+    manifest = model.skill_payloads["/api/v1/skills/@fixture/scripted/versions/1.3.0"]
+    manifest["files"][1]["path"] = "scripts/incorrect.sh"
+    pending = host.request(route + "/plugin", update)["script_review"]
+    old_lock = lock_file.read_bytes()
+    rejects(400, lambda: host.request(route + "/plugin", update | {"approval": pending["approval"]}))
+    assert lock_file.read_bytes() == old_lock
+    print("Skill installs and updates waited for exact script approval and rejected a mismatched archive", flush=True)
+
+
+def global_skill_script_approval(omp, env, model, root, agent):
+    registry_skill(model, "global-scripted", "1.0.0", script=True)
+
+    def invoke(directory, *args):
+        cwd = root / directory
+        cwd.mkdir()
+        command = [omp, "skill", "install", "--json", "--global", *args, "--", "@fixture/global-scripted"]
+        return json.loads(subprocess.check_output(command, cwd=cwd, env=env, timeout=15))
+
+    review = invoke("profile-review")["script_review"]
+    assert not (agent / "skills.lock.json").exists()
+    assert invoke("profile-apply", "--script-approval", review["approval"]) == {"ok": True}
+    assert json.loads((agent / "skills.lock.json").read_bytes())["skills"]["@fixture/global-scripted"]["version"] == "1.0.0"
+
+
 def run(host_exe, omp, root, model, live_lifecycle, oauth, goals):
     home = root / "home"
     agent = home / "agent"
@@ -428,17 +509,8 @@ def run(host_exe, omp, root, model, live_lifecycle, oauth, goals):
     (extensions / fixture_ui.name).write_bytes(fixture_ui.read_bytes())
     project = root / "workspace with spaces"
     project.mkdir()
-    skill_markdown = b"---\nname: synthetic\ndescription: A synthetic registry skill\n---\nFixture content\n"
-    archive = io.BytesIO()
-    with tarfile.open(fileobj=archive, mode="w:gz") as bundle:
-        entry = tarfile.TarInfo("SKILL.md")
-        entry.size = len(skill_markdown)
-        bundle.addfile(entry, io.BytesIO(skill_markdown))
-    model.skill_archive = archive.getvalue()
-    integrity = "sha512-" + base64.b64encode(hashlib.sha512(model.skill_archive).digest()).decode()
-    model.skill_packument = {"scope": "fixture", "name": "synthetic", "distTags": {"latest": "1.2.3"},
-                             "versions": {"1.2.3": {"version": "1.2.3", "integrity": integrity,
-                                                    "hasScripts": False, "yanked": False}}}
+    model.skill_payloads, model.skill_downloads = {}, []
+    registry_skill(model, "synthetic", "1.2.3")
     trace = root / "mcp-events.jsonl"
     (agent / "config.yml").write_text(
         "autoResume: false\nsession:\n  autoTitle: false\n"
@@ -489,7 +561,9 @@ def run(host_exe, omp, root, model, live_lifecycle, oauth, goals):
         lock = json.loads((project / ".omp/skills.lock.json").read_text(encoding="utf-8"))
         assert lock["skills"]["@fixture/synthetic"]["version"] == "1.2.3"
         assert not (agent / "skills.lock.json").exists()
+        skill_script_approval(host, route, model, project, live_lifecycle)
         if live_lifecycle:
+            global_skill_script_approval(omp, env, model, root, agent)
             foreign_history(host, route.removesuffix("/management"), root, home, project)
             learned = agent / "managed-skills" / "fixture-repeat" / "SKILL.md"
             learned.parent.mkdir(parents=True)

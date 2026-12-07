@@ -5453,7 +5453,23 @@
  		return;
 --- a/packages/coding-agent/src/cli/skill-cli.ts
 +++ b/packages/coding-agent/src/cli/skill-cli.ts
-@@ -36,7 +36,9 @@
+@@ -18,7 +18,14 @@
+ } from "@oh-my-pi/pi-wire/skillshare";
+ import { StencilCredential } from "../stencil/credential";
+ import { parseSkillSpec, type SkillSpec, SkillshareClient, SkillshareError } from "../skillshare/client";
+-import { installSkills, searchSkills, showSkillInfo, uninstallSkills, updateSkills } from "../skillshare/installer";
++import {
++	installSkills,
++	reviewableSkillChange,
++	searchSkills,
++	showSkillInfo,
++	uninstallSkills,
++	updateSkills,
++} from "../skillshare/installer";
+ import { bumpVersion, type PackResult, packSkill, SEMVER_RE } from "../skillshare/pack";
+ import { handleSkillList } from "./skill-list";
+ 
+@@ -36,7 +43,9 @@
  	| "uninstall"
  	| "search"
  	| "info"
@@ -5464,7 +5480,7 @@
  
  export const SKILL_ACTIONS: readonly SkillAction[] = [
  	"publish",
-@@ -53,6 +55,8 @@
+@@ -53,6 +62,8 @@
  	"search",
  	"info",
  	"list",
@@ -5473,7 +5489,15 @@
  ];
  
  export interface SkillCommandArgs {
-@@ -84,6 +88,8 @@
+@@ -68,6 +79,7 @@
+ 		undo?: boolean;
+ 		global?: boolean;
+ 		yes?: boolean;
++		scriptApproval?: string;
+ 		json?: boolean;
+ 		sort?: SkillSearchSort;
+ 		package?: string[];
+@@ -84,6 +96,8 @@
    search <query> [--sort relevance|downloads|recent] [--json]
    info <@scope/name[@version]> [--json]
    list [dir] [--json]                             Skills a session in dir resolves, with warnings
@@ -5482,7 +5506,25 @@
  
  Publish and manage:
    publish [dir] [--scope s] [--tag t] [--dry-run] [--allow-secrets]
-@@ -499,6 +505,22 @@
+@@ -470,6 +484,17 @@
+ 
+ async function dispatch(cmd: SkillCommandArgs): Promise<number> {
+ 	const { args, flags, cwd } = cmd;
++	if ((cmd.action === "install" || cmd.action === "update") && flags.json && !flags.yes) {
++		const target = args[0];
++		if (!target || args.length !== 1) throw new CliUsageError("JSON skill changes require one package target");
++		return reviewableSkillChange({
++			action: cmd.action,
++			target,
++			global: flags.global === true,
++			cwd,
++			approval: flags.scriptApproval,
++		});
++	}
+ 	switch (cmd.action) {
+ 		case "publish":
+ 			return handlePublish(cmd);
+@@ -499,6 +524,22 @@
  			if (!query) throw new CliUsageError("usage: omp skill search <query>");
  			return searchSkills({ query, sort: flags.sort ?? "relevance", json: flags.json === true });
  		}
@@ -5505,3 +5547,200 @@
  		case "list":
  			return handleSkillList(args, cwd, flags.json === true);
  		case "info": {
+--- a/packages/coding-agent/src/commands/skill.ts
++++ b/packages/coding-agent/src/commands/skill.ts
+@@ -22,7 +22,10 @@
+ 	static flags = {
+ 		global: Flags.boolean({ char: "g", description: "Use the user-global skills.json (install/update/uninstall)" }),
+ 		yes: Flags.boolean({ char: "y", description: "Install or update skills that ship scripts without asking" }),
+-		json: Flags.boolean({ description: "Output JSON (search, info, token, list)" }),
++		json: Flags.boolean({ description: "Output JSON (search, info, token, list, install, update)" }),
++		"script-approval": Flags.string({
++			description: "Approve the script review returned by a JSON install or update",
++		}),
+ 		sort: Flags.string({ description: "Search order", options: ["relevance", "downloads", "recent"] }),
+ 		scope: Flags.string({ description: "Publishing scope (default: your Stencil username)" }),
+ 		tag: Flags.string({ description: "Dist-tag for the published version" }),
+@@ -64,6 +67,7 @@
+ 				undo: flags.undo,
+ 				global: flags.global,
+ 				yes: flags.yes,
++				scriptApproval: flags["script-approval"],
+ 				json: flags.json,
+ 				sort: flags.sort as SkillSearchSort | undefined,
+ 				package: flags.package,
+--- a/packages/coding-agent/src/skillshare/installer.ts
++++ b/packages/coding-agent/src/skillshare/installer.ts
+@@ -102,6 +102,7 @@
+ export async function storeSkillVersion(
+ 	client: SkillshareClient,
+ 	pkg: { scope: string; name: string; version: string; integrity: string },
++	approvedScripts?: readonly SkillFile[],
+ ): Promise<string> {
+ 	const dir = getSkillStorePath(pkg.scope, pkg.name, pkg.version);
+ 	if ((await readStoredIntegrity(dir)) === pkg.integrity) return dir;
+@@ -115,6 +116,24 @@
+ 	// readTar rejects absolute, non-normalized, duplicate, and non-regular entries.
+ 	// Bun's gzip APIs need an ArrayBuffer-backed view; the client's bytes may sit on a SharedArrayBuffer-typed backing.
+ 	const entries = readTar(Bun.gunzipSync(new Uint8Array(tgz)));
++	if (approvedScripts) {
++		const scriptEntries = entries.filter(entry => entry.executable || entry.path.startsWith("scripts/"));
++		if (
++			scriptEntries.length !== approvedScripts.length ||
++			scriptEntries.some(
++				entry =>
++					!approvedScripts.some(
++						file =>
++							file.path === entry.path &&
++							file.executable === entry.executable &&
++							file.size === entry.content.byteLength &&
++							file.sha256 === new Bun.CryptoHasher("sha256").update(entry.content).digest("hex"),
++					),
++			)
++		) {
++			throw new Error(`${label}: archive scripts do not match the reviewed files; nothing was installed`);
++		}
++	}
+ 	if (entries.some(entry => entry.path === STORE_INTEGRITY_FILE)) {
+ 		throw new Error(`${label}: archive contains reserved path ${STORE_INTEGRITY_FILE}`);
+ 	}
+@@ -193,6 +212,8 @@
+ export interface ScriptApprovalRequest {
+ 	id: string;
+ 	version: string;
++	integrity: string;
++	manifest: string;
+ 	/** Executables and everything under `scripts/`. */
+ 	files: SkillFile[];
+ }
+@@ -200,6 +221,7 @@
+ export interface SkillInstallHooks {
+ 	/** Resolve `true` to install a version that ships scripts. */
+ 	confirmScripts(request: ScriptApprovalRequest): Promise<boolean>;
++	verifyApproval?(): void;
+ 	warn(message: string): void;
+ }
+ 
+@@ -282,7 +304,7 @@
+ 	state: InstallState,
+ 	hooks: SkillInstallHooks,
+ ): Promise<SkillChange[]> {
+-	const work: Array<{ plan: PlannedInstall; stored: boolean }> = [];
++	const work: Array<{ plan: PlannedInstall; stored: boolean; scripts?: readonly SkillFile[] }> = [];
+ 	for (const plan of plans) {
+ 		const locked = state.lock.skills[plan.id];
+ 		if (locked?.version === plan.version && locked.integrity !== plan.integrity) {
+@@ -293,19 +315,35 @@
+ 		const stored =
+ 			(await readStoredIntegrity(getSkillStorePath(plan.scope, plan.name, plan.version))) === plan.integrity;
+ 		if (stored && locked?.version === plan.version && state.manifest.skills[plan.id] === plan.range) continue;
++		let scripts: readonly SkillFile[] | undefined = hooks.verifyApproval ? [] : undefined;
+ 		if (!stored && plan.hasScripts && !state.yes) {
+ 			const manifest: SkillVersionManifest = await client.version(plan.scope, plan.name, plan.version);
+ 			const files = manifest.files.filter(file => file.executable || file.path.startsWith("scripts/"));
+-			if (!(await hooks.confirmScripts({ id: plan.id, version: plan.version, files }))) {
++			if (scripts) {
++				if (manifest.integrity !== plan.integrity || files.length === 0) {
++					throw new Error(`${plan.id}@${plan.version}: the script manifest does not match the selected package`);
++				}
++				scripts = files;
++			}
++			if (
++				!(await hooks.confirmScripts({
++					id: plan.id,
++					version: plan.version,
++					integrity: plan.integrity,
++					manifest: state.paths.manifest,
++					files,
++				}))
++			) {
+ 				throw new Error(`Installation of ${plan.id}@${plan.version} was declined`);
+ 			}
+ 		}
+-		work.push({ plan, stored });
++		work.push({ plan, stored, scripts });
+ 	}
+ 	if (work.length === 0) return [];
+-
+-	for (const { plan, stored } of work) {
+-		if (!stored) await storeSkillVersion(client, plan);
++	hooks.verifyApproval?.();
++
++	for (const { plan, stored, scripts } of work) {
++		if (!stored) await storeSkillVersion(client, plan, scripts);
+ 	}
+ 
+ 	const changes: SkillChange[] = [];
+@@ -669,6 +707,72 @@
+ 	});
+ }
+ 
++/** Non-interactive counterpart of the TUI script confirmation for one selected package. */
++export function reviewableSkillChange(opts: {
++	action: "install" | "update";
++	target: string;
++	global: boolean;
++	cwd: string;
++	approval?: string;
++}): Promise<number> {
++	return withClient(async client => {
++		let approved = false;
++		let review:
++			| { id: string; version: string; files: { path: string; executable: boolean }[]; approval: string }
++			| undefined;
++		const hooks: SkillInstallHooks = {
++			warn: CLI_HOOKS.warn,
++			confirmScripts: async request => {
++				const files = request.files.map(({ path, executable, sha256, size }) => ({
++					path,
++					executable,
++					sha256,
++					size,
++				}));
++				const challenge = [
++					opts.action,
++					opts.target,
++					opts.global,
++					request.manifest,
++					client.registryUrl,
++					request.id,
++					request.version,
++					request.integrity,
++					files,
++				];
++				const approval = new Bun.CryptoHasher("sha256").update(JSON.stringify(challenge)).digest("hex");
++				if (opts.approval === approval) {
++					approved = true;
++					return true;
++				}
++				review = {
++					id: request.id,
++					version: request.version,
++					files: files.map(({ path, executable }) => ({ path, executable })),
++					approval,
++				};
++				return false;
++			},
++			verifyApproval: () => {
++				if (opts.approval && !approved) throw new Error("The selected skill package changed. Review it again.");
++			},
++		};
++		try {
++			if (opts.action === "install") {
++				await installSkillPackages(client, { ...opts, specs: [opts.target], yes: false }, hooks);
++			} else {
++				await updateSkillPackages(client, { ...opts, names: [opts.target], yes: false }, hooks);
++			}
++		} catch (error) {
++			if (!review) throw error;
++			process.stdout.write(`${JSON.stringify({ script_review: review })}\n`);
++			return 0;
++		}
++		process.stdout.write(`${JSON.stringify({ ok: true })}\n`);
++		return 0;
++	});
++}
++
+ export async function uninstallSkills(opts: { names: string[]; global: boolean; cwd: string }): Promise<number> {
+ 	try {
+ 		const removed = await uninstallSkillPackages(opts);
