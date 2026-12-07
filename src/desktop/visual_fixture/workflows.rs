@@ -135,19 +135,22 @@ fn plan_mode_routes_the_slash_command_and_requires_an_answer() {
     );
     transcript.dialogs.push_back(json!({
         "id":"plan-review","method":"confirm","planReview":true,
-        "title":"Approve plan and continue","message":"# Synthetic plan\n\n".repeat(32)
+        "title":"Review plan","message":"# Synthetic plan\n\n".repeat(32),
+        "planOptions":{"savePath":"SYNTHETIC_PLAN.md","feedback":"Add test coverage"}
     }));
     frame(&mut app, vec![]);
     let output = frame(&mut app, vec![]);
     assert!(label(&output, "Plan mode").is_some());
     assert!(label(&output, "Approve and keep context").is_some());
+    assert!(label(&output, "Copy plan").is_some());
+    assert!(label(&output, "Save plan").is_some());
     assert!(requests.try_iter().all(|request| !matches!(request,
         Request::Http { body: Some(body), .. } if body["action"] == "extension_ui_response"
     )));
-    click(&mut app, "Decline");
+    click(&mut app, "Refine plan");
     assert!(requests.try_iter().any(|request| matches!(request,
         Request::Http { body: Some(body), .. } if body["action"] == "extension_ui_response"
-            && body["data"]["confirmed"] == false
+            && body["data"]["data"] == json!({"action":"refine","feedback":"Add test coverage"})
     )));
 }
 

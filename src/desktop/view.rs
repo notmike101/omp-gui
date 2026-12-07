@@ -2357,7 +2357,12 @@ impl Desktop {
             self.dialog_form.prepare(&request);
         }
         if self.dialog_value.0 != id {
-            self.dialog_value = (id.to_owned(), field(&request, "prefill").to_owned());
+            let prefill = if request["planReview"] == true {
+                field(&request["planOptions"], "feedback")
+            } else {
+                field(&request, "prefill")
+            };
+            self.dialog_value = (id.to_owned(), prefill.to_owned());
         }
         let title = request["title"].as_str().unwrap_or("OMP extension");
         let mut response = None;
@@ -2377,6 +2382,38 @@ impl Desktop {
                 }
                 match kind {
                     "form" | "ask" => response = self.dialog_form.render(ui),
+                    "confirm" if request["planOptions"].is_object() => {
+                        let options = &request["planOptions"];
+                        if let Some(notice) = options["notice"].as_str() {
+                            ui.label(notice);
+                        }
+                        if ui.button("Copy plan").clicked() {
+                            ui.ctx().copy_text(message.to_owned());
+                        }
+                        ui.add(TextEdit::multiline(&mut self.dialog_value.1)
+                            .desired_rows(2).hint_text("Refinement feedback").char_limit(2048));
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button("Approve and keep context").clicked() {
+                                response = Some(json!({"confirmed":true}));
+                            }
+                            if ui.add_enabled(!self.dialog_value.1.trim().is_empty(), egui::Button::new("Refine plan")).clicked() {
+                                response = Some(json!({"data":{"action":"refine","feedback":self.dialog_value.1}}));
+                            }
+                            if ui.button("Decline").clicked() {
+                                response = Some(json!({"confirmed":false}));
+                            }
+                        });
+                        ui.collapsing("Save plan", |ui| {
+                            let key = ui.scope_id().with(id);
+                            let mut path: String = ui.data(|data| data.get_temp(key))
+                                .unwrap_or_else(|| field(options, "savePath").to_owned());
+                            ui.add(TextEdit::singleline(&mut path).hint_text("Save path").char_limit(512));
+                            if ui.add_enabled(!path.trim().is_empty(), egui::Button::new("Save")).clicked() {
+                                response = Some(json!({"data":{"action":"save","path":path,"feedback":self.dialog_value.1}}));
+                            }
+                            ui.data_mut(|data| data.insert_temp(key, path));
+                        });
+                    }
                     "confirm" => {
                         ui.horizontal(|ui| {
                             let accept = if request["planReview"] == true {
@@ -2421,7 +2458,7 @@ impl Desktop {
                         ui.label("This extension request can be cancelled here.");
                     }
                 }
-                if !structured && ui.button("Cancel").clicked() {
+                if !structured && request["planReview"] != true && ui.button("Cancel").clicked() {
                     response = Some(json!({"cancelled": true}));
                 }
             });

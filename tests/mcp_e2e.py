@@ -162,8 +162,12 @@ class EchoModel(http.server.BaseHTTPRequestHandler):
             prompt = self.server.plan_fixture
             start = max((i for i, message in enumerate(messages) if message["role"] == "user"
                          and prompt in json.dumps(message["content"])), default=None)
-            prefix = "fixture_plan_yes_" if prompt.endswith("(True)") else "fixture_plan_no_"
-            results = {message.get("tool_call_id") for message in messages[start:] if message["role"] == "tool"} if start is not None else set()
+            prefix = "fixture_plan_" + prompt.split()[-1] + "_"
+            turn = messages[start:] if start is not None else []
+            results = {message.get("tool_call_id") for message in turn if message["role"] == "tool"}
+            if any(message["role"] == "user" and "Add a rollback step" in json.dumps(message["content"])
+                   for message in turn):
+                self.server.plan_refined = True
             if start is None or "write" not in names or prefix + "propose" in results:
                 delta, reason = {"role": "assistant", "content": "Synthetic plan review finished."}, "stop"
             else:
@@ -929,23 +933,46 @@ def run(host_exe, omp, root, model, live_lifecycle, oauth, goals, plans):
             def pending_plan():
                 return next((item for item in host.request(base + "/events")["pending"]
                              if item["method"] == "confirm" and item.get("planReview") is True), None)
-            for confirmed in (False, True):
-                model.plan_fixture = f"Synthetic plan mode request ({confirmed})"
+            for decision in ("decline", "refine", "approve"):
+                model.plan_fixture = f"Synthetic plan mode request {decision}"
                 request = action("prompt", {"message": model.plan_fixture})
-                review = wait_for(pending_plan, f"native plan review for confirmed={confirmed}")
+                review = wait_for(pending_plan, f"native plan review for {decision}")
                 assert "Inspect the fixture." in review["message"], review
                 page = host.request(base + "/events")
                 assert not any(item["event"].get("planReview") for item in page["events"])
                 assert not (project / "fixture-plan-guard.txt").exists()
                 assert state()["planMode"] is True
-                action("extension_ui_response", {"id": review["id"], "confirmed": confirmed})
+                if decision == "refine":
+                    save_path = "Synthetic Review Plan.md"
+                    data = {"action": "save", "path": save_path, "feedback": "Add a rollback step"}
+                    for notice in ("Saved plan", "Could not save plan"):
+                        previous_id = review["id"]
+                        action("extension_ui_response", {"id": previous_id, "data": data})
+                        review = wait_for(lambda: (current := pending_plan()) and current["id"] != previous_id and current,
+                                          "plan review to reopen after saving")
+                        assert review["planOptions"]["notice"].startswith(notice), review
+                        assert review["planOptions"]["feedback"] == data["feedback"]
+                        assert (project / save_path).read_text(encoding="utf-8") == review["message"]
+                    action("extension_ui_response", {"id": review["id"], "data": {
+                        "action": "refine", "feedback": data["feedback"],
+                    }})
+                else:
+                    action("extension_ui_response", {"id": review["id"], "confirmed": decision == "approve"})
                 wait_for(lambda: find_event(lambda event: event.get("type") == "prompt_result"
                                             and event.get("id") == request), "reviewed plan to finish")
                 after = state()
-                assert after["planMode"] is not confirmed and after["sessionId"] == identity, after
+                assert after["planMode"] == (decision != "approve") and after["sessionId"] == identity, after
+                if decision == "refine":
+                    wait_for(lambda: getattr(model, "plan_refined", False), "refinement feedback to reach the model")
+                if decision == "decline":
+                    wait_for(lambda: host.request(base + "/events")["status"] == "idle",
+                             "declined plan session to settle")
+                    assert host.request(base + "/detach", {})["detached"]
+                    restored = state()
+                    assert restored["planMode"] is True and restored["sessionId"] == identity, restored
                 assert not (project / "fixture-plan-guard.txt").exists()
             model.plan_fixture = False
-            print("Native plan review blocked checkout writes, stayed active after decline, and resumed the same session on approval", flush=True)
+            print("Native plan review blocked agent checkout writes, restored after detach, saved without overwriting, delivered refinement, and resumed the same session on approval", flush=True)
         if goals:
             goal_lifecycle(host, base, model, engine_reply, state)
             if host.request(base + "/events")["goal_editing"]:

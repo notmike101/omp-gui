@@ -1492,6 +1492,27 @@ fn validate_dialog(pending: &Value, data: &Map<String, Value>) -> Result<()> {
     if data.get("cancelled") == Some(&Value::Bool(true)) {
         return Ok(());
     }
+    if pending["planReview"] == true
+        && let Some(answer) = data.get("data")
+    {
+        let feedback = answer["feedback"]
+            .as_str()
+            .filter(|text| text.len() <= 8192);
+        let fields = answer.as_object().map_or(0, Map::len);
+        let valid = match (answer["action"].as_str(), feedback) {
+            (Some("refine"), Some(text)) => fields == 2 && !text.trim().is_empty(),
+            (Some("save"), Some(_)) => {
+                fields == 3
+                    && answer["path"].as_str().is_some_and(|path| {
+                        !path.trim().is_empty()
+                            && path.len() <= 2048
+                            && !path.chars().any(char::is_control)
+                    })
+            }
+            _ => false,
+        };
+        return if valid { Ok(()) } else { Err(invalid()) };
+    }
     let valid = match pending["method"].as_str() {
         Some("confirm") => data.get("confirmed").is_some_and(Value::is_boolean),
         Some("select") => data
