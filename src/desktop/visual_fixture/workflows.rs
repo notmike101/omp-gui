@@ -134,7 +134,8 @@ fn session_usage_reads_the_current_engine_and_preserves_the_composer() {
         .expect("native session statistics request");
     let mut response = json!({
         "id":"old-request","type":"response","command":"get_session_stats","success":true,
-        "data":{"sessionId":"fixture-session","tokens":{"input":1234,"output":567},"cost":0.0123}
+        "data":{"sessionId":"fixture-session","tokens":{"input":1234,"output":567},"cost":0.0123,
+            "diagnostics":[{"title":"OMP runtime","rows":[{"label":"Build","value":"Synthetic desktop build"}]}]}
     });
     let replay = |app: &mut Desktop, seq, event| {
         app.apply_reply(
@@ -155,9 +156,18 @@ fn session_usage_reads_the_current_engine_and_preserves_the_composer() {
     for name in ["fixture-session", "1234", "567", "0.0123"] {
         assert!(label(&usage, name).is_some(), "{name} is missing");
     }
+    click(&mut app, "Diagnostics");
+    let diagnostics = frame(&mut app, vec![]);
+    assert!(label(&diagnostics, "Synthetic desktop build").is_some());
+    assert!(label(&diagnostics, "1234").is_none());
     click(&mut app, "Close");
     assert!(app.session_usage.is_none());
     assert_eq!(app.local.drafts[SESSION], draft);
+    app.local.drafts.get_mut(SESSION).unwrap().text = "/session info".into();
+    app.submit_message(SESSION);
+    assert!(requests.try_iter().any(|request| matches!(request,
+        Request::Http {body:Some(body), ..} if body["action"] == "get_session_stats"
+    )));
 }
 
 #[test]

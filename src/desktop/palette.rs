@@ -260,7 +260,9 @@ impl Desktop {
                     });
                 }
                 Command::Find => self.open_find(),
-                Command::Usage(session) => self.open_session_usage(&session),
+                Command::Usage(session) => {
+                    self.open_session_usage(&session);
+                }
                 Command::SearchFiles => {
                     self.local.view.side_tab = SideTab::Files;
                     self.local.view.side_open = true;

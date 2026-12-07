@@ -353,7 +353,7 @@ def run(host_exe, omp, root, model, live_lifecycle, oauth, goals):
     env.update({key: str(home) for key in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA")})
     env.update(TEMP=str(root), TMP=str(root), OMP_GUI_OMP=str(omp),
                PI_CODING_AGENT_DIR=str(agent), OMP_GUI_DATA_DIR=str(root / "gui"),
-               OMP_MCP_TIMEOUT_MS="8000", PI_NO_TITLE="1")
+               OMP_MCP_TIMEOUT_MS="8000", PI_NO_TITLE="1", OMP_BUILD_LABEL="Synthetic desktop build")
     editor = Path(__file__).resolve().parent / "fixtures/omp/fixture-editor.ps1"
     env["EDITOR"] = f'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "{editor}"'
     version = subprocess.check_output([omp, "--version"], cwd=project, env=env,
@@ -628,6 +628,19 @@ def run(host_exe, omp, root, model, live_lifecycle, oauth, goals):
         assert stats["userMessages"] >= 1 and stats["toolCalls"] >= 1 and stats["toolResults"] >= 1
         assert stats["tokens"]["input"] >= 300 and stats["tokens"]["output"] >= 42, stats["tokens"]
         print("Session usage reads saved counts and model-reported token totals from OMP", flush=True)
+        if host.request(base + "/events").get("session_diagnostics"):
+            groups = {section["title"]: {row["label"]: row["value"] for row in section["rows"]}
+                      for section in stats["diagnostics"]}
+            assert project.name in groups["Checkout"]["Local root"]
+            assert any("Synthetic desktop build" in value for value in groups["OMP runtime"].values())
+            assert "Fast tier" in groups["Modes"]
+            assert groups["Provider"]["Name"] == "fixture" and groups["Provider"]["Model"] == "fixture-model"
+            assert "Append-only context" in groups["Prompt cache"]
+            assert groups["MCP servers"][SERVER] == "Connected · 1 tools"
+            assert "synthetic-only" not in json.dumps(stats["diagnostics"])
+            print("Native session diagnostics report the checkout, build, provider, cache settings and live MCP tools", flush=True)
+        else:
+            assert "diagnostics" not in stats
         assert host.request(base + "/events")["mcp_lifecycle"] is live_lifecycle
         if live_lifecycle:
             before = state()

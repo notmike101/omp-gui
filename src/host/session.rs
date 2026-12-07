@@ -249,6 +249,7 @@ pub(super) fn ensure_live(app: &App, host: &mut Host, session: &store::Session) 
             supports_goal_editing: false,
             supports_guided_goal: false,
             supports_loop: false,
+            supports_session_diagnostics: false,
             supports_mcp_unauth: false,
             mcp_auth: None,
             extension_presentation: Default::default(),
@@ -416,6 +417,7 @@ fn receive(host: &mut Host, id: &str, generation: Uuid, event: EngineEvent) {
             live.supports_goal_editing = frame["supportsGoalEditing"] == true;
             live.supports_guided_goal = frame["supportsGuidedGoal"] == true;
             live.supports_loop = frame["supportsLoop"] == true;
+            live.supports_session_diagnostics = frame["supportsSessionDiagnostics"] == true;
             live.supports_mcp_unauth = frame["supportsMcpUnauth"] == true;
             if frame["supportedProtocolVersions"]
                 .as_array()
@@ -674,11 +676,21 @@ pub(super) async fn events(
     let host = app.lock()?;
     let session = store::session(&host.db, &id)?;
     let reset = query.epoch.is_some_and(|epoch| epoch != app.epoch);
-    let (gap, cursor, events) = host
+    let (gap, cursor, mut events) = host
         .journal
         .get(&id)
         .map(|log| log.after(if reset { 0 } else { query.after }))
         .unwrap_or((query.after != 0, 0, Vec::new()));
+    if remote.is_some() {
+        for event in &mut events {
+            if event.event["type"] == "response"
+                && event.event["command"] == "get_session_stats"
+                && let Some(data) = event.event["data"].as_object_mut()
+            {
+                data.remove("diagnostics");
+            }
+        }
+    }
     let mut pending: Vec<_> = host
         .live
         .get(&id)
@@ -701,6 +713,7 @@ pub(super) async fn events(
         "goal_editing": local_auth.is_some_and(|live| live.supports_goal_editing),
         "guided_goal": local_auth.is_some_and(|live| live.supports_guided_goal),
         "loop_supported": local_auth.is_some_and(|live| live.supports_loop),
+        "session_diagnostics": local_auth.is_some_and(|live| live.supports_session_diagnostics),
         "mcp_unauth": local_auth.is_some_and(|live| live.supports_mcp_unauth),
         "mcp_auth_url": local_auth.and_then(|live| live.mcp_auth.as_ref()?.url.as_deref()),
         "events":events, "cursor":cursor, "gap":gap || reset, "status":session.status, "epoch":app.epoch,
@@ -1067,6 +1080,15 @@ pub(super) async fn action(
         && loop_supported
     {
         frame["captureLoop"] = json!(true);
+    }
+    if input.action == "get_session_stats"
+        && remote.is_none()
+        && host
+            .live
+            .get(&id)
+            .is_some_and(|live| live.supports_session_diagnostics)
+    {
+        frame["includeDiagnostics"] = json!(true);
     }
     let encoded = Engine::encode(&frame)
         .map_err(|_| ApiError::bad("OMP commands must fit within the 1 MiB input frame limit"))?;

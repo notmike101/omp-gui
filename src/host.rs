@@ -212,6 +212,7 @@ struct Live {
     supports_goal_editing: bool,
     supports_guided_goal: bool,
     supports_loop: bool,
+    supports_session_diagnostics: bool,
     supports_mcp_unauth: bool,
     mcp_auth: Option<session::McpAuth>,
     extension_presentation: crate::extension_presentation::ExtensionPresentation,

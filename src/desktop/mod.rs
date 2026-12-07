@@ -555,6 +555,12 @@ impl Desktop {
             .collect();
         let text = draft.text.trim();
         let command = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+        if command.0 == "/session" && matches!(command.1.trim(), "" | "info") && images.is_empty() {
+            if let Some(id) = self.open_session_usage(session) {
+                self.pending.insert(id, (session.to_owned(), draft));
+            }
+            return;
+        }
         let (action, mut payload) = if command.0 == "/loop" {
             ("loop", json!({"op":"toggle","args":command.1.trim()}))
         } else {
