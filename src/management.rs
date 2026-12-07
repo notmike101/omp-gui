@@ -227,6 +227,15 @@ fn profile_settings(
             "plugin" => {
                 management.edit_plugin(serde_json::from_value(body).map_err(bad_request)?)?
             }
+            "plugin_option" => {
+                let name = body["name"]
+                    .as_str()
+                    .ok_or_else(|| invalid("Missing plugin name"))?;
+                let option = body["option"]
+                    .as_str()
+                    .ok_or_else(|| invalid("Missing plugin option"))?;
+                return management.plugin_option(name, option);
+            }
             "read" => {
                 let kind = serde_json::from_value(body["kind"].clone()).map_err(bad_request)?;
                 return serde_json::to_value(
@@ -378,11 +387,26 @@ impl Management {
             &["skill", "list", "--json"],
             json!({"skills":[],"warnings":[]}),
         );
-        let plugins = query(
+        let mut plugins = query(
             "installed plugins",
             &["plugin", "list", "--json"],
             json!({"npm":[],"marketplace":[]}),
         );
+        if let Some(installed) = plugins.get_mut("npm").and_then(Value::as_array_mut) {
+            for plugin in installed {
+                if let Some(settings) = plugin
+                    .get_mut("manifest")
+                    .and_then(|manifest| manifest.get_mut("settings"))
+                    .and_then(Value::as_object_mut)
+                {
+                    for schema in settings.values_mut().filter_map(Value::as_object_mut) {
+                        if schema.get("secret").is_some_and(|secret| secret == true) {
+                            schema.remove("default");
+                        }
+                    }
+                }
+            }
+        }
         // Stock 19.3.0 prints human-readable discovery output even with --json.
         let marketplace_catalogs = self
             .json(&["plugin", "discover", "--json"])
@@ -465,6 +489,35 @@ impl Management {
         let content =
             String::from_utf8(bytes).map_err(|_| invalid("Resource must be UTF-8 text"))?;
         Ok(ResourceContent { content, revision })
+    }
+
+    pub fn plugin_option(&self, name: &str, option: &str) -> io::Result<Value> {
+        let package_segment = |segment: &str| {
+            segment
+                .bytes()
+                .next()
+                .is_some_and(|byte| byte.is_ascii_alphanumeric() || b"-~".contains(&byte))
+                && segment
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"-._~".contains(&byte))
+        };
+        let package_name = if let Some(scoped) = name.strip_prefix('@') {
+            scoped
+                .split_once('/')
+                .is_some_and(|(scope, package)| package_segment(scope) && package_segment(package))
+        } else {
+            package_segment(name)
+        };
+        if !package_name
+            || name.len() > 256
+            || option.is_empty()
+            || option.len() > 256
+            || option.chars().any(char::is_control)
+        {
+            return Err(invalid("Invalid plugin name or option"));
+        }
+        let config = self.json(&["plugin", "config", "list", "--json", "--", name])?;
+        plugin_option_value(&config, option)
     }
 
     pub fn edit_resource(&self, edit: ResourceEdit) -> io::Result<()> {
@@ -975,6 +1028,37 @@ fn replace(
     });
     let _ = fs::remove_file(staged);
     result
+}
+
+fn plugin_option_value(config: &Value, option: &str) -> io::Result<Value> {
+    let schema = config["schema"]
+        .get(option)
+        .filter(|entry| entry.is_object())
+        .ok_or_else(|| invalid("This plugin no longer declares the option"))?;
+    let declared_type = schema["type"].as_str();
+    let valid_value = |value: &&Value| match declared_type {
+        Some("string" | "enum") => value.is_string(),
+        Some("number") => value.is_number(),
+        Some("boolean") => value.is_boolean(),
+        _ => false,
+    };
+    let configured = config["settings"]
+        .get(option)
+        .filter(|value| !value.is_null());
+    let default = schema.get("default").filter(|value| !value.is_null());
+    let (value, source) = if let Some(value) = configured {
+        (Some(value), "configured")
+    } else if let Some(value) = default {
+        (Some(value), "default")
+    } else {
+        (None, "unset")
+    };
+    let secret = schema["secret"] == true;
+    Ok(json!({
+        "source": source,
+        "secret": secret,
+        "value": if secret { None } else { value.filter(valid_value) },
+    }))
 }
 
 fn provider_details(definition: &Value) -> Value {
@@ -1690,6 +1774,73 @@ fn real_omp_management_fixture() {
     assert_eq!(snapshot["mcp"][0]["servers"][0]["name"], "fixture");
     assert!(!snapshot.to_string().contains("fixture-redaction-marker"));
     assert_eq!(snapshot["plugins"]["marketplace"][0]["scope"], "project");
+
+    let linked = cwd.join("local-options");
+    fs::create_dir(&linked).unwrap();
+    fs::write(
+        linked.join("package.json"),
+        json!({
+            "name":"fixture-local-options","version":"1.0.0","omp":{"settings":{
+                "mode":{"type":"enum","values":["safe","fast"],"default":"safe"},
+                "token":{"type":"string","secret":true,"default":"fixture-secret-default"},
+                "unused":{"type":"boolean"}
+            }}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    plugin(Scope::User, PluginAction::Link, "./local-options").unwrap();
+    let read = |option| {
+        management
+            .plugin_option("fixture-local-options", option)
+            .unwrap()
+    };
+    assert_eq!(
+        read("mode"),
+        json!({"source":"default","secret":false,"value":"safe"})
+    );
+    assert_eq!(
+        read("token"),
+        json!({"source":"default","secret":true,"value":null})
+    );
+    assert_eq!(
+        read("unused"),
+        json!({"source":"unset","secret":false,"value":null})
+    );
+    let visible = management.inspect().unwrap().to_string();
+    assert!(visible.contains("fixture-local-options"));
+    assert!(!visible.contains("fixture-secret-default"));
+    management
+        .edit_plugin(PluginEdit {
+            scope: Scope::User,
+            action: PluginAction::ConfigSet,
+            target: "fixture-local-options".into(),
+            option: "token".into(),
+            value: "fixture-secret-override".into(),
+            confirmed: true,
+        })
+        .unwrap();
+    assert_eq!(
+        read("token"),
+        json!({"source":"configured","secret":true,"value":null})
+    );
+    fs::write(
+        cwd.join(".omp/plugin-overrides.json"),
+        json!({
+            "settings":{"fixture-local-options":{"mode":"fast","unlisted":"fixture-secret-misc"}}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        read("mode"),
+        json!({"source":"configured","secret":false,"value":"fast"})
+    );
+    assert!(
+        management
+            .plugin_option("fixture-local-options", "unlisted")
+            .is_err()
+    );
 
     let mcp_path = cwd.join(".omp/mcp.json");
     let original_mcp = fs::read(&mcp_path).unwrap();

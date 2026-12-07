@@ -9,6 +9,8 @@ pub(super) struct ResourceQuery {
     scope: Option<Scope>,
     kind: Option<ResourceKind>,
     name: Option<String>,
+    plugin: Option<String>,
+    option: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -150,15 +152,24 @@ pub(super) async fn inspect(
         app,
         ids,
         RootExpectation::default(),
-        move |management| match (query.scope, query.kind, query.name) {
-            (None, None, None) => management.inspect(),
-            (Some(scope), Some(kind), Some(name)) => {
+        move |management| match (
+            query.scope,
+            query.kind,
+            query.name,
+            query.plugin,
+            query.option,
+        ) {
+            (None, None, None, None, None) => management.inspect(),
+            (None, None, None, Some(plugin), Some(option)) => {
+                management.plugin_option(&plugin, &option)
+            }
+            (Some(scope), Some(kind), Some(name), None, None) => {
                 let resource = management.read_resource(scope, kind, &name)?;
                 serde_json::to_value(resource).map_err(io::Error::other)
             }
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Supply scope, kind, and name together",
+                "Supply scope, kind, and name together, or supply plugin and option together",
             )),
         },
     )

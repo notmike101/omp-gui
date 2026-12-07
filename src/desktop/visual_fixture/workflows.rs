@@ -650,9 +650,26 @@ fn global_configuration_is_available_without_a_checkout() {
     click(&mut app, "Plugins");
     assert!(label(&frame(&mut app, vec![]), "Disable feature").is_some());
     click(&mut app, "Edit option");
+    let option_id = requests
+        .try_iter()
+        .find_map(|r| match r {
+            Request::ProfileSettings {
+                id,
+                route: "plugin_option",
+                edit: Some(body),
+                ..
+            } if body["name"] == "fixture-plugin" && body["option"] == "mode" => Some(id),
+            _ => None,
+        })
+        .unwrap();
+    app.apply_management(
+        option_id,
+        Ok(json!({"source":"configured","value":"fast","secret":false})),
+    );
     let out = frame(&mut app, vec![]);
     assert!(label(&out, "mode").is_some());
-    click(&mut app, "Select value…");
+    assert!(label(&out, "Configured").is_some());
+    click(&mut app, "fast");
     click(&mut app, "safe");
     click(&mut app, "Review action");
     assert!(

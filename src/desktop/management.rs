@@ -145,6 +145,7 @@ struct Draft {
     provider_options: [String; 3],
     plugin_option: String,
     plugin_schema: Value,
+    plugin_option_status: Option<&'static str>,
     revision: Option<String>,
 }
 
@@ -161,6 +162,7 @@ impl Draft {
             provider_options: Default::default(),
             plugin_option: String::new(),
             plugin_schema: Value::Null,
+            plugin_option_status: None,
             revision: None,
         }
     }
@@ -380,6 +382,12 @@ impl ManagementWindow {
         let mut suffix = None;
         match &mut operation {
             Operation::Inspect => {}
+            Operation::Read(draft) if draft.tab == Tab::Plugins => {
+                query.extend([
+                    ("plugin", draft.key.clone()),
+                    ("option", draft.plugin_option.clone()),
+                ]);
+            }
             Operation::Read(draft) => {
                 query.extend([
                     ("scope", draft.scope.clone()),
@@ -404,8 +412,15 @@ impl ManagementWindow {
         self.error = None;
         let request = if self.root.is_none() {
             if let Operation::Read(draft) = &operation {
-                suffix = Some("read");
-                body = Some(json!({"scope":draft.scope,"kind":draft.kind,"name":draft.key}));
+                if draft.tab == Tab::Plugins {
+                    suffix = Some("plugin_option");
+                    body = Some(
+                        json!({"scope":draft.scope,"name":draft.key,"option":draft.plugin_option}),
+                    );
+                } else {
+                    suffix = Some("read");
+                    body = Some(json!({"scope":draft.scope,"kind":draft.kind,"name":draft.key}));
+                }
             }
             Request::ProfileSettings {
                 route: suffix.unwrap_or("inspect"),
@@ -437,6 +452,29 @@ impl ManagementWindow {
             (Operation::Inspect, Ok(value)) if value.is_object() => {
                 self.snapshot = Some(value);
                 Ok(())
+            }
+            (Operation::Read(mut draft), result) if draft.tab == Tab::Plugins => {
+                let result = result.and_then(|option| {
+                    let status = match option["source"].as_str() {
+                        Some("configured") => "Configured",
+                        Some("default") => "Plugin default",
+                        Some("unset") => "Unset",
+                        _ => return Err("The host returned an invalid plugin option.".into()),
+                    };
+                    let secret = draft.plugin_schema["secret"] == true || option["secret"] == true;
+                    draft.plugin_schema["secret"] = json!(secret);
+                    draft.plugin_option_status = Some(status);
+                    if !secret {
+                        draft.value = match &option["value"] {
+                            Value::String(value) => value.clone(),
+                            Value::Bool(_) | Value::Number(_) => option["value"].to_string(),
+                            _ => String::new(),
+                        };
+                    }
+                    Ok(())
+                });
+                self.draft = Some(*draft);
+                result
             }
             (Operation::Read(mut draft), Ok(value)) => {
                 serde_json::from_value::<ResourceText>(value)
@@ -499,6 +537,9 @@ impl ManagementWindow {
                 ui.spinner();
                 ui.label(match self.pending.as_ref().map(|(_, op)| op) {
                     Some(Operation::Write(_)) => "Applying change…",
+                    Some(Operation::Read(draft)) if draft.tab == Tab::Plugins => {
+                        "Reading plugin option…"
+                    }
                     Some(Operation::Read(_)) => "Reading resource…",
                     _ => "Loading OMP inventory…",
                 });
@@ -1012,6 +1053,12 @@ fn edit(ui: &mut egui::Ui, draft: &mut Draft, has_project: bool) -> Option<Edit>
                 });
                 if declared_option {
                     ui.monospace(&draft.plugin_option);
+                    if let Some(status) = draft.plugin_option_status {
+                        ui.weak(status);
+                    }
+                    if has_project {
+                        ui.weak("Shows the effective value in this checkout. Edits apply to the global profile.");
+                    }
                 } else {
                     ui.text_edit_singleline(&mut draft.plugin_option);
                 }
@@ -1323,7 +1370,8 @@ fn inventory(
         ui.horizontal_wrapped(|ui| {
             ui.strong(name);
             if let Some(draft) = draft {
-                let read = matches!(draft.tab, Tab::Skills | Tab::Resources);
+                let read =
+                    matches!(draft.tab, Tab::Skills | Tab::Resources) || draft.kind == "config_set";
                 if ui
                     .small_button(if draft.kind == "config_set" {
                         "Edit option"
