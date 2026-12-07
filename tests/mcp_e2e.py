@@ -795,6 +795,12 @@ def run(host_exe, omp, root, model, live_lifecycle, oauth, goals):
 
         # Reopen through the ordinary host action, then clear this saved conversation.
         state_before_clear = state()
+        refreshed = engine_reply("prompt", {"message": "/fresh"})
+        if live_lifecycle:
+            assert refreshed == {"agentInvoked": False}, refreshed
+        assert find_event(lambda event: event.get("type") == "command_output"
+                          and "Fresh provider session started" in event.get("text", ""))
+        assert state()["sessionId"] == state_before_clear["sessionId"]
         clear = action("clear_context")
         cleared = wait_for(lambda: find_event(lambda event: event.get("id") == clear),
                            "clear active context in the saved session")
@@ -811,6 +817,26 @@ def run(host_exe, omp, root, model, live_lifecycle, oauth, goals):
         assert host.request(base + "/detach", {})["detached"]
         assert host.request(base + "/saved-history", {"limit": 32})["messages"] == []
         print("Native Clear preserves the OMP identity and earlier history while resetting active context", flush=True)
+        state()
+        rejects(400, lambda: host.request(base + "/actions", {
+            "id": str(uuid.uuid4()), "action": "new_session", "data": {"drop": True},
+        }))
+        assert engine_reply("new_session", {}) == {"cancelled": False}
+        fresh = state()
+        assert fresh["sessionId"] != state_after_clear["sessionId"]
+        assert fresh["sessionFile"] != state_after_clear["sessionFile"]
+        assert "Fixture echo verified." in Path(state_after_clear["sessionFile"]).read_text(encoding="utf-8")
+        wait_for(lambda: any(row["id"] == session["id"] and Path(row["omp_file"]) == Path(fresh["sessionFile"])
+                             for row in host.request("/v1/sessions") if row.get("omp_file")),
+                 "registered session follows the new OMP history")
+        history_route = route.removesuffix("/management") + "/sessions"
+        previous = host.request(f"{history_route}?q={state_after_clear['sessionId']}")["sessions"]
+        assert any(candidate["id"] == state_after_clear["sessionId"]
+                   and Path(candidate["path"]) == Path(state_after_clear["sessionFile"])
+                   for candidate in previous)
+        assert host.request(base + "/detach", {})["detached"]
+        assert host.request(base + "/saved-history", {"limit": 32})["messages"] == []
+        print("Native New starts an empty OMP conversation while preserving the previous saved history", flush=True)
 
         if live_lifecycle:
             def set_project_setting(key, value):

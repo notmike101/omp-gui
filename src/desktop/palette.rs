@@ -127,6 +127,20 @@ impl Desktop {
         if let Some(session) = &self.local.view.session
             && self.transcripts.get(session).is_some_and(|t| t.attached)
         {
+            for (name, description) in [
+                ("new", "Start a new OMP conversation in this chat"),
+                (
+                    "clear",
+                    "Clear the active context and keep the saved history",
+                ),
+                ("resume", "Find a saved OMP session in this checkout"),
+            ] {
+                all.push((
+                    format!("/{name}"),
+                    description.into(),
+                    Command::Slash(name.into()),
+                ));
+            }
             all.push((
                 "Session usage".into(),
                 "OMP session statistics".into(),
@@ -166,7 +180,7 @@ impl Desktop {
         {
             for command in &transcript.commands {
                 let name = field(command, "name").trim_start_matches('/');
-                if !name.is_empty() {
+                if !name.is_empty() && !matches!(name, "new" | "clear" | "resume") {
                     all.push((
                         format!("/{name}"),
                         field(command, "description").into(),

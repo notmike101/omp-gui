@@ -555,16 +555,36 @@ impl Desktop {
             .collect();
         let text = draft.text.trim();
         let command = text.split_once(char::is_whitespace).unwrap_or((text, ""));
-        if command.0 == "/session" && matches!(command.1.trim(), "" | "info") && images.is_empty() {
+        let args = command.1.trim();
+        if matches!(command.0, "/new" | "/clear" | "/fresh" | "/resume") && !images.is_empty() {
+            self.error = Some("Remove attachments before running this session command.".into());
+            return;
+        }
+        if matches!(command.0, "/new" | "/clear" | "/fresh") && !args.is_empty() {
+            self.error = Some(format!("Usage: {}", command.0));
+            return;
+        }
+        if command.0 == "/session" && matches!(args, "" | "info") && images.is_empty() {
             if let Some(id) = self.open_session_usage(session) {
                 self.pending.insert(id, (session.to_owned(), draft));
             }
             return;
         }
-        let (action, mut payload) = if command.0 == "/loop" {
-            ("loop", json!({"op":"toggle","args":command.1.trim()}))
-        } else {
-            (self.mode, json!({"message":draft.text}))
+        if command.0 == "/resume" {
+            if matches!(args, "@claude" | "@codex") {
+                self.error = Some("Use the OMP terminal to browse foreign session history.".into());
+            } else if self.browse_history_matching(args) {
+                self.local.drafts.remove(session);
+                self.drafts_dirty = true;
+            }
+            return;
+        }
+        let (action, mut payload) = match command.0 {
+            "/loop" => ("loop", json!({"op":"toggle","args":args})),
+            "/new" => ("new_session", json!({})),
+            "/clear" => ("clear_context", json!({})),
+            "/fresh" => ("prompt", json!({"message":"/fresh"})),
+            _ => (self.mode, json!({"message":draft.text})),
         };
         if !images.is_empty() {
             payload["images"] = json!(images);
@@ -755,6 +775,10 @@ impl Desktop {
                         settled |= event.event["type"] == "session_settled";
                         transcript.detached |=
                             !page.attached && event.event["type"] == "host_detached";
+                    }
+                    if transcript::empties_context(&event.event) && event.seq > transcript.cursor {
+                        history_events
+                            .retain(|previous: &Value| previous["command"] != "get_messages_page");
                     }
                     if matches!(
                         transcript::field(&event.event, "type"),

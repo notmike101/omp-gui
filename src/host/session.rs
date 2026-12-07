@@ -810,6 +810,7 @@ fn rpc(action: &Action) -> Result<Value> {
         "abort"
         | "abort_and_deliver_queue"
         | "resume"
+        | "new_session"
         | "clear_context"
         | "get_state"
         | "get_messages"
@@ -1175,6 +1176,16 @@ pub(super) async fn action(
     {
         return Err(ApiError::conflict(
             "Open a settled OMP session before clearing the conversation",
+        ));
+    }
+    if input.action == "new_session"
+        && !host
+            .live
+            .get(&id)
+            .is_some_and(|live| live.ready && live.pending.is_empty())
+    {
+        return Err(ApiError::conflict(
+            "Open the OMP engine and resolve any pending dialog before starting a new conversation",
         ));
     }
     let lifecycle = authorizing

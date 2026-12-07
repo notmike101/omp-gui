@@ -197,13 +197,14 @@
 +		loopInput?: { signal: AbortSignal; onAdmitted: () => void; onError: (error: Error) => void },
  	): Promise<OrderedInputOutcome> =>
  		inputGate.enqueue(async () => {
- 			const sessionId = session.sessionId;
+-			const sessionId = session.sessionId;
++			const sessionId = session.sessionManager.getSessionId();
  			const isCurrent = async () =>
 -				(await isCurrentInput(command)) && !shutdownState.requested && session.sessionId === sessionId;
 +				(await isCurrentInput(command)) &&
 +				!loopInput?.signal.aborted &&
 +				!shutdownState.requested &&
-+				session.sessionId === sessionId;
++				session.sessionManager.getSessionId() === sessionId;
 +			const onAdmitted =
 +				loopInput?.onAdmitted ??
 +				(() => {

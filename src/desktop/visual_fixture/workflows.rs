@@ -195,6 +195,68 @@ fn new_omp_session_clears_the_loop_transcript_and_preserves_the_draft() {
 }
 
 #[test]
+fn composer_routes_session_commands_without_using_the_delivery_mode() {
+    for (command, action, payload) in [
+        ("/new", "new_session", json!({})),
+        ("/clear", "clear_context", json!({})),
+        ("/fresh", "prompt", json!({"message":"/fresh"})),
+    ] {
+        let (mut app, requests) =
+            fixture(egui::Context::default(), "discussion", state::Theme::Light);
+        app.mode = "steer";
+        app.local.drafts.get_mut(SESSION).unwrap().text = command.into();
+        app.submit_message(SESSION);
+        assert!(requests.try_iter().any(|request| matches!(request,
+            Request::Http {body:Some(body), ..} if body["action"] == action && body["data"] == payload)));
+    }
+    let (mut app, requests) = fixture(egui::Context::default(), "discussion", state::Theme::Light);
+    app.local.drafts.get_mut(SESSION).unwrap().text = "/resume fixture-id".into();
+    app.submit_message(SESSION);
+    let history = requests
+        .try_iter()
+        .find_map(|request| match request {
+            Request::Http {
+                reply: Reply::HistoryList(id),
+                query,
+                body: None,
+                ..
+            } if query == vec![("q", "fixture-id".into())] => Some(id),
+            _ => None,
+        })
+        .unwrap();
+    assert!(!app.local.drafts.contains_key(SESSION));
+    app.apply_reply(Reply::HistoryList(history), Ok(json!({
+        "sessions":[{"id":"fixture-id","path":"C:/Fixture/previous.jsonl","name":"Earlier conversation"}],
+        "truncated":false
+    }))).unwrap();
+    assert!(requests.try_iter().any(|request| matches!(request,
+        Request::Http {reply:Reply::SessionCreated, body:Some(body), ..}
+            if body["resume"] == "C:/Fixture/previous.jsonl")));
+}
+
+#[test]
+fn session_boundary_drops_a_stale_history_page_in_the_same_poll() {
+    let (mut app, _) = fixture(egui::Context::default(), "discussion", state::Theme::Light);
+    let draft = app.local.drafts[SESSION].clone();
+    app.history.drains.insert(
+        SESSION.into(),
+        crate::desktop::history::PageDrain::new("old".into()),
+    );
+    app.apply_reply(Reply::Events(SESSION.into()), Ok(json!({
+        "events":[
+            {"seq":99,"event":{"id":"old","type":"response","command":"get_messages_page","success":true,
+                "data":{"totalMessages":1,"messages":[{"role":"user","content":"Previous session"}]}}},
+            {"seq":100,"event":{"type":"response","command":"new_session","success":true,
+                "data":{"cancelled":false}}}
+        ],
+        "cursor":100,"gap":false,"status":"idle","epoch":"fixture","pending":[],"attached":true
+    }))).unwrap();
+    assert!(app.transcripts[SESSION].messages.is_empty());
+    assert!(!app.history.drains.contains_key(SESSION));
+    assert_eq!(app.local.drafts[SESSION], draft);
+}
+
+#[test]
 fn guided_goal_returns_to_the_composer_without_consuming_the_draft() {
     let (mut app, requests) = fixture(egui::Context::default(), "discussion", state::Theme::Light);
     let draft = app.local.drafts[SESSION].text.clone();

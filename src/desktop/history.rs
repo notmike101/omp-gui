@@ -139,7 +139,7 @@ pub(super) struct ListingResult {
     truncated: bool,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Candidate {
     id: String,
     path: String,
@@ -150,6 +150,7 @@ struct Candidate {
 struct Listing {
     target: Selection,
     request: String,
+    query: String,
     result: Option<Result<ListingResult, String>>,
 }
 
@@ -177,18 +178,26 @@ impl Desktop {
     }
 
     pub(super) fn browse_history(&mut self) {
+        self.browse_history_matching("");
+    }
+
+    pub(super) fn browse_history_matching(&mut self, query: &str) -> bool {
         let request = uuid::Uuid::new_v4().to_string();
         if self.http(
             Reply::HistoryList(request.clone()),
             self.root_route("sessions"),
-            None,
+            (!query.is_empty()).then(|| ("q", query.to_owned())),
             None,
         ) {
             self.history.listing = Some(Listing {
                 target: self.local.view.selected.clone(),
                 request,
+                query: query.into(),
                 result: None,
             });
+            true
+        } else {
+            false
         }
     }
 
@@ -199,8 +208,42 @@ impl Desktop {
             .as_mut()
             .filter(|listing| listing.request == id)
         {
-            listing.result = Some(Self::decode(result));
+            let result = Self::decode::<ListingResult>(result);
+            let exact = result.as_ref().ok().and_then(|result| {
+                result
+                    .sessions
+                    .iter()
+                    .find(|candidate| candidate.id.eq_ignore_ascii_case(&listing.query))
+                    .cloned()
+            });
+            let target = listing.target.clone();
+            listing.result = Some(result);
+            if let Some(candidate) = exact
+                && self.select_history_candidate(target, candidate)
+            {
+                self.history.listing = None;
+            }
         }
+    }
+
+    fn select_history_candidate(&mut self, target: Selection, candidate: Candidate) -> bool {
+        if let Some(id) = candidate.imported_id {
+            if let Some(session) = self.sessions.iter().find(|row| row.id == id).cloned() {
+                self.choose_session(&session);
+            } else {
+                self.choose_root(target);
+                self.set_session(Some(id));
+                self.refresh();
+            }
+            return true;
+        }
+        if self.form_pending {
+            return false;
+        }
+        self.form_pending = self.http(Reply::SessionCreated, "/v1/sessions", None, Some(json!({
+            "workspace_id":target.workspace,"root_id":target.root,"name":candidate.name,"resume":candidate.path
+        })));
+        self.form_pending
     }
 
     pub(super) fn begin_history(&mut self, session: &str) {
@@ -266,9 +309,17 @@ impl Desktop {
             }
             "response" => {
                 let command = field(event, "command");
-                if command == "clear_context" && event["success"] == true {
+                if super::transcript::empties_context(event) {
                     self.history.waiting.remove(session);
                     self.history.drains.remove(session);
+                    if self
+                        .history
+                        .entries
+                        .as_ref()
+                        .is_some_and(|view| view.session == session)
+                    {
+                        self.history.entries = None;
+                    }
                     self.local.view.scroll.remove(session);
                     if self.local.view.session.as_deref() == Some(session) {
                         self.transcript_view.reset_scroll();
@@ -592,12 +643,8 @@ impl Desktop {
                                             "Import"
                                         };
                                         if ui.button(label).clicked() {
-                                            selected = Some((
-                                                listing.target.clone(),
-                                                candidate.path.clone(),
-                                                candidate.name.clone(),
-                                                candidate.imported_id.clone(),
-                                            ));
+                                            selected =
+                                                Some((listing.target.clone(), candidate.clone()));
                                         }
                                         ui.label(&candidate.name).on_hover_text(&candidate.path);
                                     });
@@ -606,21 +653,8 @@ impl Desktop {
                         });
                     }
                 });
-            if let Some((target, path, name, imported)) = selected {
-                if let Some(id) = imported {
-                    if let Some(session) = self.sessions.iter().find(|row| row.id == id).cloned() {
-                        self.choose_session(&session);
-                    } else {
-                        self.choose_root(target);
-                        self.set_session(Some(id));
-                        self.refresh();
-                    }
-                } else if !self.form_pending {
-                    self.form_pending = self.http(Reply::SessionCreated, "/v1/sessions", None, Some(json!({
-                        "workspace_id":target.workspace,"root_id":target.root,"name":name,"resume":path
-                    })));
-                }
-                open = false;
+            if let Some((target, candidate)) = selected {
+                open &= !self.select_history_candidate(target, candidate);
             }
             if !open {
                 self.history.listing = None;

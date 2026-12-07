@@ -2,6 +2,13 @@ use std::collections::{BTreeMap, VecDeque};
 
 use serde_json::Value;
 
+pub(super) fn empties_context(event: &Value) -> bool {
+    event["type"] == "response"
+        && event["success"] == true
+        && matches!(field(event, "command"), "clear_context" | "new_session")
+        && event["data"]["cancelled"] != true
+}
+
 #[derive(Default)]
 pub(super) struct Transcript {
     pub cursor: u64,
@@ -263,7 +270,7 @@ impl Transcript {
         }
         let data = &event["data"];
         match field(event, "command") {
-            "clear_context" | "new_session" if data["cancelled"] != true => {
+            "clear_context" | "new_session" if empties_context(event) => {
                 self.replace_messages(Vec::new());
                 self.queued.iter_mut().for_each(Vec::clear);
                 self.context_usage = None;
