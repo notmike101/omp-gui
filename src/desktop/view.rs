@@ -2338,6 +2338,12 @@ impl Desktop {
         }
     }
 
+    fn tier_label(tier: &Value) -> &str {
+        tier["name"]
+            .as_str()
+            .or_else(|| tier["model"].as_str())
+            .unwrap_or("?")
+    }
     fn extension_dialog(&mut self, ctx: &egui::Context, session: &str) {
         let Some(request) = self
             .transcripts
@@ -2373,12 +2379,15 @@ impl Desktop {
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 let message = field(&request, "message");
-                if kind == "confirm" && (message.len() > 240 || message.lines().count() > 4) {
-                    ScrollArea::vertical()
-                        .max_height(250.0)
-                        .show(ui, |ui| render::text(ui, message));
-                } else {
-                    render::text(ui, message);
+                let editable_plan = kind == "confirm" && request["planOptions"].is_object();
+                if !editable_plan {
+                    if kind == "confirm" && (message.len() > 240 || message.lines().count() > 4) {
+                        ScrollArea::vertical()
+                            .max_height(250.0)
+                            .show(ui, |ui| render::text(ui, message));
+                    } else {
+                        render::text(ui, message);
+                    }
                 }
                 match kind {
                     "form" | "ask" => response = self.dialog_form.render(ui),
@@ -2387,25 +2396,101 @@ impl Desktop {
                         if let Some(notice) = options["notice"].as_str() {
                             ui.label(notice);
                         }
-                        if ui.button("Copy plan").clicked() {
-                            ui.ctx().copy_text(message.to_owned());
+                        if self.plan_text.0 != id {
+                            self.plan_text = (id.to_owned(), message.to_owned(), message.to_owned());
                         }
-                        ui.add(TextEdit::multiline(&mut self.dialog_value.1)
-                            .desired_rows(2).hint_text("Refinement feedback").char_limit(2048));
+                        let tiers = options["tiers"].as_array();
+                        let tier_count = tiers.map_or(0, Vec::len);
+                        if self.plan_tier.0 != id {
+                            let start = options["tierIndex"].as_u64().unwrap_or(0) as usize;
+                            self.plan_tier = (id.to_owned(), start.min(tier_count.saturating_sub(1)));
+                        }
+                        if ui.button("Copy plan").clicked() {
+                            ui.ctx().copy_text(self.plan_text.2.clone());
+                        }
+                        let mut selected_tier = self.plan_tier.1;
+                        if tier_count > 1 {
+                            ui.horizontal(|ui| {
+                                ui.label("Execution model:");
+                                egui::ComboBox::from_id_salt("omp-plan-tier")
+                                    .selected_text(
+                                        tiers.and_then(|list| list.get(selected_tier)).map_or("", Self::tier_label),
+                                    )
+                                    .show_ui(ui, |ui| {
+                                        for (index, tier) in tiers.into_iter().flatten().enumerate() {
+                                            ui.selectable_value(&mut selected_tier, index, Self::tier_label(tier));
+                                        }
+                                    });
+                            });
+                        }
+                        self.plan_tier.1 = selected_tier;
+                        let selected_role = tiers
+                            .and_then(|list| list.get(selected_tier))
+                            .and_then(|tier| tier["role"].as_str())
+                            .map(str::to_owned);
+                        // TUI keep-context gate: unavailable above 95% of the selected tier's window.
+                        let usage = &options["contextUsage"];
+                        let window = tiers
+                            .and_then(|list| list.get(selected_tier))
+                            .and_then(|tier| tier["contextWindow"].as_u64())
+                            .or_else(|| usage["contextWindow"].as_u64());
+                        let over_context = usage["tokens"]
+                            .as_u64()
+                            .zip(window)
+                            .is_some_and(|(tokens, window)| {
+                                window > 0 && tokens.saturating_mul(100) > window.saturating_mul(95)
+                            });
+                        ScrollArea::vertical()
+                            .max_height(240.0)
+                            .show(ui, |ui| {
+                                ui.add(
+                                    TextEdit::multiline(&mut self.plan_text.2)
+                                        .desired_rows(8)
+                                        .hint_text("Plan (editable)"),
+                                );
+                            });
+                        let edited = (self.plan_text.2 != self.plan_text.1).then(|| self.plan_text.2.clone());
+                        let decision = |action: &str| {
+                            let mut data = json!({"action": action});
+                            if let Some(role) = &selected_role {
+                                data["role"] = json!(role);
+                            }
+                            if let Some(content) = &edited {
+                                data["content"] = json!(content);
+                            }
+                            json!({"data": data})
+                        };
+                        ui.add(
+                            TextEdit::multiline(&mut self.dialog_value.1)
+                                .desired_rows(2)
+                                .hint_text("Refinement feedback")
+                                .char_limit(2048),
+                        );
                         ui.horizontal_wrapped(|ui| {
-                            if ui.button("Approve and keep context").clicked() {
-                                response = Some(json!({"confirmed":true}));
+                            if ui
+                                .add_enabled(!over_context, egui::Button::new("Approve and keep context"))
+                                .clicked()
+                            {
+                                response = Some(decision("approve"));
                             }
                             if options["contextChoices"] == true {
                                 if ui.button("Approve and execute").clicked() {
-                                    response = Some(json!({"data":{"action":"execute"}}));
+                                    response = Some(decision("execute"));
                                 }
                                 if ui.button("Approve and compact context").clicked() {
-                                    response = Some(json!({"data":{"action":"compact"}}));
+                                    response = Some(decision("compact"));
                                 }
                             }
-                            if ui.add_enabled(!self.dialog_value.1.trim().is_empty(), egui::Button::new("Refine plan")).clicked() {
-                                response = Some(json!({"data":{"action":"refine","feedback":self.dialog_value.1}}));
+                            if ui
+                                .add_enabled(!self.dialog_value.1.trim().is_empty(), egui::Button::new("Refine plan"))
+                                .clicked()
+                            {
+                                let mut refine =
+                                    json!({"action":"refine","feedback":self.dialog_value.1});
+                                if let Some(content) = &edited {
+                                    refine["content"] = json!(content);
+                                }
+                                response = Some(json!({"data": refine}));
                             }
                             if ui.button("Decline").clicked() {
                                 response = Some(json!({"confirmed":false}));
@@ -2417,7 +2502,12 @@ impl Desktop {
                                 .unwrap_or_else(|| field(options, "savePath").to_owned());
                             ui.add(TextEdit::singleline(&mut path).hint_text("Save path").char_limit(512));
                             if ui.add_enabled(!path.trim().is_empty(), egui::Button::new("Save")).clicked() {
-                                response = Some(json!({"data":{"action":"save","path":path,"feedback":self.dialog_value.1}}));
+                                let mut save =
+                                    json!({"action":"save","path":path,"feedback":self.dialog_value.1});
+                                if let Some(content) = &edited {
+                                    save["content"] = json!(content);
+                                }
+                                response = Some(json!({"data": save}));
                             }
                             ui.data_mut(|data| data.insert_temp(key, path));
                         });

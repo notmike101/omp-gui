@@ -1499,21 +1499,44 @@ fn validate_dialog(pending: &Value, data: &Map<String, Value>) -> Result<()> {
             .as_str()
             .filter(|text| text.len() <= 8192);
         let fields = answer.as_object().map_or(0, Map::len);
-        let valid = match (answer["action"].as_str(), feedback) {
-            (Some("execute" | "compact"), None) => {
-                fields == 1 && pending["planOptions"]["contextChoices"] == true
+        // Optional tier role and inline plan edit ride along with any decision;
+        // a role must name a tier this review actually offered.
+        let role_ok = match answer.get("role") {
+            None => true,
+            Some(role) => {
+                role.as_str()
+                    .is_some_and(|text| !text.is_empty() && text.len() <= 64)
+                    && pending["planOptions"]["tiers"]
+                        .as_array()
+                        .is_some_and(|tiers| tiers.iter().any(|tier| tier["role"] == *role))
             }
-            (Some("refine"), Some(text)) => fields == 2 && !text.trim().is_empty(),
-            (Some("save"), Some(_)) => {
-                fields == 3
-                    && answer["path"].as_str().is_some_and(|path| {
-                        !path.trim().is_empty()
-                            && path.len() <= 2048
-                            && !path.chars().any(char::is_control)
-                    })
-            }
-            _ => false,
         };
+        let edit_ok = answer.get("content").is_none_or(|content| {
+            content
+                .as_str()
+                .is_some_and(|text| !text.is_empty() && text.len() <= 65_536)
+        });
+        let valid = role_ok
+            && edit_ok
+            && match (answer["action"].as_str(), feedback) {
+                (Some("approve" | "execute" | "compact"), None) => {
+                    (1..=3).contains(&fields)
+                        && (answer["action"].as_str() == Some("approve")
+                            || pending["planOptions"]["contextChoices"] == true)
+                }
+                (Some("refine"), Some(text)) => {
+                    (2..=4).contains(&fields) && !text.trim().is_empty()
+                }
+                (Some("save"), Some(_)) => {
+                    (3..=5).contains(&fields)
+                        && answer["path"].as_str().is_some_and(|path| {
+                            !path.trim().is_empty()
+                                && path.len() <= 2048
+                                && !path.chars().any(char::is_control)
+                        })
+                }
+                _ => false,
+            };
         return if valid { Ok(()) } else { Err(invalid()) };
     }
     let valid = match pending["method"].as_str() {

@@ -169,6 +169,10 @@ struct Desktop {
     settings: Option<view::SettingsPage>,
     management: management::ManagementWindow,
     dialog_value: (String, String),
+    /// Plan review extras: selected tier index per dialog, and the editable
+    /// plan text (id, original message, current text).
+    plan_tier: (String, usize),
+    plan_text: (String, String, String),
     dialog_form: dialogs::DialogForm,
     custom_dialog: extension_custom::CustomDialog,
     goal_dialog: Option<goals::GoalDialog>,
@@ -277,6 +281,8 @@ impl Desktop {
             settings: None,
             management: Default::default(),
             dialog_value: (String::new(), String::new()),
+            plan_tier: (String::new(), 0),
+            plan_text: (String::new(), String::new(), String::new()),
             dialog_form: dialogs::DialogForm::default(),
             custom_dialog: Default::default(),
             goal_dialog: None,
@@ -794,6 +800,7 @@ impl Desktop {
                 if !page.attached {
                     transcript.repeat_loop = None;
                     transcript.plan_enabled = false;
+                    transcript.plan_paused = false;
                 }
                 transcript.mcp_unauth = page.mcp_unauth;
                 transcript.mcp_auth_url = page.mcp_auth_url;

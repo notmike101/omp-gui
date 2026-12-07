@@ -33,6 +33,7 @@ pub(super) struct Transcript {
     pub loop_supported: bool,
     pub plan_supported: bool,
     pub plan_enabled: bool,
+    pub plan_paused: bool,
     pub deletable_session_id: Option<String>,
     pub repeat_loop: Option<(String, Option<String>)>,
     pub effort: Option<String>,
@@ -349,9 +350,15 @@ impl Transcript {
             }
             "goal" => self.goal = super::goals::Goal::from_value(&data["goal"]),
             "loop" => self.apply_loop_state(data),
-            "set_plan_mode" => self.plan_enabled = data["enabled"] == true,
+            "set_plan_mode" => {
+                let enable = data["enabled"] == true;
+                // Toggling off an active plan pauses it; a second toggle discards.
+                self.plan_paused = !enable && self.plan_enabled;
+                self.plan_enabled = enable;
+            }
             "get_state" => {
                 self.plan_enabled = data["planMode"] == true;
+                self.plan_paused = data["planPaused"] == true;
                 self.goal = super::goals::Goal::from_value(&data["goal"]["goal"]);
                 self.apply_loop_state(&data["loop"]);
                 self.model = data.get("model").filter(|value| !value.is_null()).cloned();

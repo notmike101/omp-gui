@@ -194,7 +194,7 @@
  		}
  
  		pasteToEditor(text: string): void {
-@@ -1914,6 +1977,44 @@
+@@ -1914,6 +1977,53 @@
  	// A single shared instance routes all responses received on stdin to the
  	// correct waiting promise regardless of which code path created the request.
  	const rpcUiContext = new RpcExtensionUIContext(pendingExtensionRequests, output);
@@ -208,12 +208,21 @@
 +			response => {
 +				if ("confirmed" in response && response.confirmed === true) return { action: "approve" };
 +				if ("data" in response && isRecord(response.data)) {
-+					const { action, path, feedback } = response.data;
-+					if (action === "execute" || action === "compact") return { action };
++					const { action, path, feedback, role, content } = response.data;
++					// Tier role and inline edit travel with any decision; malformed
++					// values fail closed instead of silently degrading.
++					if (role !== undefined && (typeof role !== "string" || !role.length || role.length > 64))
++						return { action: "decline" };
++					if (content !== undefined && (typeof content !== "string" || content.length > 65_536))
++						return { action: "decline" };
++					const tierRole = typeof role === "string" && role.length ? { role } : {};
++					const edit = typeof content === "string" ? { content } : {};
++					if (action === "approve") return { action, ...tierRole, ...edit };
++					if (action === "execute" || action === "compact") return { action, ...tierRole, ...edit };
 +					if (typeof feedback === "string" && feedback.length <= 8192) {
-+						if (action === "refine" && feedback.trim()) return { action, feedback };
++						if (action === "refine" && feedback.trim()) return { action, feedback, ...edit };
 +						if (action === "save" && typeof path === "string" && path.trim() && path.length <= 2048) {
-+							return { action, path, feedback };
++							return { action, path, feedback, ...edit };
 +						}
 +					}
 +				}
@@ -239,7 +248,7 @@
  	setToolUIContext?.(rpcUiContext, true);
  	const setAskDialog = (command: RpcCommand & { type: "set_ask_dialog" }): RpcResponse => {
  		rpcUiContext.askDialogEnabled = command.enabled === true;
-@@ -1982,6 +2083,7 @@
+@@ -1982,6 +2092,7 @@
  		},
  		onShutdown: () => {
  			shutdownState.requested = true;
@@ -247,7 +256,7 @@
  			dictationBridge.dispose();
  		},
  		trackAgentInvokingMessage: task => {
-@@ -1994,6 +2096,8 @@
+@@ -1994,6 +2105,8 @@
  	// Output all agent events as JSON; prompt results follow the frame that settled them.
  	session.subscribe(event => {
  		sessionEvents.forward(event);
@@ -256,7 +265,7 @@
  		// Before the prompt-result and settle reports: a goal continuation decided at this
  		// agent_end is scheduled (and reported as pending) before either reads settlement.
  		goalController.observe(event);
-@@ -2002,6 +2106,7 @@
+@@ -2002,6 +2115,7 @@
  	});
  	await goalController.reconcile();
  	await goalController.settled();
@@ -264,7 +273,7 @@
  
  	// Discriminates a store failure from any other dispose rejection below.
  	let persistenceFailure: Error | undefined;
-@@ -2098,11 +2203,21 @@
+@@ -2098,11 +2212,21 @@
  	const dispatchOrderedUserInput = (
  		command: OrderedUserInput,
  		ticket: RpcPromptTicket | undefined,
@@ -288,7 +297,7 @@
  			if (!(await isCurrent())) return "cancelled";
  			let text = command.message;
  			let images = command.images;
-@@ -2116,12 +2231,24 @@
+@@ -2116,12 +2240,24 @@
  			}
  			if (!(await isCurrent())) return "cancelled";
  			if (!text.trim() && !images?.length) return "local";
@@ -315,7 +324,7 @@
  				return "admitted";
  			}
  			if (command.type === "prompt") {
-@@ -2132,7 +2259,8 @@
+@@ -2132,7 +2268,8 @@
  					message: text,
  					streamingBehavior: command.streamingBehavior,
  					results: promptResults,
@@ -325,7 +334,7 @@
  					extensionUserMessageTracker,
  					images,
  					isCurrent,
-@@ -2164,7 +2292,7 @@
+@@ -2164,7 +2301,7 @@
  								return state;
  							}
  						: undefined,
@@ -334,7 +343,7 @@
  					runCommandInBackground: task => {
  						backgroundedBuiltin = true;
  						shutdownCoordinator.track(task().finally(() => builtinCommandAborts.delete(builtinAbort)));
-@@ -2201,16 +2329,21 @@
+@@ -2201,16 +2338,21 @@
  				}
  			}
  			if (!(await isCurrent()) || !ticket) return "cancelled";
@@ -358,7 +367,7 @@
  				extensionUserMessageTracker,
  			});
  			return "admitted";
-@@ -2293,6 +2426,8 @@
+@@ -2293,6 +2435,8 @@
  			}
  
  			case "abort": {
@@ -367,7 +376,7 @@
  				goalController.stopForHostAbort();
  				abortBuiltinCommands("RPC command aborted by host");
  				await session.abort({ reason: USER_INTERRUPT_LABEL });
-@@ -2300,6 +2435,8 @@
+@@ -2300,6 +2444,8 @@
  			}
  
  			case "abort_and_restore_queue": {
@@ -376,7 +385,7 @@
  				// Mirrors the TUI Esc restore: withdraw queued user input (including input the run
  				// dequeued but never recorded) before aborting, so neither the aborted turn nor
  				// abort()'s stranded-queue drain can run it.
-@@ -2314,6 +2451,7 @@
+@@ -2314,6 +2460,7 @@
  			}
  
  			case "abort_and_deliver_queue": {
@@ -384,7 +393,7 @@
  				// The TUI's empty Enter. Ordered behind earlier input, so a message sent just
  				// before is queued by the time this runs and is the one the continuation takes.
  				const aborted = await inputGate.enqueue(async () => {
-@@ -2340,6 +2478,8 @@
+@@ -2340,6 +2487,8 @@
  			}
  
  			case "abort_and_prompt": {
@@ -393,7 +402,7 @@
  				goalController.stopForHostAbort();
  				abortBuiltinCommands("RPC command aborted by host");
  				await session.abort({ reason: USER_INTERRUPT_LABEL });
-@@ -2399,7 +2539,29 @@
+@@ -2399,7 +2548,29 @@
  				await goalController.beginSessionChange();
  				let result: RpcSessionChangeResult | undefined;
  				try {
@@ -423,11 +432,10 @@
  				} catch (err) {
  					// fork() refuses when work started while its transition awaited.
  					if (err instanceof SessionBusyError) return error(id, command.type, err.message, "session_busy");
-@@ -2515,6 +2677,98 @@
- 			// =================================================================
+@@ -2516,6 +2687,98 @@
  			// State
  			// =================================================================
-+
+ 
 +			case "mcp_reauth": {
 +				const manager = options.mcpManager;
 +				if (!manager) return error(id, command.type, "MCP manager is unavailable");
@@ -519,19 +527,21 @@
 +					failed: [...result.errors.keys()],
 +				});
 +			}
- 
++
  			case "get_state": {
  				// A goal exit triggered by the last turn restores tools asynchronously; report after it.
-@@ -2560,6 +2814,8 @@
+ 				await goalController.settled();
+@@ -2560,6 +2823,9 @@
  						examples: tool.examples,
  					})),
  					contextUsage: session.getContextUsage(),
 +					loop: loopController.state,
 +					planMode: planController.enabled,
++					planPaused: planController.paused,
  					goal: session.getGoalModeState() ?? null,
  				};
  				return success(id, "get_state", state);
-@@ -2588,12 +2844,36 @@
+@@ -2588,7 +2854,24 @@
  				return success(id, "set_slow_mode", { enabled: session.isSlowModeEnabled() });
  			}
  
@@ -550,25 +560,27 @@
 +			}
 +
  			case "goal": {
-+				if (planController.enabled && ["create", "resume", "replace", "guide"].includes(command.op)) {
++				if ((planController.enabled || planController.paused) && ["create", "resume", "replace", "guide"].includes(command.op)) {
 +					return error(id, "goal", "Exit plan mode first.");
 +				}
  				try {
  					return success(id, "goal", await goalController.handle(command));
  				} catch (goalError) {
- 					return error(id, "goal", goalError instanceof Error ? goalError.message : String(goalError));
+@@ -2596,6 +2879,13 @@
  				}
-+			}
-+
+ 			}
+ 
 +			case "set_plan_mode": {
 +				if (typeof command.enabled !== "boolean") return error(id, command.type, "Choose whether to enable plan mode.");
 +				if (command.enabled && loopController.enabled) return error(id, command.type, "Exit loop mode first.");
 +				if (!isSessionSettled(session, goalTurnScheduled)) return error(id, command.type, "Wait for the session to settle.", "session_busy");
 +				return success(id, command.type, await planController.setEnabled(command.enabled));
- 			}
- 
++			}
++
  			case "set_ask_dialog":
-@@ -2932,7 +3212,9 @@
+ 				return setAskDialog(command);
+ 
+@@ -2932,7 +3222,9 @@
  				// A resumed session's persisted subagents count toward its credits from the first call.
  				await session.hydratePersistedSubagents();
  				const stats = session.getSessionStats();
@@ -579,7 +591,7 @@
  			}
  
  			case "get_session_lease": {
-@@ -3178,6 +3460,16 @@
+@@ -3178,6 +3470,16 @@
  	};
  
  	const handleCommand = async (command: RpcCommand): Promise<RpcResponse> => {
@@ -596,7 +608,7 @@
  		if (!Object.hasOwn(SESSION_CHANGE_TYPES, command.type)) return handleCommandImpl(command);
  		return withSessionChange(() => handleCommandImpl(command));
  	};
-@@ -3224,6 +3516,8 @@
+@@ -3224,6 +3526,8 @@
  	heldFrames = undefined;
  	for (const parsed of held) inputDispatcher.dispatch(parsed);
  	await inputRead;
@@ -650,7 +662,7 @@
  	| { id?: string; type: "get_session_lease"; sessionIds: string[] }
  	| { id?: string; type: "export_html"; outputPath?: string }
  	| { id?: string; type: "switch_session"; sessionPath: string; provider?: string; modelId?: string }
-@@ -184,7 +191,38 @@
+@@ -184,7 +191,51 @@
  // RPC State
  // ============================================================================
  
@@ -683,13 +695,26 @@
 +	url: string;
 +}
 +
++/** One configured role model an operator may pick as the plan's execution target. */
++export interface RpcPlanExecutionTier {
++	role: string;
++	provider: string;
++	model: string;
++	name?: string;
++	contextWindow?: number;
++	thinkingLevel?: string;
++	explicitThinkingLevel?: boolean;
++}
++
  export interface RpcSessionState {
 +	loop?: RpcLoopState;
 +	planMode?: boolean;
++	/** A paused plan exited fully; re-enabling resumes it without re-entering tools. */
++	planPaused?: boolean;
  	model?: Model;
  	thinkingLevel: ThinkingLevel | undefined;
  	/** The user's thinking selector: `auto` while auto mode picks the effort. */
-@@ -401,6 +439,16 @@
+@@ -401,6 +452,16 @@
  	maxReassembledFrameBytes: number;
  	/** `bash` accepts `excludeFromContext`; older runtimes omit this capability. Require exactly `true`. */
  	supportsBashExcludeFromContext?: boolean;
@@ -706,7 +731,7 @@
  }
  
  export interface RpcChunkFrame {
-@@ -480,12 +528,17 @@
+@@ -480,12 +541,17 @@
  	  }
  	| { id?: string; type: "response"; command: "abort_and_deliver_queue"; success: true; data: { aborted: boolean } }
  	| { id?: string; type: "response"; command: "resume"; success: true }
@@ -725,7 +750,7 @@
  	| {
  			id?: string;
  			type: "response";
-@@ -495,6 +548,8 @@
+@@ -495,6 +561,8 @@
  	  }
  	| { id?: string; type: "response"; command: "set_slow_mode"; success: true; data: { enabled: boolean } }
  	| { id?: string; type: "response"; command: "goal"; success: true; data: RpcGoalResult }
@@ -734,7 +759,7 @@
  	| { id?: string; type: "response"; command: "set_ask_dialog"; success: true; data: { enabled: boolean } }
  	| {
  			id?: string;
-@@ -625,7 +680,7 @@
+@@ -625,7 +693,7 @@
  	| { id?: string; type: "response"; command: "abort_bash"; success: true }
  
  	// Session
@@ -743,7 +768,7 @@
  	| { id?: string; type: "response"; command: "get_session_lease"; success: true; data: SessionLeaseReport }
  	| { id?: string; type: "response"; command: "export_html"; success: true; data: { path: string } }
  	| { id?: string; type: "response"; command: "switch_session"; success: true; data: { cancelled: boolean } }
-@@ -841,7 +896,16 @@
+@@ -841,7 +909,28 @@
  			markableCount?: number;
  			timeout?: number;
  	  }
@@ -756,18 +781,27 @@
 +			message: string;
 +			timeout?: number;
 +			planReview?: boolean;
-+			planOptions?: { savePath: string; contextChoices?: boolean; feedback?: string; notice?: string };
++			planOptions?: {
++				savePath: string;
++				contextChoices?: boolean;
++				feedback?: string;
++				notice?: string;
++				/** Configured role cycle exposed when two or more role models resolve. */
++				tiers?: RpcPlanExecutionTier[];
++				/** Slider start: the `default` tier, else the cycle's current index. */
++				tierIndex?: number;
++				/** Tier matching the pre-plan model; the UI skips re-applying it. */
++				restoredTierIndex?: number;
++				contextUsage?: ContextUsage;
++			};
 +	  }
  	| {
  			type: "extension_ui_request";
  			id: string;
-@@ -870,6 +934,19 @@
- 	/** The whole HTML form of one `ui.formDialog` call (the `ask` tool or an extension); no opt-in is required. */
- 	| { type: "extension_ui_request"; id: string; method: "form"; html: string; timeout?: number }
- 	| { type: "extension_ui_request"; id: string; method: "cancel"; targetId: string }
-+	| {
-+			type: "extension_ui_request";
-+			id: string;
+@@ -873,6 +962,19 @@
+ 	| {
+ 			type: "extension_ui_request";
+ 			id: string;
 +			method: "custom";
 +			lines: string[];
 +			fullscreen: boolean;
@@ -778,9 +812,12 @@
 +			rows?: number;
 +			terminal?: RpcCustomTerminal;
 +	  }
- 	| {
- 			type: "extension_ui_request";
- 			id: string;
++	| {
++			type: "extension_ui_request";
++			id: string;
+ 			method: "notify";
+ 			message: string;
+ 			notifyType?: "info" | "warning" | "error";
 --- a/packages/coding-agent/src/mcp/oauth-reauth.ts
 +++ b/packages/coding-agent/src/mcp/oauth-reauth.ts
 @@ -30,7 +30,9 @@
@@ -1612,7 +1649,7 @@
  	},
  	{
  		name: "clear_context",
-@@ -114,9 +131,50 @@
+@@ -114,11 +131,52 @@
  	},
  	{
  		name: "goal",
@@ -1620,8 +1657,8 @@
 +		doc: "Read or change goal mode. Require ready.supportsGoalEditing for replace or budget and ready.supportsGuidedGoal for guide.",
  		params: { op: "GoalOp", "objective?": "string", "token_budget?": "number.integer" },
  		result: "GoalResult",
-+	},
-+	{
+ 	},
+ 	{
 +		name: "set_plan_mode",
 +		doc: "Set protected plan mode. Requires ready.supportsPlanMode.",
 +		params: { enabled: "boolean" },
@@ -1661,9 +1698,11 @@
 +		doc: "Clear one MCP server's stored OAuth credentials. Require ready.supportsMcpUnauth.",
 +		params: { server: "string" },
 +		result: { server: "string", removed: "boolean" },
- 	},
- 	{
++	},
++	{
  		name: "set_ask_dialog",
+ 		doc: "Opt in to `ask` UI requests; returns the applied setting.",
+ 		params: { enabled: "boolean" },
 @@ -310,7 +368,13 @@
  	},
  	{ name: "abort_bash", doc: "Abort the running shell command." },
@@ -1713,11 +1752,29 @@
  	SessionInfoUpdateEvent: doc(
  		{ type: "'session_info_update'", "title?": "string", sessionId: "string" },
  		"A builtin slash command changed the session title.",
-@@ -178,12 +196,15 @@
+@@ -178,12 +196,33 @@
  		),
  		"timeout?": "number.integer",
  	},
-+	PlanReviewOptions: { savePath: "string", "contextChoices?": "boolean", "feedback?": "string", "notice?": "string" },
++	PlanExecutionTier: {
++		role: "string",
++		provider: "string",
++		model: "string",
++		"name?": "string",
++		"contextWindow?": "number.integer",
++		"thinkingLevel?": "string",
++		"explicitThinkingLevel?": "boolean",
++	},
++	PlanReviewOptions: {
++		savePath: "string",
++		"contextChoices?": "boolean",
++		"feedback?": "string",
++		"notice?": "string",
++		"tiers?": doc("PlanExecutionTier[]", "Configured role cycle, exposed when two or more role models resolve."),
++		"tierIndex?": doc("number.integer", "Slider start: the `default` tier, else the cycle's current index."),
++		"restoredTierIndex?": doc("number.integer", "Tier matching the pre-plan model the exit restores; -1 when none matches."),
++		"contextUsage?": "ContextUsage",
++	},
  	ConfirmUiRequest: {
  		type: UI,
  		id: "string",
@@ -1729,7 +1786,7 @@
  		"timeout?": "number.integer",
  	},
  	InputUiRequest: {
-@@ -239,6 +260,24 @@
+@@ -239,6 +278,24 @@
  	},
  	SetTitleUiRequest: { type: UI, id: "string", method: "'setTitle'", title: "string" },
  	SetEditorTextUiRequest: { type: UI, id: "string", method: "'set_editor_text'", text: "string" },
@@ -1754,7 +1811,7 @@
  	OpenUrlUiRequest: {
  		type: UI,
  		id: "string",
-@@ -248,7 +287,7 @@
+@@ -248,7 +305,7 @@
  		"instructions?": "string",
  	},
  	ExtensionUiRequest: doc(
@@ -1776,16 +1833,17 @@
  	GoalStatus: "'active' | 'paused' | 'budget-limited' | 'complete' | 'dropped'",
  	SlashCommandSource: "'builtin' | 'skill' | 'extension' | 'custom' | 'mcp_prompt' | 'file'",
  	SubagentSubscriptionLevel: doc(
-@@ -153,6 +155,8 @@
+@@ -153,6 +155,9 @@
  		dumpTools: absentAs("ToolDescriptor[]", []),
  		"contextUsage?": "ContextUsage",
  		goal: absentAs(doc("GoalModeState | null", "Current goal mode; null when the session has no goal."), null),
 +		"loop?": "LoopState",
 +		"planMode?": "boolean",
++		"planPaused?": doc("boolean", "A paused plan exited fully; re-enabling resumes it."),
  	},
  
  	BashResult: {
-@@ -263,6 +267,7 @@
+@@ -263,6 +268,7 @@
  	ModelCycleResult: { model: "ModelInfo", "thinkingLevel?": "ThinkingLevel", isScoped: "boolean" },
  	ThinkingLevelCycleResult: { level: "Effort" },
  	CancellationResult: { cancelled: "boolean" },
@@ -1793,7 +1851,7 @@
  	OpenSessionResult: doc(
  		{ cancelled: "boolean", resumed: "boolean", sessionId: "string", "sessionFile?": "string" },
  		"`open_session` outcome; `resumed` is false when a fresh session was started.",
-@@ -321,6 +326,8 @@
+@@ -321,6 +327,8 @@
  			"Calls whose billing frame never arrived; positive makes `nano` a lower bound.",
  		),
  	},
@@ -1802,7 +1860,7 @@
  	SessionStats: {
  		"sessionFile?": "string",
  		sessionId: "string",
-@@ -337,6 +344,7 @@
+@@ -337,6 +345,7 @@
  		"routedModels?": "Record<string, number>",
  		"editRejections?": doc("Record<string, number>", "Failed edits by the engine's `errorKind`."),
  		"contextUsage?": "ContextUsage",
@@ -1835,7 +1893,7 @@
  				"nullable": false,
  				"unwrap": null,
  				"timeoutMs": null,
-@@ -198,9 +198,86 @@
+@@ -198,7 +198,7 @@
  			},
  			{
  				"name": "goal",
@@ -1843,13 +1901,11 @@
 +				"doc": "Read or change goal mode. Require ready.supportsGoalEditing for replace or budget and ready.supportsGuidedGoal for guide.",
  				"params": "GoalParams",
  				"result": "GoalResult",
-+				"nullable": false,
-+				"unwrap": null,
-+				"timeoutMs": null,
-+				"completion": null,
-+				"clientOmit": []
-+			},
-+			{
+ 				"nullable": false,
+@@ -208,6 +208,83 @@
+ 				"clientOmit": []
+ 			},
+ 			{
 +				"name": "set_plan_mode",
 +				"doc": "Set protected plan mode. Requires ready.supportsPlanMode.",
 +				"params": "SetPlanModeParams",
@@ -1920,9 +1976,16 @@
 +				"doc": "Clear one MCP server's stored OAuth credentials. Require ready.supportsMcpUnauth.",
 +				"params": "McpUnauthParams",
 +				"result": "McpUnauthResult",
- 				"nullable": false,
- 				"unwrap": null,
- 				"timeoutMs": null,
++				"nullable": false,
++				"unwrap": null,
++				"timeoutMs": null,
++				"completion": null,
++				"clientOmit": []
++			},
++			{
+ 				"name": "set_ask_dialog",
+ 				"doc": "Opt in to `ask` UI requests; returns the applied setting.",
+ 				"params": "SetAskDialogParams",
 @@ -607,14 +684,16 @@
  			},
  			{
@@ -1943,7 +2006,7 @@
  			},
  			{
  				"name": "get_session_lease",
-@@ -2360,11 +2439,37 @@
+@@ -2360,12 +2439,38 @@
  			"enum": [
  				"get",
  				"create",
@@ -1955,7 +2018,7 @@
  				"drop"
  			],
  			"type": "string"
-+		},
+ 		},
 +		"LoopStatus": {
 +			"enum": [
 +				"disabled",
@@ -1978,10 +2041,11 @@
 +			"required": [
 +				"status"
 +			]
- 		},
++		},
  		"GoalStatus": {
  			"enum": [
-@@ -2832,6 +2937,12 @@
+ 				"active",
+@@ -2832,6 +2937,16 @@
  					],
  					"description": "Current goal mode; null when the session has no goal.",
  					"default": null
@@ -1991,10 +2055,14 @@
 +				},
 +				"planMode": {
 +					"type": "boolean"
++				},
++				"planPaused": {
++					"type": "boolean",
++					"description": "A paused plan exited fully; re-enabling resumes it."
  				}
  			},
  			"required": [
-@@ -3159,6 +3270,23 @@
+@@ -3159,6 +3274,23 @@
  				"cancelled"
  			]
  		},
@@ -2018,12 +2086,10 @@
  		"OpenSessionResult": {
  			"type": "object",
  			"properties": {
-@@ -3377,6 +3505,39 @@
- 			"required": [
- 				"nano",
+@@ -3379,6 +3511,39 @@
  				"unknownCalls"
-+			]
-+		},
+ 			]
+ 		},
 +		"DiagnosticRow": {
 +			"type": "object",
 +			"properties": {
@@ -2055,10 +2121,12 @@
 +			"required": [
 +				"title",
 +				"rows"
- 			]
- 		},
++			]
++		},
  		"SessionStats": {
-@@ -3436,6 +3597,12 @@
+ 			"type": "object",
+ 			"properties": {
+@@ -3436,6 +3601,12 @@
  				},
  				"contextUsage": {
  					"$ref": "#/$defs/ContextUsage"
@@ -2071,7 +2139,7 @@
  				}
  			},
  			"required": [
-@@ -4811,6 +4978,36 @@
+@@ -4811,6 +4982,36 @@
  				"supportsBashExcludeFromContext": {
  					"type": "boolean",
  					"description": "`bash` accepts `excludeFromContext`; require exactly true before sending excluded commands."
@@ -2108,7 +2176,7 @@
  				}
  			},
  			"required": [
-@@ -5312,6 +5509,47 @@
+@@ -5312,6 +5513,47 @@
  			],
  			"description": "Output of a builtin slash command."
  		},
@@ -2156,10 +2224,41 @@
  		"SessionInfoUpdateEvent": {
  			"type": "object",
  			"properties": {
-@@ -5498,6 +5736,26 @@
+@@ -5498,6 +5740,75 @@
  				"options"
  			]
  		},
++		"PlanExecutionTier": {
++			"type": "object",
++			"properties": {
++				"role": {
++					"type": "string"
++				},
++				"provider": {
++					"type": "string"
++				},
++				"model": {
++					"type": "string"
++				},
++				"name": {
++					"type": "string"
++				},
++				"contextWindow": {
++					"type": "integer"
++				},
++				"thinkingLevel": {
++					"type": "string"
++				},
++				"explicitThinkingLevel": {
++					"type": "boolean"
++				}
++			},
++			"required": [
++				"role",
++				"provider",
++				"model"
++			]
++		},
 +		"PlanReviewOptions": {
 +			"type": "object",
 +			"properties": {
@@ -2174,6 +2273,24 @@
 +				},
 +				"notice": {
 +					"type": "string"
++				},
++				"tiers": {
++					"type": "array",
++					"items": {
++						"$ref": "#/$defs/PlanExecutionTier"
++					},
++					"description": "Configured role cycle, exposed when two or more role models resolve."
++				},
++				"tierIndex": {
++					"type": "integer",
++					"description": "Slider start: the `default` tier, else the cycle's current index."
++				},
++				"restoredTierIndex": {
++					"type": "integer",
++					"description": "Tier matching the pre-plan model the exit restores; -1 when none matches."
++				},
++				"contextUsage": {
++					"$ref": "#/$defs/ContextUsage"
 +				}
 +			},
 +			"required": [
@@ -2183,20 +2300,20 @@
  		"ConfirmUiRequest": {
  			"type": "object",
  			"properties": {
-@@ -5515,6 +5773,12 @@
- 				},
+@@ -5516,6 +5827,12 @@
  				"message": {
  					"type": "string"
-+				},
+ 				},
 +				"planReview": {
 +					"type": "boolean"
 +				},
 +				"planOptions": {
 +					"$ref": "#/$defs/PlanReviewOptions"
- 				},
++				},
  				"timeout": {
  					"type": "integer"
-@@ -5800,6 +6064,82 @@
+ 				}
+@@ -5800,6 +6117,82 @@
  				"text"
  			]
  		},
@@ -2279,7 +2396,7 @@
  		"OpenUrlUiRequest": {
  			"type": "object",
  			"properties": {
-@@ -5870,6 +6210,9 @@
+@@ -5870,6 +6263,9 @@
  				},
  				{
  					"$ref": "#/$defs/OpenUrlUiRequest"
@@ -2289,7 +2406,7 @@
  				}
  			],
  			"description": "Extension UI request, discriminated by `method`."
-@@ -6428,6 +6771,12 @@
+@@ -6428,6 +6824,12 @@
  					"$ref": "#/$defs/CommandOutputEvent"
  				},
  				{
@@ -2302,7 +2419,7 @@
  					"$ref": "#/$defs/SessionInfoUpdateEvent"
  				},
  				{
-@@ -6493,6 +6842,10 @@
+@@ -6493,6 +6895,10 @@
  				},
  				"streamingBehavior": {
  					"$ref": "#/$defs/StreamingBehavior"
@@ -2313,7 +2430,7 @@
  				}
  			},
  			"required": [
-@@ -6511,6 +6864,10 @@
+@@ -6511,6 +6917,10 @@
  						"$ref": "#/$defs/ImageContent"
  					},
  					"description": "Images attached to the message."
@@ -2324,7 +2441,7 @@
  				}
  			},
  			"required": [
-@@ -6529,6 +6886,10 @@
+@@ -6529,6 +6939,10 @@
  						"$ref": "#/$defs/ImageContent"
  					},
  					"description": "Images attached to the message."
@@ -2335,7 +2452,7 @@
  				}
  			},
  			"required": [
-@@ -6595,6 +6956,9 @@
+@@ -6595,6 +7009,9 @@
  			"properties": {
  				"parentSession": {
  					"type": "string"
@@ -2345,12 +2462,10 @@
  				}
  			}
  		},
-@@ -6674,6 +7038,174 @@
- 			},
- 			"required": [
+@@ -6676,6 +7093,174 @@
  				"op"
-+			]
-+		},
+ 			]
+ 		},
 +		"SetPlanModeParams": {
 +			"type": "object",
 +			"properties": {
@@ -2517,10 +2632,12 @@
 +			"required": [
 +				"server",
 +				"removed"
- 			]
- 		},
++			]
++		},
  		"SetAskDialogParams": {
-@@ -7209,6 +7741,14 @@
+ 			"type": "object",
+ 			"properties": {
+@@ -7209,6 +7794,14 @@
  				"command"
  			]
  		},
@@ -2553,16 +2670,18 @@
  
  export type GoalStatus = "active" | "paused" | "budget-limited" | "complete" | "dropped";
  
-@@ -533,6 +540,8 @@
+@@ -533,6 +540,10 @@
  	contextUsage?: ContextUsage;
  	/** Current goal mode; null when the session has no goal. */
  	goal?: GoalModeState | null;
 +	loop?: LoopState;
 +	planMode?: boolean;
++	/** A paused plan exited fully; re-enabling resumes it. */
++	planPaused?: boolean;
  }
  
  export interface BashResult {
-@@ -650,6 +659,12 @@
+@@ -650,6 +661,12 @@
  	cancelled: boolean;
  }
  
@@ -2575,12 +2694,10 @@
  /** `open_session` outcome; `resumed` is false when a fresh session was started. */
  export interface OpenSessionResult {
  	cancelled: boolean;
-@@ -724,6 +739,16 @@
- 	nano: number;
- 	/** Calls whose billing frame never arrived; positive makes `nano` a lower bound. */
+@@ -726,6 +743,16 @@
  	unknownCalls: number;
-+}
-+
+ }
+ 
 +export interface DiagnosticRow {
 +	label: string;
 +	value: string;
@@ -2589,10 +2706,12 @@
 +export interface DiagnosticSection {
 +	title: string;
 +	rows: DiagnosticRow[];
- }
- 
++}
++
  export interface SessionStats {
-@@ -744,6 +769,7 @@
+ 	sessionId: string;
+ 	userMessages: number;
+@@ -744,6 +771,7 @@
  	/** Failed edits by the engine's `errorKind`. */
  	editRejections?: Record<string, number>;
  	contextUsage?: ContextUsage;
@@ -2600,7 +2719,7 @@
  }
  
  export interface MessagesPage {
-@@ -1153,6 +1179,16 @@
+@@ -1153,6 +1181,16 @@
  	maxReassembledFrameBytes?: number;
  	/** `bash` accepts `excludeFromContext`; require exactly true before sending excluded commands. */
  	supportsBashExcludeFromContext?: boolean;
@@ -2617,12 +2736,10 @@
  }
  
  export type PromptStatus = "completed" | "aborted" | "error";
-@@ -1319,6 +1355,21 @@
- export interface CommandOutputEvent {
- 	type: "command_output";
+@@ -1321,6 +1359,21 @@
  	text: string;
-+}
-+
+ }
+ 
 +/** Repeat loop state changed. */
 +export interface LoopUpdateEvent {
 +	type: "loop_update";
@@ -2636,18 +2753,37 @@
 +	type: "mcp_auth_url";
 +	url: string;
 +	id?: string;
- }
- 
++}
++
  /** A builtin slash command changed the session title. */
-@@ -1384,12 +1435,21 @@
+ export interface SessionInfoUpdateEvent {
+ 	type: "session_info_update";
+@@ -1384,12 +1437,38 @@
  	timeout?: number;
  }
  
++export interface PlanExecutionTier {
++	role: string;
++	provider: string;
++	model: string;
++	name?: string;
++	contextWindow?: number;
++	thinkingLevel?: string;
++	explicitThinkingLevel?: boolean;
++}
++
 +export interface PlanReviewOptions {
 +	savePath: string;
 +	contextChoices?: boolean;
 +	feedback?: string;
 +	notice?: string;
++	/** Configured role cycle, exposed when two or more role models resolve. */
++	tiers?: PlanExecutionTier[];
++	/** Slider start: the `default` tier, else the cycle's current index. */
++	tierIndex?: number;
++	/** Tier matching the pre-plan model the exit restores; -1 when none matches. */
++	restoredTierIndex?: number;
++	contextUsage?: ContextUsage;
 +}
 +
  export interface ConfirmUiRequest {
@@ -2661,7 +2797,7 @@
  	timeout?: number;
  }
  
-@@ -1477,6 +1537,29 @@
+@@ -1477,6 +1556,29 @@
  	text: string;
  }
  
@@ -2691,7 +2827,7 @@
  export interface OpenUrlUiRequest {
  	type: "extension_ui_request";
  	id: string;
-@@ -1488,7 +1571,7 @@
+@@ -1488,7 +1590,7 @@
  }
  
  /** Extension UI request, discriminated by `method`. */
@@ -2700,7 +2836,7 @@
  
  /** Answer to one `ui.askDialog` question: exact option labels, plus optional free text. */
  export interface AskAnswer {
-@@ -1646,7 +1729,7 @@
+@@ -1646,7 +1748,7 @@
  }
  
  /** Unsolicited outbound frame (everything except responses and host tool/URI requests), discriminated by `type`. */
@@ -2709,7 +2845,7 @@
  
  /** Any frame the server writes to stdout (after reassembling `rpc_chunk` sequences), discriminated by `type`. */
  export type RpcServerFrame = RpcResponse | RpcHostRequest | RpcNotification;
-@@ -1664,18 +1747,24 @@
+@@ -1664,18 +1766,24 @@
  	/** Images attached to the message. */
  	images?: ImageContent[];
  	streamingBehavior?: StreamingBehavior;
@@ -2734,7 +2870,7 @@
  }
  
  export interface RemoveQueuedMessageParams {
-@@ -1699,6 +1788,7 @@
+@@ -1699,6 +1807,7 @@
  
  export interface NewSessionParams {
  	parentSession?: string;
@@ -2742,12 +2878,10 @@
  }
  
  export interface ClearContextResult {
-@@ -1727,6 +1817,58 @@
- 	op: GoalOp;
- 	objective?: string;
+@@ -1729,6 +1838,58 @@
  	token_budget?: number;
-+}
-+
+ }
+ 
 +export interface SetPlanModeParams {
 +	enabled: boolean;
 +}
@@ -2798,21 +2932,23 @@
 +export interface McpUnauthResult {
 +	server: string;
 +	removed: boolean;
- }
- 
- export interface SetAskDialogParams {
-@@ -1910,6 +2052,10 @@
- export interface BashParams {
- 	command: string;
- 	excludeFromContext?: boolean;
 +}
 +
-+export interface GetSessionStatsParams {
-+	includeDiagnostics?: boolean;
+ export interface SetAskDialogParams {
+ 	enabled: boolean;
+ }
+@@ -1912,6 +2073,10 @@
+ 	excludeFromContext?: boolean;
  }
  
++export interface GetSessionStatsParams {
++	includeDiagnostics?: boolean;
++}
++
  export interface GetSessionLeaseParams {
-@@ -2061,13 +2207,20 @@
+ 	sessionIds: string[];
+ }
+@@ -2061,13 +2226,20 @@
  	abort_and_restore_queue: { params: undefined; result: AbortAndRestoreQueueResult };
  	abort_and_deliver_queue: { params: undefined; result: AbortAndDeliverQueueResult };
  	resume: { params: undefined; result: undefined };
@@ -2834,7 +2970,7 @@
  	set_ask_dialog: { params: SetAskDialogParams; result: SetAskDialogResult };
  	get_available_commands: { params: undefined; result: GetAvailableCommandsResult };
  	get_entries: { params: GetEntriesParams; result: SessionEntries };
-@@ -2104,7 +2257,7 @@
+@@ -2104,7 +2276,7 @@
  	abort_retry: { params: undefined; result: undefined };
  	bash: { params: BashParams; result: BashResult };
  	abort_bash: { params: undefined; result: undefined };
@@ -2894,7 +3030,7 @@
  )
  
  func (v *GoalOp) UnmarshalJSON(data []byte) error {
-@@ -2053,11 +2056,54 @@
+@@ -2053,13 +2056,56 @@
  		return err
  	}
  	switch value := GoalOp(s); value {
@@ -2904,8 +3040,8 @@
  		return nil
  	}
  	return unknownValue("GoalOp", s)
-+}
-+
+ }
+ 
 +type LoopStatus string
 +
 +const (
@@ -2947,10 +3083,12 @@
 +	}
 +	*v = out
 +	return nil
- }
- 
++}
++
  type GoalStatus string
-@@ -2577,7 +2623,9 @@
+ 
+ const (
+@@ -2577,7 +2623,11 @@
  	DumpTools    []ToolDescriptor `json:"dumpTools"`
  	ContextUsage *ContextUsage    `json:"contextUsage,omitempty"`
  	// Current goal mode; null when the session has no goal.
@@ -2958,19 +3096,22 @@
 +	Goal     *GoalModeState `json:"goal"`
 +	Loop     *LoopState     `json:"loop,omitempty"`
 +	PlanMode *bool          `json:"planMode,omitempty"`
++	// A paused plan exited fully; re-enabling resumes it.
++	PlanPaused *bool `json:"planPaused,omitempty"`
  }
  
  func (v *SessionState) UnmarshalJSON(data []byte) error {
-@@ -2618,6 +2666,8 @@
+@@ -2618,6 +2668,9 @@
  	d.defaulted("dumpTools", &out.DumpTools, `[]`)
  	d.optional("contextUsage", &out.ContextUsage)
  	d.defaulted("goal", &out.Goal, `null`)
 +	d.optional("loop", &out.Loop)
 +	d.optional("planMode", &out.PlanMode)
++	d.optional("planPaused", &out.PlanPaused)
  	if d.err != nil {
  		return d.err
  	}
-@@ -2952,6 +3002,29 @@
+@@ -2952,6 +3005,29 @@
  	return nil
  }
  
@@ -3000,17 +3141,10 @@
  // `open_session` outcome; `resumed` is false when a fresh session was started.
  type OpenSessionResult struct {
  	Cancelled   bool    `json:"cancelled"`
-@@ -3207,6 +3280,48 @@
- 	d := fieldDecoder{raw: raw, owner: "SessionAiu"}
- 	d.required("nano", &out.Nano)
- 	d.required("unknownCalls", &out.UnknownCalls)
-+	if d.err != nil {
-+		return d.err
-+	}
-+	*v = out
-+	return nil
-+}
-+
+@@ -3214,6 +3290,48 @@
+ 	return nil
+ }
+ 
 +type DiagnosticRow struct {
 +	Label string `json:"label"`
 +	Value string `json:"value"`
@@ -3046,10 +3180,17 @@
 +	d := fieldDecoder{raw: raw, owner: "DiagnosticSection"}
 +	d.required("title", &out.Title)
 +	d.required("rows", &out.Rows)
- 	if d.err != nil {
- 		return d.err
- 	}
-@@ -3230,8 +3345,9 @@
++	if d.err != nil {
++		return d.err
++	}
++	*v = out
++	return nil
++}
++
+ type SessionStats struct {
+ 	SessionID         string          `json:"sessionId"`
+ 	UserMessages      int64           `json:"userMessages"`
+@@ -3230,8 +3348,9 @@
  	Aiu          *SessionAiu        `json:"aiu,omitempty"`
  	RoutedModels map[string]float64 `json:"routedModels,omitempty"`
  	// Failed edits by the engine's `errorKind`.
@@ -3061,7 +3202,7 @@
  }
  
  func (v *SessionStats) UnmarshalJSON(data []byte) error {
-@@ -3256,6 +3372,7 @@
+@@ -3256,6 +3375,7 @@
  	d.optional("routedModels", &out.RoutedModels)
  	d.optional("editRejections", &out.EditRejections)
  	d.optional("contextUsage", &out.ContextUsage)
@@ -3069,7 +3210,7 @@
  	if d.err != nil {
  		return d.err
  	}
-@@ -4966,6 +5083,16 @@
+@@ -4966,6 +5086,16 @@
  	MaxReassembledFrameBytes  *int64  `json:"maxReassembledFrameBytes,omitempty"`
  	// `bash` accepts `excludeFromContext`; require exactly true before sending excluded commands.
  	SupportsBashExcludeFromContext *bool `json:"supportsBashExcludeFromContext,omitempty"`
@@ -3086,7 +3227,7 @@
  }
  
  func (v *ReadyEvent) UnmarshalJSON(data []byte) error {
-@@ -4981,6 +5108,16 @@
+@@ -4981,6 +5111,16 @@
  	d.optional("maxFrameBytes", &out.MaxFrameBytes)
  	d.optional("maxReassembledFrameBytes", &out.MaxReassembledFrameBytes)
  	d.optional("supportsBashExcludeFromContext", &out.SupportsBashExcludeFromContext)
@@ -3103,12 +3244,10 @@
  	if d.err != nil {
  		return d.err
  	}
-@@ -5711,6 +5848,64 @@
- func (v CommandOutputEvent) MarshalJSON() ([]byte, error) {
- 	type plain CommandOutputEvent
+@@ -5713,6 +5853,64 @@
  	return encodeObject(plain(v), `"type":"command_output"`, nil)
-+}
-+
+ }
+ 
 +// Repeat loop state changed.
 +type LoopUpdateEvent struct {
 +	Status  LoopStatus `json:"status"`
@@ -3165,18 +3304,58 @@
 +func (v McpAuthUrlEvent) MarshalJSON() ([]byte, error) {
 +	type plain McpAuthUrlEvent
 +	return encodeObject(plain(v), `"type":"mcp_auth_url"`, nil)
- }
- 
++}
++
  // A builtin slash command changed the session title.
-@@ -5966,11 +6161,38 @@
+ type SessionInfoUpdateEvent struct {
+ 	SessionID string  `json:"sessionId"`
+@@ -5966,11 +6164,80 @@
  	return unknownValue("SelectUiRequestSelectionMarker", s)
  }
  
++type PlanExecutionTier struct {
++	Role                  string  `json:"role"`
++	Provider              string  `json:"provider"`
++	Model                 string  `json:"model"`
++	Name                  *string `json:"name,omitempty"`
++	ContextWindow         *int64  `json:"contextWindow,omitempty"`
++	ThinkingLevel         *string `json:"thinkingLevel,omitempty"`
++	ExplicitThinkingLevel *bool   `json:"explicitThinkingLevel,omitempty"`
++}
++
++func (v *PlanExecutionTier) UnmarshalJSON(data []byte) error {
++	return decodeWith(data, "PlanExecutionTier", v.decodeFrom)
++}
++
++func (v *PlanExecutionTier) decodeFrom(raw map[string]json.RawMessage) error {
++	var out PlanExecutionTier
++	d := fieldDecoder{raw: raw, owner: "PlanExecutionTier"}
++	d.required("role", &out.Role)
++	d.required("provider", &out.Provider)
++	d.required("model", &out.Model)
++	d.optional("name", &out.Name)
++	d.optional("contextWindow", &out.ContextWindow)
++	d.optional("thinkingLevel", &out.ThinkingLevel)
++	d.optional("explicitThinkingLevel", &out.ExplicitThinkingLevel)
++	if d.err != nil {
++		return d.err
++	}
++	*v = out
++	return nil
++}
++
 +type PlanReviewOptions struct {
 +	SavePath       string  `json:"savePath"`
 +	ContextChoices *bool   `json:"contextChoices,omitempty"`
 +	Feedback       *string `json:"feedback,omitempty"`
 +	Notice         *string `json:"notice,omitempty"`
++	// Configured role cycle, exposed when two or more role models resolve.
++	Tiers []PlanExecutionTier `json:"tiers,omitempty"`
++	// Slider start: the `default` tier, else the cycle's current index.
++	TierIndex *int64 `json:"tierIndex,omitempty"`
++	// Tier matching the pre-plan model the exit restores; -1 when none matches.
++	RestoredTierIndex *int64        `json:"restoredTierIndex,omitempty"`
++	ContextUsage      *ContextUsage `json:"contextUsage,omitempty"`
 +}
 +
 +func (v *PlanReviewOptions) UnmarshalJSON(data []byte) error {
@@ -3190,6 +3369,10 @@
 +	d.optional("contextChoices", &out.ContextChoices)
 +	d.optional("feedback", &out.Feedback)
 +	d.optional("notice", &out.Notice)
++	d.optional("tiers", &out.Tiers)
++	d.optional("tierIndex", &out.TierIndex)
++	d.optional("restoredTierIndex", &out.RestoredTierIndex)
++	d.optional("contextUsage", &out.ContextUsage)
 +	if d.err != nil {
 +		return d.err
 +	}
@@ -3211,7 +3394,7 @@
  }
  
  func (v *ConfirmUiRequest) UnmarshalJSON(data []byte) error {
-@@ -5985,6 +6207,8 @@
+@@ -5985,6 +6252,8 @@
  	d.constant("method", "confirm")
  	d.required("title", &out.Title)
  	d.required("message", &out.Message)
@@ -3220,12 +3403,10 @@
  	d.optional("timeout", &out.Timeout)
  	if d.err != nil {
  		return d.err
-@@ -6301,6 +6525,96 @@
- func (v SetEditorTextUiRequest) MarshalJSON() ([]byte, error) {
- 	type plain SetEditorTextUiRequest
+@@ -6303,6 +6572,96 @@
  	return encodeObject(plain(v), `"type":"extension_ui_request","method":"set_editor_text"`, nil)
-+}
-+
+ }
+ 
 +type CustomTerminal struct {
 +	ID     string `json:"id"`
 +	Offset int64  `json:"offset"`
@@ -3314,10 +3495,12 @@
 +		return nil
 +	}
 +	return unknownValue("CustomUiRequestMouse", s)
- }
- 
++}
++
  type OpenUrlUiRequest struct {
-@@ -6360,6 +6674,7 @@
+ 	ID  string `json:"id"`
+ 	URL string `json:"url"`
+@@ -6360,6 +6719,7 @@
  func (SetTitleUiRequest) isExtensionUiRequest()      {}
  func (SetEditorTextUiRequest) isExtensionUiRequest() {}
  func (OpenUrlUiRequest) isExtensionUiRequest()       {}
@@ -3325,7 +3508,7 @@
  
  func (v ExtensionUiRequest) MarshalJSON() ([]byte, error) {
  	return encodeVariant("ExtensionUiRequest", v.Value)
-@@ -6402,6 +6717,8 @@
+@@ -6402,6 +6762,8 @@
  		value, err = decodeVariant[SetEditorTextUiRequest](raw)
  	case "open_url":
  		value, err = decodeVariant[OpenUrlUiRequest](raw)
@@ -3334,7 +3517,7 @@
  	default:
  		return unknownValue("ExtensionUiRequest.method", tag)
  	}
-@@ -7101,6 +7418,8 @@
+@@ -7101,6 +7463,8 @@
  func (BtwDeltaEvent) isRpcNotification()                {}
  func (BtwRecordEvent) isRpcNotification()               {}
  func (CommandOutputEvent) isRpcNotification()           {}
@@ -3343,7 +3526,7 @@
  func (SessionInfoUpdateEvent) isRpcNotification()       {}
  func (ConfigUpdateEvent) isRpcNotification()            {}
  func (RpcFrameErrorEvent) isRpcNotification()           {}
-@@ -7189,6 +7508,10 @@
+@@ -7189,6 +7553,10 @@
  		value, err = decodeVariant[BtwRecordEvent](raw)
  	case "command_output":
  		value, err = decodeVariant[CommandOutputEvent](raw)
@@ -3354,7 +3537,7 @@
  	case "session_info_update":
  		value, err = decodeVariant[SessionInfoUpdateEvent](raw)
  	case "config_update":
-@@ -7306,6 +7629,8 @@
+@@ -7306,6 +7674,8 @@
  func (BtwDeltaEvent) isRpcServerFrame()                {}
  func (BtwRecordEvent) isRpcServerFrame()               {}
  func (CommandOutputEvent) isRpcServerFrame()           {}
@@ -3363,7 +3546,7 @@
  func (SessionInfoUpdateEvent) isRpcServerFrame()       {}
  func (ConfigUpdateEvent) isRpcServerFrame()            {}
  func (RpcFrameErrorEvent) isRpcServerFrame()           {}
-@@ -7404,6 +7729,10 @@
+@@ -7404,6 +7774,10 @@
  		value, err = decodeVariant[BtwRecordEvent](raw)
  	case "command_output":
  		value, err = decodeVariant[CommandOutputEvent](raw)
@@ -3374,7 +3557,7 @@
  	case "session_info_update":
  		value, err = decodeVariant[SessionInfoUpdateEvent](raw)
  	case "config_update":
-@@ -7562,6 +7891,130 @@
+@@ -7562,6 +7936,130 @@
  	return nil
  }
  
@@ -3505,7 +3688,7 @@
  type SetAskDialogResult struct {
  	Enabled bool `json:"enabled"`
  }
-@@ -8139,6 +8592,8 @@
+@@ -8139,6 +8637,8 @@
  	// Images attached to the message.
  	Images            []ImageContent     `json:"images,omitempty"`
  	StreamingBehavior *StreamingBehavior `json:"streamingBehavior,omitempty"`
@@ -3514,7 +3697,7 @@
  }
  
  // Prompt sends "prompt": Submit a prompt; acknowledged once admitted, completed by its `prompt_result`.
-@@ -8154,6 +8609,8 @@
+@@ -8154,6 +8654,8 @@
  	Message string `json:"message"`
  	// Images attached to the message.
  	Images []ImageContent `json:"images,omitempty"`
@@ -3523,7 +3706,7 @@
  }
  
  // Steer sends "steer": Queue a steering message.
-@@ -8166,6 +8623,8 @@
+@@ -8166,6 +8668,8 @@
  	Message string `json:"message"`
  	// Images attached to the message.
  	Images []ImageContent `json:"images,omitempty"`
@@ -3532,27 +3715,25 @@
  }
  
  // FollowUp sends "follow_up": Queue a follow-up message.
-@@ -8237,12 +8696,13 @@
+@@ -8237,12 +8741,13 @@
  
  // NewSessionCommand holds the parameters of "new_session".
  type NewSessionCommand struct {
 -	ParentSession *string `json:"parentSession,omitempty"`
--}
--
++	ParentSession   *string `json:"parentSession,omitempty"`
++	DeleteSessionID *string `json:"deleteSessionId,omitempty"`
+ }
+ 
 -// NewSession sends "new_session": Start a new session.
 -func (c Commands) NewSession(ctx context.Context, p NewSessionCommand) (CancellationResult, error) {
 -	var out CancellationResult
-+	ParentSession   *string `json:"parentSession,omitempty"`
-+	DeleteSessionID *string `json:"deleteSessionId,omitempty"`
-+}
-+
 +// NewSession sends "new_session": Start a new session. With ready.supportsSessionDelete, deleteSessionId names the current saved session to delete after the successor is durable.
 +func (c Commands) NewSession(ctx context.Context, p NewSessionCommand) (NewSessionResult, error) {
 +	var out NewSessionResult
  	err := c.call(ctx, "new_session", p, 0, &out)
  	return out, err
  }
-@@ -8306,10 +8766,108 @@
+@@ -8306,13 +8811,111 @@
  	TokenBudget *int64  `json:"token_budget,omitempty"`
  }
  
@@ -3561,9 +3742,9 @@
  func (c Commands) Goal(ctx context.Context, p GoalCommand) (GoalResult, error) {
  	var out GoalResult
  	err := c.call(ctx, "goal", p, 0, &out)
-+	return out, err
-+}
-+
+ 	return out, err
+ }
+ 
 +// SetPlanModeCommand holds the parameters of "set_plan_mode".
 +type SetPlanModeCommand struct {
 +	Enabled bool `json:"enabled"`
@@ -3659,10 +3840,13 @@
 +func (c Commands) McpUnauth(ctx context.Context, p McpUnauthCommand) (McpUnauthResult, error) {
 +	var out McpUnauthResult
 +	err := c.call(ctx, "mcp_unauth", p, 0, &out)
- 	return out, err
- }
- 
-@@ -8684,7 +9242,7 @@
++	return out, err
++}
++
+ // SetAskDialogCommand holds the parameters of "set_ask_dialog".
+ type SetAskDialogCommand struct {
+ 	Enabled bool `json:"enabled"`
+@@ -8684,7 +9287,7 @@
  	return c.call(ctx, "abort_bash", nil, 0, nil)
  }
  
@@ -3686,7 +3870,7 @@
  	#[serde(rename = "resume")]
  	Resume,
  	#[serde(rename = "pause")]
-@@ -2814,11 +2820,45 @@
+@@ -2814,6 +2820,9 @@
  		match self {
  			Self::Get => "get",
  			Self::Create => "create",
@@ -3696,11 +3880,10 @@
  			Self::Resume => "resume",
  			Self::Pause => "pause",
  			Self::Drop => "drop",
- 		}
- 	}
-+}
-+
-+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+@@ -2822,6 +2831,37 @@
+ }
+ 
+ #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 +pub enum LoopStatus {
 +	#[serde(rename = "disabled")]
 +	Disabled,
@@ -3729,10 +3912,13 @@
 +	pub status: LoopStatus,
 +	#[serde(default, skip_serializing_if = "Option::is_none")]
 +	pub limit: Option<String>,
- }
- 
- #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-@@ -3181,6 +3221,10 @@
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+ pub enum GoalStatus {
+ 	#[serde(rename = "active")]
+ 	Active,
+@@ -3181,6 +3221,13 @@
  	/// Current goal mode; null when the session has no goal.
  	#[serde(default = "default_session_state_goal")]
  	pub goal: Option<GoalModeState>,
@@ -3740,10 +3926,13 @@
 +	pub r#loop: Option<LoopState>,
 +	#[serde(rename = "planMode", default, skip_serializing_if = "Option::is_none")]
 +	pub plan_mode: Option<bool>,
++	/// A paused plan exited fully; re-enabling resumes it.
++	#[serde(rename = "planPaused", default, skip_serializing_if = "Option::is_none")]
++	pub plan_paused: Option<bool>,
  }
  
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-@@ -3346,6 +3390,15 @@
+@@ -3346,6 +3393,15 @@
  	pub cancelled: bool,
  }
  
@@ -3759,13 +3948,10 @@
  /// `open_session` outcome; `resumed` is false when a fresh session was started.
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
  pub struct OpenSessionResult {
-@@ -3448,6 +3501,18 @@
- 	/// Calls whose billing frame never arrived; positive makes `nano` a lower bound.
- 	#[serde(rename = "unknownCalls")]
- 	pub unknown_calls: i64,
-+}
-+
-+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+@@ -3451,6 +3507,18 @@
+ }
+ 
+ #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 +pub struct DiagnosticRow {
 +	pub label: String,
 +	pub value: String,
@@ -3775,10 +3961,13 @@
 +pub struct DiagnosticSection {
 +	pub title: String,
 +	pub rows: Vec<DiagnosticRow>,
- }
- 
- #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-@@ -3482,6 +3547,8 @@
++}
++
++#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+ pub struct SessionStats {
+ 	#[serde(rename = "sessionId")]
+ 	pub session_id: String,
+@@ -3482,6 +3550,8 @@
  	pub edit_rejections: Option<BTreeMap<String, f64>>,
  	#[serde(rename = "contextUsage", default, skip_serializing_if = "Option::is_none")]
  	pub context_usage: Option<ContextUsage>,
@@ -3787,7 +3976,7 @@
  }
  
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-@@ -4276,6 +4343,26 @@
+@@ -4276,6 +4346,26 @@
  	/// `bash` accepts `excludeFromContext`; require exactly true before sending excluded commands.
  	#[serde(rename = "supportsBashExcludeFromContext", default, skip_serializing_if = "Option::is_none")]
  	pub supports_bash_exclude_from_context: Option<bool>,
@@ -3814,12 +4003,10 @@
  }
  
  #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-@@ -4555,6 +4642,24 @@
- #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
- pub struct CommandOutputEvent {
+@@ -4557,6 +4647,24 @@
  	pub text: String,
-+}
-+
+ }
+ 
 +/// Repeat loop state changed.
 +#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 +pub struct LoopUpdateEvent {
@@ -3836,13 +4023,30 @@
 +	pub url: String,
 +	#[serde(default, skip_serializing_if = "Option::is_none")]
 +	pub id: Option<String>,
- }
- 
++}
++
  /// A builtin slash command changed the session title.
-@@ -4687,10 +4792,26 @@
+ #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+ pub struct SessionInfoUpdateEvent {
+@@ -4687,10 +4795,52 @@
  }
  
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
++pub struct PlanExecutionTier {
++	pub role: String,
++	pub provider: String,
++	pub model: String,
++	#[serde(default, skip_serializing_if = "Option::is_none")]
++	pub name: Option<String>,
++	#[serde(rename = "contextWindow", default, skip_serializing_if = "Option::is_none")]
++	pub context_window: Option<i64>,
++	#[serde(rename = "thinkingLevel", default, skip_serializing_if = "Option::is_none")]
++	pub thinking_level: Option<String>,
++	#[serde(rename = "explicitThinkingLevel", default, skip_serializing_if = "Option::is_none")]
++	pub explicit_thinking_level: Option<bool>,
++}
++
++#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 +pub struct PlanReviewOptions {
 +	#[serde(rename = "savePath")]
 +	pub save_path: String,
@@ -3852,6 +4056,17 @@
 +	pub feedback: Option<String>,
 +	#[serde(default, skip_serializing_if = "Option::is_none")]
 +	pub notice: Option<String>,
++	/// Configured role cycle, exposed when two or more role models resolve.
++	#[serde(default, skip_serializing_if = "Option::is_none")]
++	pub tiers: Option<Vec<PlanExecutionTier>>,
++	/// Slider start: the `default` tier, else the cycle's current index.
++	#[serde(rename = "tierIndex", default, skip_serializing_if = "Option::is_none")]
++	pub tier_index: Option<i64>,
++	/// Tier matching the pre-plan model the exit restores; -1 when none matches.
++	#[serde(rename = "restoredTierIndex", default, skip_serializing_if = "Option::is_none")]
++	pub restored_tier_index: Option<i64>,
++	#[serde(rename = "contextUsage", default, skip_serializing_if = "Option::is_none")]
++	pub context_usage: Option<ContextUsage>,
 +}
 +
 +#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3866,13 +4081,10 @@
  	#[serde(default, skip_serializing_if = "Option::is_none")]
  	pub timeout: Option<i64>,
  }
-@@ -4781,6 +4902,35 @@
- pub struct SetEditorTextUiRequest {
- 	pub id: String,
- 	pub text: String,
-+}
-+
-+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+@@ -4784,6 +4934,35 @@
+ }
+ 
+ #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 +pub struct CustomTerminal {
 +	pub id: String,
 +	pub offset: i64,
@@ -3899,10 +4111,13 @@
 +	pub rows: Option<i64>,
 +	#[serde(default, skip_serializing_if = "Option::is_none")]
 +	pub terminal: Option<CustomTerminal>,
- }
- 
- #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-@@ -4813,6 +4963,7 @@
++}
++
++#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+ pub struct OpenUrlUiRequest {
+ 	pub id: String,
+ 	pub url: String,
+@@ -4813,6 +4992,7 @@
  	SetTitle(SetTitleUiRequest),
  	SetEditorText(SetEditorTextUiRequest),
  	OpenUrl(OpenUrlUiRequest),
@@ -3910,7 +4125,7 @@
  }
  
  impl ExtensionUiRequest {
-@@ -4832,6 +4983,7 @@
+@@ -4832,6 +5012,7 @@
  			Some("setTitle") => |value| serde_json::from_value(value).map(Self::SetTitle),
  			Some("set_editor_text") => |value| serde_json::from_value(value).map(Self::SetEditorText),
  			Some("open_url") => |value| serde_json::from_value(value).map(Self::OpenUrl),
@@ -3918,7 +4133,7 @@
  			other => {
  				return Err(serde_json::Error::custom(format!("unknown ExtensionUiRequest method {other:?}")));
  			}
-@@ -4856,6 +5008,7 @@
+@@ -4856,6 +5037,7 @@
  			Self::SetTitle(member) => serialize_tagged(member, &[("type", "extension_ui_request"), ("method", "setTitle")], serializer),
  			Self::SetEditorText(member) => serialize_tagged(member, &[("type", "extension_ui_request"), ("method", "set_editor_text")], serializer),
  			Self::OpenUrl(member) => serialize_tagged(member, &[("type", "extension_ui_request"), ("method", "open_url")], serializer),
@@ -3926,7 +4141,7 @@
  		}
  	}
  }
-@@ -5261,6 +5414,10 @@
+@@ -5261,6 +5443,10 @@
  	BtwRecord(BtwRecordEvent),
  	/// Output of a builtin slash command.
  	CommandOutput(CommandOutputEvent),
@@ -3937,7 +4152,7 @@
  	/// A builtin slash command changed the session title.
  	SessionInfoUpdate(SessionInfoUpdateEvent),
  	/// A builtin slash command changed the model configuration.
-@@ -5296,6 +5453,8 @@
+@@ -5296,6 +5482,8 @@
  			Some("btw_delta") => |value| serde_json::from_value(value).map(Self::BtwDelta),
  			Some("btw_record") => |value| serde_json::from_value(value).map(Self::BtwRecord),
  			Some("command_output") => |value| serde_json::from_value(value).map(Self::CommandOutput),
@@ -3946,7 +4161,7 @@
  			Some("session_info_update") => |value| serde_json::from_value(value).map(Self::SessionInfoUpdate),
  			Some("config_update") => |value| serde_json::from_value(value).map(Self::ConfigUpdate),
  			Some("rpc_frame_error") => |value| serde_json::from_value(value).map(Self::RpcFrameError),
-@@ -5328,6 +5487,8 @@
+@@ -5328,6 +5516,8 @@
  			Self::BtwDelta(member) => serialize_tagged(member, &[("type", "btw_delta")], serializer),
  			Self::BtwRecord(member) => serialize_tagged(member, &[("type", "btw_record")], serializer),
  			Self::CommandOutput(member) => serialize_tagged(member, &[("type", "command_output")], serializer),
@@ -3955,7 +4170,7 @@
  			Self::SessionInfoUpdate(member) => serialize_tagged(member, &[("type", "session_info_update")], serializer),
  			Self::ConfigUpdate(member) => serialize_tagged(member, &[("type", "config_update")], serializer),
  			Self::RpcFrameError(member) => serialize_tagged(member, &[("type", "rpc_frame_error")], serializer),
-@@ -5362,7 +5523,7 @@
+@@ -5362,7 +5552,7 @@
  		let decode: fn(Value) -> Result<Self, serde_json::Error> = match value.get("type").and_then(Value::as_str) {
  			Some("response") => |value| serde_json::from_value(value).map(Self::Response),
  			Some("host_tool_call" | "host_tool_cancel" | "host_uri_request" | "host_uri_cancel") => |value| serde_json::from_value(value).map(Self::RpcHostRequest),
@@ -3964,7 +4179,7 @@
  			_ => |value| Ok(Self::Unknown(value)),
  		};
  		decode(value)
-@@ -5406,6 +5567,9 @@
+@@ -5406,6 +5596,9 @@
  	pub images: Option<Vec<ImageContent>>,
  	#[serde(rename = "streamingBehavior", default, skip_serializing_if = "Option::is_none")]
  	pub streaming_behavior: Option<StreamingBehavior>,
@@ -3974,7 +4189,7 @@
  }
  
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-@@ -5414,6 +5578,9 @@
+@@ -5414,6 +5607,9 @@
  	/// Images attached to the message.
  	#[serde(default, skip_serializing_if = "Option::is_none")]
  	pub images: Option<Vec<ImageContent>>,
@@ -3984,7 +4199,7 @@
  }
  
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-@@ -5422,6 +5589,9 @@
+@@ -5422,6 +5618,9 @@
  	/// Images attached to the message.
  	#[serde(default, skip_serializing_if = "Option::is_none")]
  	pub images: Option<Vec<ImageContent>>,
@@ -3994,7 +4209,7 @@
  }
  
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-@@ -5452,6 +5622,8 @@
+@@ -5452,6 +5651,8 @@
  pub struct NewSessionParams {
  	#[serde(rename = "parentSession", default, skip_serializing_if = "Option::is_none")]
  	pub parent_session: Option<String>,
@@ -4003,13 +4218,10 @@
  }
  
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-@@ -5492,6 +5664,71 @@
- 	pub objective: Option<String>,
- 	#[serde(default, skip_serializing_if = "Option::is_none")]
- 	pub token_budget: Option<i64>,
-+}
-+
-+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+@@ -5495,6 +5696,71 @@
+ }
+ 
+ #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 +pub struct SetPlanModeParams {
 +	pub enabled: bool,
 +}
@@ -4072,23 +4284,26 @@
 +pub struct McpUnauthResult {
 +	pub server: String,
 +	pub removed: bool,
- }
- 
- #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-@@ -5743,6 +5980,12 @@
- 	pub command: String,
- 	#[serde(rename = "excludeFromContext", default, skip_serializing_if = "Option::is_none")]
- 	pub exclude_from_context: Option<bool>,
 +}
 +
 +#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-+pub struct GetSessionStatsParams {
-+	#[serde(rename = "includeDiagnostics", default, skip_serializing_if = "Option::is_none")]
-+	pub include_diagnostics: Option<bool>,
+ pub struct SetAskDialogParams {
+ 	pub enabled: bool,
+ }
+@@ -5746,6 +6012,12 @@
  }
  
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-@@ -6240,6 +6483,30 @@
++pub struct GetSessionStatsParams {
++	#[serde(rename = "includeDiagnostics", default, skip_serializing_if = "Option::is_none")]
++	pub include_diagnostics: Option<bool>,
++}
++
++#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+ pub struct GetSessionLeaseParams {
+ 	#[serde(rename = "sessionIds")]
+ 	pub session_ids: Vec<String>,
+@@ -6240,6 +6512,30 @@
  	}
  }
  
@@ -4119,7 +4334,7 @@
  /// The constant `true`.
  #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
  pub struct LitTrue;
-@@ -6282,6 +6549,27 @@
+@@ -6282,6 +6578,27 @@
  	}
  }
  
@@ -4147,7 +4362,7 @@
  fn default_queued_messages_state_live_steered() -> i64 {
  	serde_json::from_str("0").expect("valid wire default")
  }
-@@ -6411,6 +6699,9 @@
+@@ -6411,6 +6728,9 @@
  	pub images: Option<Vec<ImageContent>>,
  	#[serde(rename = "streamingBehavior", default, skip_serializing_if = "Option::is_none")]
  	pub streaming_behavior: Option<StreamingBehavior>,
@@ -4157,7 +4372,7 @@
  }
  
  impl Command for PromptCommand {
-@@ -6430,6 +6721,9 @@
+@@ -6430,6 +6750,9 @@
  	/// Images attached to the message.
  	#[serde(default, skip_serializing_if = "Option::is_none")]
  	pub images: Option<Vec<ImageContent>>,
@@ -4167,7 +4382,7 @@
  }
  
  impl Command for SteerCommand {
-@@ -6450,6 +6744,9 @@
+@@ -6450,6 +6773,9 @@
  	/// Images attached to the message.
  	#[serde(default, skip_serializing_if = "Option::is_none")]
  	pub images: Option<Vec<ImageContent>>,
@@ -4177,7 +4392,7 @@
  }
  
  impl Command for FollowUpCommand {
-@@ -6577,20 +6874,22 @@
+@@ -6577,20 +6903,22 @@
  	}
  }
  
@@ -4195,17 +4410,15 @@
  	const NAME: &'static str = "new_session";
  	const TIMEOUT_MS: Option<u64> = None;
 -	type Output = CancellationResult;
--
--	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
--		serde_json::from_value::<CancellationResult>(data.unwrap_or_else(|| Value::Object(Map::new())))
 +	type Output = NewSessionResult;
-+
-+	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
+ 
+ 	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
+-		serde_json::from_value::<CancellationResult>(data.unwrap_or_else(|| Value::Object(Map::new())))
 +		serde_json::from_value::<NewSessionResult>(data.unwrap_or_else(|| Value::Object(Map::new())))
  	}
  }
  
-@@ -6675,7 +6974,7 @@
+@@ -6675,7 +7003,7 @@
  	}
  }
  
@@ -4214,13 +4427,10 @@
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
  pub struct GoalCommand {
  	pub op: GoalOp,
-@@ -6692,6 +6991,119 @@
+@@ -6695,6 +7023,119 @@
+ 	}
+ }
  
- 	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
- 		serde_json::from_value::<GoalResult>(data.unwrap_or_else(|| Value::Object(Map::new())))
-+	}
-+}
-+
 +/// Set protected plan mode. Requires ready.supportsPlanMode.
 +#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 +pub struct SetPlanModeCommand {
@@ -4331,10 +4541,13 @@
 +
 +	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
 +		serde_json::from_value::<McpUnauthResult>(data.unwrap_or_else(|| Value::Object(Map::new())))
- 	}
- }
- 
-@@ -7303,7 +7715,7 @@
++	}
++}
++
+ /// Opt in to `ask` UI requests; returns the applied setting.
+ #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+ pub struct SetAskDialogCommand {
+@@ -7303,7 +7744,7 @@
  	}
  }
  
@@ -4345,7 +4558,7 @@
  
 --- a/sdk/python/omp-rpc/src/omp_rpc/_wire.py
 +++ b/sdk/python/omp-rpc/src/omp_rpc/_wire.py
-@@ -98,9 +98,14 @@
+@@ -98,11 +98,16 @@
  _decode_todo_status = cast("Decoder[TodoStatus]", literal(_TODO_STATUS_VALUES))
  
  
@@ -4354,14 +4567,16 @@
 +GoalOp: TypeAlias = Literal["get", "create", "guide", "replace", "budget", "resume", "pause", "drop"]
 +_GOAL_OP_VALUES: Final[frozenset[str]] = frozenset({"get", "create", "guide", "replace", "budget", "resume", "pause", "drop"})
  _decode_goal_op = cast("Decoder[GoalOp]", literal(_GOAL_OP_VALUES))
-+
-+
+ 
+ 
 +LoopStatus: TypeAlias = Literal["disabled", "waiting", "running", "paused"]
 +_LOOP_STATUS_VALUES: Final[frozenset[str]] = frozenset({"disabled", "waiting", "running", "paused"})
 +_decode_loop_status = cast("Decoder[LoopStatus]", literal(_LOOP_STATUS_VALUES))
- 
- 
++
++
  GoalStatus: TypeAlias = Literal["active", "paused", "budget-limited", "complete", "dropped"]
+ _GOAL_STATUS_VALUES: Final[frozenset[str]] = frozenset({"active", "paused", "budget-limited", "complete", "dropped"})
+ _decode_goal_status = cast("Decoder[GoalStatus]", literal(_GOAL_STATUS_VALUES))
 @@ -196,8 +201,8 @@
  _decode_widget_placement = cast("Decoder[WidgetPlacement]", literal(_WIDGET_PLACEMENT_VALUES))
  
@@ -4373,29 +4588,31 @@
  _decode_extension_ui_method = cast("Decoder[ExtensionUiMethod]", literal(_EXTENSION_UI_METHOD_VALUES))
  
  
-@@ -560,6 +565,12 @@
-     priority: int | None = None
-     thinking: ThinkingConfig | None = None
-     compat: JsonObject | None = None
-+
-+
-+@dataclass(slots=True, frozen=True, kw_only=True)
-+class LoopState:
-+    status: LoopStatus
-+    limit: str | None = None
+@@ -563,6 +568,12 @@
  
  
  @dataclass(slots=True, frozen=True, kw_only=True)
-@@ -691,6 +702,8 @@
++class LoopState:
++    status: LoopStatus
++    limit: str | None = None
++
++
++@dataclass(slots=True, frozen=True, kw_only=True)
+ class TodoItem:
+     content: str
+     status: TodoStatus
+@@ -691,6 +702,10 @@
      context_usage: ContextUsage | None = None
      goal: GoalModeState | None = None
      """Current goal mode; null when the session has no goal."""
 +    loop: LoopState | None = None
 +    plan_mode: bool | None = None
++    plan_paused: bool | None = None
++    """A paused plan exited fully; re-enabling resumes it."""
  
  
  @dataclass(slots=True, frozen=True, kw_only=True)
-@@ -820,6 +833,13 @@
+@@ -820,6 +835,13 @@
  
  
  @dataclass(slots=True, frozen=True, kw_only=True)
@@ -4409,13 +4626,10 @@
  class OpenSessionResult:
      """`open_session` outcome; `resumed` is false when a fresh session was started."""
      cancelled: bool
-@@ -904,6 +924,18 @@
-     """Reported charge in nano-AIU (1e9 = 1 AI credit)."""
-     unknown_calls: int
-     """Calls whose billing frame never arrived; positive makes `nano` a lower bound."""
-+
-+
-+@dataclass(slots=True, frozen=True, kw_only=True)
+@@ -907,6 +929,18 @@
+ 
+ 
+ @dataclass(slots=True, frozen=True, kw_only=True)
 +class DiagnosticRow:
 +    label: str
 +    value: str
@@ -4425,10 +4639,13 @@
 +class DiagnosticSection:
 +    title: str
 +    rows: tuple[DiagnosticRow, ...]
- 
- 
- @dataclass(slots=True, frozen=True, kw_only=True)
-@@ -925,6 +957,7 @@
++
++
++@dataclass(slots=True, frozen=True, kw_only=True)
+ class SessionStats:
+     session_id: str
+     user_messages: int
+@@ -925,6 +959,7 @@
      edit_rejections: dict[str, float] | None = None
      """Failed edits by the engine's `errorKind`."""
      context_usage: ContextUsage | None = None
@@ -4436,7 +4653,7 @@
  
  
  @dataclass(slots=True, frozen=True, kw_only=True)
-@@ -1366,6 +1399,16 @@
+@@ -1366,6 +1401,16 @@
      max_reassembled_frame_bytes: int | None = None
      supports_bash_exclude_from_context: bool | None = None
      """`bash` accepts `excludeFromContext`; require exactly true before sending excluded commands."""
@@ -4453,13 +4670,10 @@
  
  
  @dataclass(slots=True, frozen=True, kw_only=True)
-@@ -1545,6 +1588,23 @@
-     """Output of a builtin slash command."""
-     type: Literal["command_output"] = "command_output"
-     text: str
-+
-+
-+@dataclass(slots=True, frozen=True, kw_only=True)
+@@ -1548,6 +1593,23 @@
+ 
+ 
+ @dataclass(slots=True, frozen=True, kw_only=True)
 +class LoopUpdateEvent:
 +    """Repeat loop state changed."""
 +    type: Literal["loop_update"] = "loop_update"
@@ -4474,18 +4688,39 @@
 +    type: Literal["mcp_auth_url"] = "mcp_auth_url"
 +    url: str
 +    id: str | None = None
++
++
++@dataclass(slots=True, frozen=True, kw_only=True)
+ class SessionInfoUpdateEvent:
+     """A builtin slash command changed the session title."""
+     type: Literal["session_info_update"] = "session_info_update"
+@@ -1610,12 +1672,40 @@
  
  
  @dataclass(slots=True, frozen=True, kw_only=True)
-@@ -1610,12 +1670,22 @@
- 
- 
- @dataclass(slots=True, frozen=True, kw_only=True)
++class PlanExecutionTier:
++    role: str
++    provider: str
++    model: str
++    name: str | None = None
++    context_window: int | None = None
++    thinking_level: str | None = None
++    explicit_thinking_level: bool | None = None
++
++
++@dataclass(slots=True, frozen=True, kw_only=True)
 +class PlanReviewOptions:
 +    save_path: str
 +    context_choices: bool | None = None
 +    feedback: str | None = None
 +    notice: str | None = None
++    tiers: tuple[PlanExecutionTier, ...] | None = None
++    """Configured role cycle, exposed when two or more role models resolve."""
++    tier_index: int | None = None
++    """Slider start: the `default` tier, else the cycle's current index."""
++    restored_tier_index: int | None = None
++    """Tier matching the pre-plan model the exit restores; -1 when none matches."""
++    context_usage: ContextUsage | None = None
 +
 +
 +@dataclass(slots=True, frozen=True, kw_only=True)
@@ -4500,13 +4735,10 @@
      timeout: int | None = None
  
  
-@@ -1711,6 +1781,31 @@
-     id: str
-     method: Literal["set_editor_text"] = "set_editor_text"
-     text: str
-+
-+
-+@dataclass(slots=True, frozen=True, kw_only=True)
+@@ -1714,6 +1804,31 @@
+ 
+ 
+ @dataclass(slots=True, frozen=True, kw_only=True)
 +class CustomTerminal:
 +    id: str
 +    offset: int
@@ -4529,10 +4761,13 @@
 +    """Echo this value in data.paint when sending an SGR mouse report as data.input."""
 +    rows: int | None = None
 +    terminal: CustomTerminal | None = None
- 
- 
- @dataclass(slots=True, frozen=True, kw_only=True)
-@@ -1743,6 +1838,8 @@
++
++
++@dataclass(slots=True, frozen=True, kw_only=True)
+ class OpenUrlUiRequest:
+     type: Literal["extension_ui_request"] = "extension_ui_request"
+     id: str
+@@ -1743,6 +1858,8 @@
      """Leading options that get a marker; trailing ones are actions. Defaults to all options when `selectionMarker` is set."""
      timeout: int | None = None
      message: str | None = None
@@ -4541,7 +4776,7 @@
      placeholder: str | None = None
      secret: bool | None = None
      prefill: str | None = None
-@@ -1761,6 +1858,16 @@
+@@ -1761,6 +1878,16 @@
      launch_url: str | None = None
      """Short loopback redirect to `url`; the truncation-safe copy target."""
      instructions: str | None = None
@@ -4558,7 +4793,7 @@
  
  
  @dataclass(slots=True, frozen=True, kw_only=True)
-@@ -1806,6 +1913,41 @@
+@@ -1806,6 +1933,41 @@
  
  
  @dataclass(slots=True, frozen=True, kw_only=True)
@@ -4600,7 +4835,7 @@
  class LiveConnectResult:
      voice: str
      sdp_answer: str
-@@ -1845,7 +1987,7 @@
+@@ -1845,7 +2007,7 @@
  """A session event, discriminated by `type`; `set_event_filter` selects which are sent."""
  
  
@@ -4609,31 +4844,32 @@
  """Unsolicited outbound frame (everything except responses and host tool/URI requests), discriminated by `type`."""
  
  
-@@ -2059,6 +2201,14 @@
-         priority=optional(payload, "priority", decode_int, path),
-         thinking=optional(payload, "thinking", parse_thinking_config, path),
-         compat=optional(payload, "compat", decode_json_object, path),
-+    )
-+
-+
+@@ -2062,6 +2224,14 @@
+     )
+ 
+ 
 +def parse_loop_state(value: object, path: str = "LoopState") -> LoopState:
 +    payload = expect_object(value, path)
 +    return LoopState(
 +        status=required(payload, "status", _decode_loop_status, path),
 +        limit=optional(payload, "limit", decode_str, path),
-     )
- 
- 
-@@ -2191,6 +2341,8 @@
++    )
++
++
+ def parse_todo_item(value: object, path: str = "TodoItem") -> TodoItem:
+     payload = expect_object(value, path)
+     return TodoItem(
+@@ -2191,6 +2361,9 @@
          dump_tools=defaulted(payload, "dumpTools", array(parse_tool_descriptor), path, ()),
          context_usage=optional(payload, "contextUsage", parse_context_usage, path),
          goal=defaulted(payload, "goal", nullable(parse_goal_mode_state), path, None),
 +        loop=optional(payload, "loop", parse_loop_state, path),
 +        plan_mode=optional(payload, "planMode", decode_bool, path),
++        plan_paused=optional(payload, "planPaused", decode_bool, path),
      )
  
  
-@@ -2318,6 +2470,15 @@
+@@ -2318,6 +2491,15 @@
      )
  
  
@@ -4649,13 +4885,10 @@
  def parse_open_session_result(value: object, path: str = "OpenSessionResult") -> OpenSessionResult:
      payload = expect_object(value, path)
      return OpenSessionResult(
-@@ -2413,6 +2574,22 @@
-     return SessionAiu(
-         nano=required(payload, "nano", decode_float, path),
-         unknown_calls=required(payload, "unknownCalls", decode_int, path),
-+    )
-+
-+
+@@ -2416,6 +2598,22 @@
+     )
+ 
+ 
 +def parse_diagnostic_row(value: object, path: str = "DiagnosticRow") -> DiagnosticRow:
 +    payload = expect_object(value, path)
 +    return DiagnosticRow(
@@ -4669,10 +4902,13 @@
 +    return DiagnosticSection(
 +        title=required(payload, "title", decode_str, path),
 +        rows=required(payload, "rows", array(parse_diagnostic_row), path),
-     )
- 
- 
-@@ -2434,6 +2611,7 @@
++    )
++
++
+ def parse_session_stats(value: object, path: str = "SessionStats") -> SessionStats:
+     payload = expect_object(value, path)
+     return SessionStats(
+@@ -2434,6 +2632,7 @@
          routed_models=optional(payload, "routedModels", record(decode_float), path),
          edit_rejections=optional(payload, "editRejections", record(decode_float), path),
          context_usage=optional(payload, "contextUsage", parse_context_usage, path),
@@ -4680,7 +4916,7 @@
      )
  
  
-@@ -2929,6 +3107,16 @@
+@@ -2929,6 +3128,16 @@
          max_frame_bytes=optional(payload, "maxFrameBytes", decode_int, path),
          max_reassembled_frame_bytes=optional(payload, "maxReassembledFrameBytes", decode_int, path),
          supports_bash_exclude_from_context=optional(payload, "supportsBashExcludeFromContext", decode_bool, path),
@@ -4697,13 +4933,10 @@
      )
  
  
-@@ -3129,6 +3317,25 @@
-     required(payload, "type", cast('Decoder[Literal["command_output"]]', literal(frozenset({"command_output"}))), path)
-     return CommandOutputEvent(
-         text=required(payload, "text", decode_str, path),
-+    )
-+
-+
+@@ -3132,6 +3341,25 @@
+     )
+ 
+ 
 +def parse_loop_update_event(value: object, path: str = "LoopUpdateEvent") -> LoopUpdateEvent:
 +    payload = expect_object(value, path)
 +    required(payload, "type", cast('Decoder[Literal["loop_update"]]', literal(frozenset({"loop_update"}))), path)
@@ -4720,13 +4953,29 @@
 +    return McpAuthUrlEvent(
 +        url=required(payload, "url", decode_str, path),
 +        id=optional(payload, "id", decode_str, path),
++    )
++
++
+ def parse_session_info_update_event(value: object, path: str = "SessionInfoUpdateEvent") -> SessionInfoUpdateEvent:
+     payload = expect_object(value, path)
+     required(payload, "type", cast('Decoder[Literal["session_info_update"]]', literal(frozenset({"session_info_update"}))), path)
+@@ -3197,6 +3425,33 @@
      )
  
  
-@@ -3197,6 +3404,16 @@
-     )
- 
- 
++def parse_plan_execution_tier(value: object, path: str = "PlanExecutionTier") -> PlanExecutionTier:
++    payload = expect_object(value, path)
++    return PlanExecutionTier(
++        role=required(payload, "role", decode_str, path),
++        provider=required(payload, "provider", decode_str, path),
++        model=required(payload, "model", decode_str, path),
++        name=optional(payload, "name", decode_str, path),
++        context_window=optional(payload, "contextWindow", decode_int, path),
++        thinking_level=optional(payload, "thinkingLevel", decode_str, path),
++        explicit_thinking_level=optional(payload, "explicitThinkingLevel", decode_bool, path),
++    )
++
++
 +def parse_plan_review_options(value: object, path: str = "PlanReviewOptions") -> PlanReviewOptions:
 +    payload = expect_object(value, path)
 +    return PlanReviewOptions(
@@ -4734,13 +4983,17 @@
 +        context_choices=optional(payload, "contextChoices", decode_bool, path),
 +        feedback=optional(payload, "feedback", decode_str, path),
 +        notice=optional(payload, "notice", decode_str, path),
++        tiers=optional(payload, "tiers", array(parse_plan_execution_tier), path),
++        tier_index=optional(payload, "tierIndex", decode_int, path),
++        restored_tier_index=optional(payload, "restoredTierIndex", decode_int, path),
++        context_usage=optional(payload, "contextUsage", parse_context_usage, path),
 +    )
 +
 +
  def parse_confirm_ui_request(value: object, path: str = "ConfirmUiRequest") -> ConfirmUiRequest:
      payload = expect_object(value, path)
      required(payload, "type", cast('Decoder[Literal["extension_ui_request"]]', literal(frozenset({"extension_ui_request"}))), path)
-@@ -3205,6 +3422,8 @@
+@@ -3205,6 +3460,8 @@
          id=required(payload, "id", decode_str, path),
          title=required(payload, "title", decode_str, path),
          message=required(payload, "message", decode_str, path),
@@ -4749,13 +5002,10 @@
          timeout=optional(payload, "timeout", decode_int, path),
      )
  
-@@ -3317,6 +3536,32 @@
-     return SetEditorTextUiRequest(
-         id=required(payload, "id", decode_str, path),
-         text=required(payload, "text", decode_str, path),
-+    )
-+
-+
+@@ -3320,6 +3577,32 @@
+     )
+ 
+ 
 +def parse_custom_terminal(value: object, path: str = "CustomTerminal") -> CustomTerminal:
 +    payload = expect_object(value, path)
 +    return CustomTerminal(
@@ -4779,10 +5029,13 @@
 +        paint=optional(payload, "paint", decode_int, path),
 +        rows=optional(payload, "rows", decode_int, path),
 +        terminal=optional(payload, "terminal", parse_custom_terminal, path),
-     )
- 
- 
-@@ -3347,6 +3592,8 @@
++    )
++
++
+ def parse_open_url_ui_request(value: object, path: str = "OpenUrlUiRequest") -> OpenUrlUiRequest:
+     payload = expect_object(value, path)
+     required(payload, "type", cast('Decoder[Literal["extension_ui_request"]]', literal(frozenset({"extension_ui_request"}))), path)
+@@ -3347,6 +3630,8 @@
          markable_count=optional(payload, "markableCount", decode_int, path),
          timeout=optional(payload, "timeout", decode_int, path),
          message=optional(payload, "message", decode_str, path),
@@ -4791,7 +5044,7 @@
          placeholder=optional(payload, "placeholder", decode_str, path),
          secret=optional(payload, "secret", decode_bool, path),
          prefill=optional(payload, "prefill", decode_str, path),
-@@ -3364,6 +3611,14 @@
+@@ -3364,6 +3649,14 @@
          url=optional(payload, "url", decode_str, path),
          launch_url=optional(payload, "launchUrl", decode_str, path),
          instructions=optional(payload, "instructions", decode_str, path),
@@ -4806,13 +5059,10 @@
      )
  
  
-@@ -3417,6 +3672,53 @@
-     payload = expect_object(value, path)
-     return ClearContextResult(
-         dropped_count=required(payload, "droppedCount", decode_float, path),
-+    )
-+
-+
+@@ -3420,6 +3713,53 @@
+     )
+ 
+ 
 +def parse_set_plan_mode_result(value: object, path: str = "SetPlanModeResult") -> SetPlanModeResult:
 +    payload = expect_object(value, path)
 +    return SetPlanModeResult(
@@ -4857,10 +5107,13 @@
 +    return McpUnauthResult(
 +        server=required(payload, "server", decode_str, path),
 +        removed=required(payload, "removed", decode_bool, path),
-     )
- 
- 
-@@ -3524,6 +3826,8 @@
++    )
++
++
+ def parse_live_connect_result(value: object, path: str = "LiveConnectResult") -> LiveConnectResult:
+     payload = expect_object(value, path)
+     return LiveConnectResult(
+@@ -3524,6 +3864,8 @@
          "btw_delta": parse_btw_delta_event,
          "btw_record": parse_btw_record_event,
          "command_output": parse_command_output_event,
@@ -4869,7 +5122,7 @@
          "session_info_update": parse_session_info_update_event,
          "config_update": parse_config_update_event,
          "rpc_frame_error": parse_rpc_frame_error_event,
-@@ -3574,20 +3878,24 @@
+@@ -3574,20 +3916,24 @@
      def _listen(self, frame_type: str, listener: Callable[..., None]) -> Callable[[], None]:
          raise NotImplementedError
  
@@ -4896,7 +5149,7 @@
          self._command("follow_up", params)
  
      def remove_queued_message(self, message: str, queue: QueuedMessageQueue) -> RemoveQueuedMessageResult:
-@@ -3623,12 +3931,14 @@
+@@ -3623,12 +3969,14 @@
          params: dict[str, object] = {}
          self._command("resume", params)
  
@@ -4914,7 +5167,7 @@
  
      def clear_context(self) -> ClearContextResult:
          """Clear the conversation in place, as the TUI's `/clear` does: the session id, title, model, settings and transcript file survive. Fails with `session_busy` while a response streams or a foreground bash/eval runs."""
-@@ -3663,7 +3973,7 @@
+@@ -3663,7 +4011,7 @@
          return required(expect_object(self._command("set_slow_mode", params), "set_slow_mode"), "enabled", decode_bool, "set_slow_mode")
  
      def goal(self, op: GoalOp, *, objective: str | None = None, token_budget: int | None = None) -> GoalResult:
@@ -4923,11 +5176,10 @@
          params: dict[str, object] = {}
          params["op"] = op
          if objective is not None:
-@@ -3671,6 +3981,50 @@
-         if token_budget is not None:
+@@ -3672,6 +4020,50 @@
              params["token_budget"] = token_budget
          return parse_goal_result(self._command("goal", params), "goal")
-+
+ 
 +    def set_plan_mode(self, enabled: bool) -> SetPlanModeResult:
 +        """Set protected plan mode. Requires ready.supportsPlanMode."""
 +        params: dict[str, object] = {}
@@ -4971,10 +5223,11 @@
 +        params: dict[str, object] = {}
 +        params["server"] = server
 +        return parse_mcp_unauth_result(self._command("mcp_unauth", params), "mcp_unauth")
- 
++
      def set_ask_dialog(self, enabled: bool) -> bool:
          """Opt in to `ask` UI requests; returns the applied setting."""
-@@ -3888,7 +4242,7 @@
+         params: dict[str, object] = {}
+@@ -3888,7 +4280,7 @@
          self._command("abort_bash", params)
  
      def get_session_stats(self) -> SessionStats:
@@ -4983,11 +5236,10 @@
          params: dict[str, object] = {}
          return parse_session_stats(self._command("get_session_stats", params), "get_session_stats")
  
-@@ -4119,6 +4473,14 @@
-     def on_command_output(self, listener: Callable[[CommandOutputEvent], None]) -> Callable[[], None]:
+@@ -4120,6 +4512,14 @@
          """Subscribe to `command_output`: Output of a builtin slash command."""
          return self._listen("command_output", listener)
-+
+ 
 +    def on_loop_update(self, listener: Callable[[LoopUpdateEvent], None]) -> Callable[[], None]:
 +        """Subscribe to `loop_update`: Repeat loop state changed."""
 +        return self._listen("loop_update", listener)
@@ -4995,10 +5247,11 @@
 +    def on_mcp_auth_url(self, listener: Callable[[McpAuthUrlEvent], None]) -> Callable[[], None]:
 +        """Subscribe to `mcp_auth_url`: Open this authorization URL for the matching mcp_reauth command."""
 +        return self._listen("mcp_auth_url", listener)
- 
++
      def on_session_info_update(self, listener: Callable[[SessionInfoUpdateEvent], None]) -> Callable[[], None]:
          """Subscribe to `session_info_update`: A builtin slash command changed the session title."""
-@@ -4332,7 +4694,11 @@
+         return self._listen("session_info_update", listener)
+@@ -4332,7 +4732,11 @@
      "ConfirmUiRequest",
      "ContextUsage",
      "CustomMessage",
@@ -5010,7 +5263,7 @@
      "DictationEndEvent",
      "DictationStateEvent",
      "DictationTranscriptEvent",
-@@ -4374,8 +4740,16 @@
+@@ -4374,8 +4778,16 @@
      "LogoutAccountConnection",
      "LogoutAccountLink",
      "LogoutResult",
@@ -5027,7 +5280,7 @@
      "MessageContent",
      "MessageEndEvent",
      "MessageStartEvent",
-@@ -4391,12 +4765,14 @@
+@@ -4391,12 +4803,15 @@
      "ModelPickerRow",
      "NavigateTreeResult",
      "NegotiateProtocolResult",
@@ -5038,11 +5291,12 @@
      "OpenSessionResult",
      "OpenUrlUiRequest",
      "ParentIrc",
++    "PlanExecutionTier",
 +    "PlanReviewOptions",
      "PromoteQueuedMessageResult",
      "PromptAck",
      "PromptError",
-@@ -4409,6 +4785,7 @@
+@@ -4409,6 +4824,7 @@
      "QueuedMessagesState",
      "ReadyEvent",
      "RedactedThinkingContent",
@@ -5050,7 +5304,7 @@
      "RemoveQueuedMessageResult",
      "RestoredQueuedMessage",
      "RetryFallbackAppliedEvent",
-@@ -4427,6 +4804,7 @@
+@@ -4427,6 +4843,7 @@
      "SessionStats",
      "SessionTree",
      "SetEditorTextUiRequest",
@@ -5058,7 +5312,7 @@
      "SetStatusUiRequest",
      "SetTitleUiRequest",
      "SetWidgetUiRequest",
-@@ -4535,7 +4913,11 @@
+@@ -4535,7 +4952,11 @@
      "parse_confirm_ui_request",
      "parse_context_usage",
      "parse_custom_message",
@@ -5070,7 +5324,7 @@
      "parse_dictation_end_event",
      "parse_dictation_state_event",
      "parse_dictation_transcript_event",
-@@ -4570,8 +4952,15 @@
+@@ -4570,8 +4991,15 @@
      "parse_logout_account_connection",
      "parse_logout_account_link",
      "parse_logout_result",
@@ -5086,7 +5340,7 @@
      "parse_message_end_event",
      "parse_message_start_event",
      "parse_message_update_event",
-@@ -4585,12 +4974,14 @@
+@@ -4585,12 +5013,15 @@
      "parse_model_picker_row",
      "parse_navigate_tree_result",
      "parse_negotiate_protocol_result",
@@ -5097,11 +5351,12 @@
      "parse_open_session_result",
      "parse_open_url_ui_request",
      "parse_parent_irc",
++    "parse_plan_execution_tier",
 +    "parse_plan_review_options",
      "parse_promote_queued_message_result",
      "parse_prompt_ack",
      "parse_prompt_error",
-@@ -4600,6 +4991,7 @@
+@@ -4600,6 +5031,7 @@
      "parse_queued_messages_state",
      "parse_ready_event",
      "parse_redacted_thinking_content",
@@ -5109,7 +5364,7 @@
      "parse_remove_queued_message_result",
      "parse_restored_queued_message",
      "parse_retry_fallback_applied_event",
-@@ -4617,6 +5009,7 @@
+@@ -4617,6 +5049,7 @@
      "parse_session_stats",
      "parse_session_tree",
      "parse_set_editor_text_ui_request",
@@ -5235,11 +5490,9 @@
  		message:            message.to_owned(),
  		images:             None,
  		streaming_behavior: None,
--	}
--}
 +		capture_loop:       None,
-+	}
-+}
+ 	}
+ }
 --- a/packages/tui/src/term/backend.ts
 +++ b/packages/tui/src/term/backend.ts
 @@ -36,7 +36,7 @@
@@ -5260,7 +5513,7 @@
  import "./painters";
  
  /** Tick of a block drawing smooth motion (a shimmer sweep), ms. */
-@@ -1656,19 +1656,8 @@
+@@ -1656,21 +1656,10 @@
  			if (row < 0 || col < 0 || row >= hit.height || col >= hit.width) continue;
  			const path = pathTo(this.#regions(), hit.node);
  			if (path.length === 0) continue;
@@ -5268,8 +5521,8 @@
 -			if (widget?.mouse?.(hit.node, mouse, { row, col }, this.#widgetContext(path), hit)) {
 +			if (dispatchMouseHit(path, mouse, { row, col }, hit, this.#widgetContext(path))) {
  				if (mouse.action === "press" && mouse.button === "left") pointer?.reset();
--				return;
--			}
+ 				return;
+ 			}
 -			if (mouse.action === "press" && mouse.button === "left" && hit.act) {
 -				pointer?.reset();
 -				bubbleEvent(path, { type: "action", key: keypathOf(path), act: hit.act, mods: mouse.mods });
@@ -5278,9 +5531,11 @@
 -			if (mouse.action === "press" && mouse.button === "left" && hit.item !== undefined) {
 -				pointer?.reset();
 -				bubbleEvent(path, { type: "select", key: keypathOf(path), item: hit.item });
- 				return;
- 			}
+-				return;
+-			}
  		}
+ 		if (pointer && !cover) {
+ 			pointer.input(mouse, viewportRow);
 --- a/packages/tui/src/term/widgets.ts
 +++ b/packages/tui/src/term/widgets.ts
 @@ -61,6 +61,27 @@
@@ -5321,12 +5576,10 @@
  import * as os from "node:os";
  import * as path from "node:path";
  import { $env, $which, Snowflake } from "@oh-my-pi/pi-utils";
-@@ -52,6 +53,16 @@
- export interface EditorSpawnCommand {
- 	cmd: string[];
+@@ -54,6 +55,16 @@
  	windowsVerbatimArguments: boolean;
-+}
-+
+ }
+ 
 +const editorTerminal = new AsyncLocalStorage<(command: EditorSpawnCommand) => Promise<number>>();
 +
 +/** Route inherited editor stdio to the current UI host's terminal. */
@@ -5335,9 +5588,11 @@
 +	run: () => Promise<T>,
 +): Promise<T> {
 +	return editorTerminal.run(launch, run);
- }
- 
++}
++
  /** Resolves shell argv without letting the host runtime re-quote the editor command. */
+ export function resolveEditorSpawnCommand(
+ 	editorCmd: string,
 @@ -112,6 +123,8 @@
   */
  export async function openEditorOnPath(editorCmd: string, filePath: string): Promise<number> {
@@ -5858,18 +6113,18 @@
  		this.name = "ManualCompactionNoOpError";
 --- a/packages/coding-agent/src/cli-commands.ts
 +++ b/packages/coding-agent/src/cli-commands.ts
-@@ -118,6 +118,11 @@
- 		name: "find",
- 		load: () => import("./commands/find").then(m => m.default),
+@@ -120,6 +120,11 @@
  		help: commandHelp.findHelp,
-+	},
-+	{
+ 	},
+ 	{
 +		name: "foreign-history",
 +		load: () => import("./commands/foreign-history").then(m => m.default),
 +		help: { description: "List or import saved Claude Code and Codex conversations as JSON" },
- 	},
- 	{
++	},
++	{
  		name: "gc",
+ 		load: () => import("./commands/gc").then(m => m.default),
+ 		help: commandHelp.gcHelp,
 --- /dev/null
 +++ b/packages/coding-agent/src/commands/foreign-history.ts
 @@ -0,0 +1,58 @@
@@ -6187,20 +6442,20 @@
 +		work.push({ plan, stored, scripts });
  	}
  	if (work.length === 0) return [];
--
++	hooks.verifyApproval?.();
+ 
 -	for (const { plan, stored } of work) {
 -		if (!stored) await storeSkillVersion(client, plan);
-+	hooks.verifyApproval?.();
-+
 +	for (const { plan, stored, scripts } of work) {
 +		if (!stored) await storeSkillVersion(client, plan, scripts);
  	}
  
  	const changes: SkillChange[] = [];
-@@ -669,6 +707,72 @@
+@@ -668,6 +706,72 @@
+ 		return 0;
  	});
  }
- 
++
 +/** Non-interactive counterpart of the TUI script confirmation for one selected package. */
 +export function reviewableSkillChange(opts: {
 +	action: "install" | "update";
@@ -6266,16 +6521,17 @@
 +		return 0;
 +	});
 +}
-+
+ 
  export async function uninstallSkills(opts: { names: string[]; global: boolean; cwd: string }): Promise<number> {
  	try {
- 		const removed = await uninstallSkillPackages(opts);
 --- /dev/null
 +++ b/packages/coding-agent/src/modes/rpc/rpc-plan.ts
-@@ -0,0 +1,378 @@
+@@ -0,0 +1,527 @@
 +import { writeFile } from "node:fs/promises";
 +import { logger, prompt } from "@oh-my-pi/pi-utils";
++import { routedModelsAreEqual } from "@oh-my-pi/pi-catalog/models";
 +import { formatModelStringWithRouting, resolveExactModelIdentity } from "../../config/model-resolver";
++import { cfgCycleOrder } from "../../config/model-settings";
 +import { autosaveApprovedPlan, planSaveFileName } from "../../plan-mode/plan-autosave";
 +import { copyLocalArtifacts, resolveLocalRoot } from "../../internal-urls";
 +import { readPlanFile, resolvePlanFilePath } from "../../plan-mode/plan-files";
@@ -6289,22 +6545,41 @@
 +import { resolveToCwd } from "../../tools/path-utils";
 +import { parseConfiguredThinkingLevel } from "../../thinking/levels";
 +
++/** One configured role model the operator may pick as the plan's execution target. */
++export interface RpcPlanExecutionTier {
++	role: string;
++	provider: string;
++	model: string;
++	name?: string;
++	contextWindow?: number;
++	thinkingLevel?: string;
++	explicitThinkingLevel?: boolean;
++}
++
 +export interface RpcPlanReviewOptions {
 +	savePath: string;
 +	contextChoices: boolean;
 +	feedback?: string;
 +	notice?: string;
++	/** Configured role cycle, present only when two or more role models resolve. */
++	tiers?: RpcPlanExecutionTier[];
++	/** Slider start: the `default` tier, else the cycle's current index. */
++	tierIndex?: number;
++	/** Tier matching the pre-plan model the exit restores; -1 when none matches. */
++	restoredTierIndex?: number;
++	contextUsage?: { tokens: number; contextWindow: number; percent: number };
 +}
 +
 +export type RpcPlanDecision =
-+	| { action: "approve" | "decline" | "execute" | "compact" }
-+	| { action: "refine"; feedback: string }
-+	| { action: "save"; path: string; feedback: string };
++	| { action: "approve" | "decline" | "execute" | "compact"; role?: string; content?: string }
++	| { action: "refine"; feedback: string; content?: string }
++	| { action: "save"; path: string; feedback: string; content?: string };
 +
 +export class RpcPlanController {
 +	#reviewAbort?: AbortController;
 +	#execution?: AbortController;
 +	#afterTurn?: () => void;
++	#paused = false;
 +	#previous?: {
 +		enabled: string[];
 +		mounted: string[];
@@ -6334,6 +6609,10 @@
 +		return this.#execution !== undefined;
 +	}
 +
++	get paused(): boolean {
++		return this.#paused;
++	}
++
 +	cancelReview(): void {
 +		this.#reviewAbort?.abort();
 +		this.#execution?.abort();
@@ -6356,6 +6635,9 @@
 +		if (previous?.type === "mode_change" && previous.mode === "plan") {
 +			if (this.session.restrictToolNames) throw new Error("Restore this plan with tools enabled.");
 +			await this.#enter(previous.data);
++		} else if (previous?.type === "mode_change" && previous.mode === "plan_paused") {
++			// A paused plan exited fully: tools and model were restored at pause time.
++			this.#paused = true;
 +		} else if (
 +			!previous &&
 +			!branch.some(entry => entry.type === "message") &&
@@ -6369,14 +6651,28 @@
 +	}
 +
 +	async setEnabled(enabled: boolean): Promise<{ enabled: boolean }> {
-+		if (enabled && !this.enabled) {
++		if (enabled && this.#paused) {
++			// Re-entry from paused, mirroring the TUI's prompted /plan resume.
++			if (!cfgPlanEnabled.get(this.session.settings) || this.session.restrictToolNames) {
++				throw new Error("Plan mode is unavailable with the current settings or tools.");
++			}
++			this.#paused = false;
++			await this.#enter();
++		} else if (enabled && !this.enabled) {
 +			if (!cfgPlanEnabled.get(this.session.settings) || this.session.restrictToolNames) {
 +				throw new Error("Plan mode is unavailable with the current settings or tools.");
 +			}
 +			if (this.session.getGoalModeState()?.enabled) throw new Error("Exit goal mode before entering plan mode.");
 +			await this.#enter();
++		} else if (!enabled && this.#paused) {
++			// Second toggle-off discards the paused plan entirely.
++			this.#paused = false;
++			this.session.sessionManager.appendModeChange("none");
 +		} else if (!enabled && this.enabled) {
-+			await this.#exit();
++			// Toggling off an active plan pauses it; tools and model stay restored.
++			this.#reviewAbort?.abort();
++			await this.#exit(undefined, "plan_paused");
++			this.#paused = true;
 +		}
 +		return { enabled: this.enabled };
 +	}
@@ -6415,7 +6711,7 @@
 +					await session.setModelTemporary(role.model, role.explicitThinkingLevel ? role.thinkingLevel : undefined);
 +			}
 +		} catch (error) {
-+			await this.#exit(undefined, false);
++			await this.#exit(undefined, null);
 +			throw error;
 +		}
 +		session.setPlanProposalHandler(title => this.#review(title));
@@ -6428,7 +6724,7 @@
 +			});
 +	}
 +
-+	async #exit(approved?: string, journal = true): Promise<void> {
++	async #exit(approved?: string, journal: "none" | "plan_paused" | null = "none"): Promise<void> {
 +		const session = this.session;
 +		const active = session.getPlanModeState();
 +		const previous = this.#previous;
@@ -6456,7 +6752,7 @@
 +		this.#previous = undefined;
 +		if (approved) session.setPlanReferencePath(approved);
 +		if (journal)
-+			session.sessionManager.appendModeChange("none", approved ? { approvedPlanFilePath: approved } : undefined);
++			session.sessionManager.appendModeChange(journal, approved ? { approvedPlanFilePath: approved } : undefined);
 +	}
 +
 +	async #review(title: string) {
@@ -6491,16 +6787,42 @@
 +		const active = session.getPlanModeState();
 +		if (!active?.enabled) throw new Error("Plan mode is no longer active.");
 +		session.setPlanModeState({ ...active, planFilePath });
-+		const reviewOptions: RpcPlanReviewOptions = { savePath: planSaveFileName(resolvedTitle), contextChoices: true };
++		const reviewOptions: RpcPlanReviewOptions = {
++			savePath: planSaveFileName(resolvedTitle),
++			contextChoices: true,
++			...this.#executionTierOptions(),
++		};
++		let current = content;
 +		let decision: RpcPlanDecision;
 +		while (true) {
-+			decision = await this.requestReview(`Review plan · ${resolvedTitle}`, content, reviewOptions, signal);
-+			if (signal.aborted || decision.action !== "save") break;
++			decision = await this.requestReview(`Review plan · ${resolvedTitle}`, current, reviewOptions, signal);
++			if (signal.aborted) break;
++			if (decision.content !== undefined && decision.content !== current) {
++				// The TUI mirrors in-overlay edits to disk immediately; keep the file
++				// authoritative for every action below.
++				if (!decision.content.trim() || Buffer.byteLength(decision.content) > 64 * 1024) {
++					reviewOptions.notice = "Plan edit rejected: use a nonempty plan up to 64 KiB.";
++					continue;
++				}
++				await writeFile(
++					resolvePlanFilePath(planFilePath, {
++						cwd: session.sessionManager.getCwd(),
++						localProtocolOptions: {
++							getArtifactsDir: () => session.sessionManager.getArtifactsDir(),
++							getSessionId: () => session.sessionManager.getSessionId(),
++						},
++					}),
++					decision.content,
++				);
++				current = decision.content;
++				reviewOptions.notice = undefined;
++			}
++			if (decision.action !== "save") break;
 +			reviewOptions.feedback = decision.feedback;
 +			reviewOptions.savePath = decision.path;
 +			try {
 +				const destination = resolveToCwd(decision.path, session.sessionManager.getCwd());
-+				await writeFile(destination, content, { flag: "wx" });
++				await writeFile(destination, current, { flag: "wx" });
 +				reviewOptions.notice = `Saved plan to ${destination}.`;
 +			} catch (error) {
 +				reviewOptions.notice = `Could not save plan: ${error instanceof Error ? error.message : String(error)}`;
@@ -6526,15 +6848,17 @@
 +				],
 +			};
 +		}
-+		if ((await read()) !== content || signal.aborted) {
++		if ((await read()) !== current || signal.aborted) {
 +			throw new Error("The plan changed or review was cancelled. Submit it again before executing.");
 +		}
++		const finalContent = current;
 +		if (decision.action === "execute" || decision.action === "compact") {
 +			const execution = new AbortController();
 +			this.#execution = execution;
 +			const action = decision.action;
++			const executionRole = decision.role;
 +			this.#afterTurn = () => {
-+				void this.#executeAfterTurn(action, planFilePath, resolvedTitle, content, execution)
++				void this.#executeAfterTurn(action, planFilePath, resolvedTitle, finalContent, execution, executionRole)
 +					.catch(error => {
 +						if (!execution.signal.aborted) this.reportError(`Plan execution could not start: ${String(error)}`);
 +					})
@@ -6554,7 +6878,8 @@
 +			};
 +		}
 +		await this.#exit(planFilePath);
-+		await this.#autosave(resolvedTitle, content);
++		await this.#applyExecutionRole("role" in decision ? decision.role : undefined);
++		await this.#autosave(resolvedTitle, finalContent);
 +		return {
 +			...result,
 +			content: [
@@ -6572,6 +6897,7 @@
 +		title: string,
 +		content: string,
 +		execution: AbortController,
++		executionRole?: string,
 +	) {
 +		const { signal } = execution;
 +		const session = this.session;
@@ -6591,11 +6917,15 @@
 +		if ((await readPlanFile(planFilePath, fileOptions)) !== content)
 +			throw new Error("The plan changed after review. Submit it again before executing.");
 +		if (signal.aborted) return;
++		const executionEntry = this.#resolveCycleEntry(executionRole);
++		const prior = this.#previous;
 +		if (action === "compact") {
 +			try {
 +				await session.compact(undefined, {
 +					internalGuidance: prompt.render(compactInstructions, { planFilePath }),
-+					readerModel: this.#previous?.model,
++					// TUI parity: the compaction reader is the selected execution model,
++					// else the pre-plan model, else the session model.
++					readerModel: executionEntry?.model ?? this.#previous?.model,
 +					suppressContinuation: true,
 +					signal,
 +				});
@@ -6615,11 +6945,14 @@
 +			await copyLocalArtifacts(oldRoot, resolveLocalRoot(fileOptions.localProtocolOptions));
 +			const newPath = resolvePlanFilePath(planFilePath, fileOptions);
 +			if (newPath !== oldPath) await Bun.write(newPath, content);
++			await this.#restoreExecutionTools(prior);
 +			session.setPlanReferencePath(planFilePath);
 +			manager.appendModeChange("none", { approvedPlanFilePath: planFilePath });
 +		} else {
 +			await this.#exit(planFilePath);
++			await this.#restoreExecutionTools(prior);
 +		}
++		await this.#applyExecutionRole(executionRole);
 +		await this.#autosave(title, content);
 +		if (signal.aborted || session.isDisposed) return;
 +		if ((await readPlanFile(planFilePath, fileOptions)) !== content)
@@ -6649,5 +6982,75 @@
 +			title,
 +			planContent: content,
 +		}).catch(error => logger.warn("Failed to autosave the approved plan", { error: String(error) }));
++	}
++
++	#resolveCycleEntry(role: string | undefined) {
++		if (!role) return undefined;
++		const cycle = this.session.getRoleModelCycle(cfgCycleOrder.get(this.session.settings));
++		return cycle?.models.find(entry => entry.role === role);
++	}
++
++	/** Index of the tier matching the pre-plan model; -1 when none matches. */
++	#restoredTierIndex(): number {
++		const restored = this.#previous?.model;
++		if (restored === undefined) return -1;
++		const cycle = this.session.getRoleModelCycle(cfgCycleOrder.get(this.session.settings));
++		if (!cycle) return -1;
++		for (let i = 0; i < cycle.models.length; i++) {
++			const entry = cycle.models[i];
++			if (!routedModelsAreEqual(entry.model, restored)) continue;
++			if (entry.explicitThinkingLevel && entry.thinkingLevel !== this.#previous?.thinking) continue;
++			return i;
++		}
++		return -1;
++	}
++
++	/** Desktop parity with the TUI review slider: expose the role cycle when it has choices. */
++	#executionTierOptions(): Pick<RpcPlanReviewOptions, "tiers" | "tierIndex" | "restoredTierIndex" | "contextUsage"> {
++		const cycle = this.session.getRoleModelCycle(cfgCycleOrder.get(this.session.settings));
++		if (!cycle || cycle.models.length < 2) return {};
++		const defaultIndex = cycle.models.findIndex(entry => entry.role === "default");
++		return {
++			tiers: cycle.models.map(entry => ({
++				role: entry.role,
++				provider: entry.model.provider,
++				model: entry.model.id,
++				...(entry.model.name ? { name: entry.model.name } : {}),
++				...(entry.model.contextWindow ? { contextWindow: entry.model.contextWindow } : {}),
++				...(entry.explicitThinkingLevel && entry.thinkingLevel !== undefined
++					? { thinkingLevel: entry.thinkingLevel, explicitThinkingLevel: true }
++					: {}),
++			})),
++			tierIndex: defaultIndex >= 0 ? defaultIndex : cycle.currentIndex,
++			restoredTierIndex: this.#restoredTierIndex(),
++			contextUsage: this.session.getContextUsage(),
++		};
++	}
++
++	/** TUI parity: a decision naming a role tier applies it after the pre-plan restore. */
++	async #applyExecutionRole(role: string | undefined): Promise<void> {
++		if (!role) return;
++		const cycle = this.session.getRoleModelCycle(cfgCycleOrder.get(this.session.settings));
++		const index = cycle?.models.findIndex(entry => entry.role === role) ?? -1;
++		const entry = index >= 0 && cycle ? cycle.models[index] : undefined;
++		if (!entry) {
++			this.reportError(`Could not find the "${role}" model tier for this plan.`);
++			return;
++		}
++		if (index === this.#restoredTierIndex()) return;
++		try {
++			await this.session.applyRoleModel(entry);
++		} catch (error) {
++			this.reportError(`Could not switch to the "${role}" model: ${String(error)}`);
++		}
++	}
++
++	/** TUI parity: execution restores the pre-plan tool set with `read` forced on. */
++	async #restoreExecutionTools(
++		prior: { enabled: string[]; mounted: string[]; registered: string[] } | undefined,
++	): Promise<void> {
++		if (!prior) return;
++		const enabled = prior.enabled.includes("read") ? prior.enabled : [...prior.enabled, "read"];
++		await this.session.restoreNonMCPToolPresentation(enabled, prior.mounted, prior.registered);
 +	}
 +}

@@ -145,7 +145,7 @@ class EchoModel(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        assert self.path == "/v1/chat/completions" and body["model"] == "fixture-model"
+        assert self.path == "/v1/chat/completions" and body["model"] in ("fixture-model", "fixture-secondary")
         last_user = next((message["content"] for message in reversed(body["messages"])
                           if message["role"] == "user"), None)
         last_user_text = json.dumps(last_user)
@@ -945,6 +945,11 @@ def run(host_exe, omp, root, model, live_lifecycle, oauth, goals, plans):
                 request = action("prompt", {"message": model.plan_fixture})
                 review = wait_for(pending_plan, f"native plan review for {decision}")
                 assert "Inspect the fixture." in review["message"], review
+                tiers = review["planOptions"].get("tiers")
+                assert [tier["role"] for tier in tiers or []] == ["default", "slow"], review["planOptions"]
+                assert review["planOptions"]["tierIndex"] == 0, review["planOptions"]
+                assert review["planOptions"]["restoredTierIndex"] == 0, review["planOptions"]
+                assert review["planOptions"]["contextUsage"]["contextWindow"] == 32768, review["planOptions"]
                 page = host.request(base + "/events")
                 assert not any(item["event"].get("planReview") for item in page["events"])
                 assert not (project / "fixture-plan-guard.txt").exists()
@@ -1042,6 +1047,68 @@ def run(host_exe, omp, root, model, live_lifecycle, oauth, goals, plans):
                 assert host.request(base + "/detach", {})["detached"]
                 model.plan_fixture = False
                 print(f"Approved plan executed with {mode} context and a verified provider payload", flush=True)
+            # Role-tier selection, inline edits, and pause/resume parity.
+            tier_session = host.request("/v1/sessions", {
+                **ids, "name": "Plan tiers fixture", "model": "fixture/fixture-model",
+            })
+            base = f"/v1/sessions/{tier_session['id']}"
+            seed_id = action("prompt", {"message": LOOP_CONTEXT_SEED})
+            wait_for(lambda: find_event(lambda event: event.get("type") == "prompt_result"
+                                        and event.get("id") == seed_id and event.get("status") == "completed"),
+                     "tier context seed to settle")
+            assert engine_reply("set_plan_mode", {"enabled": True}) == {"enabled": True}
+            model.plan_execution_inputs = []
+            model.plan_fixture = "Synthetic plan mode request tiers"
+            action("prompt", {"message": model.plan_fixture})
+            review = wait_for(pending_plan, "plan review with role tiers")
+            tier = next(item for item in review["planOptions"]["tiers"] if item["role"] == "slow")
+            assert tier["model"] == "fixture-secondary" and tier["contextWindow"] == 32768, tier
+            action("extension_ui_response", {"id": review["id"], "data": {"action": "execute", "role": "slow"}})
+            wait_for(lambda: find_event(lambda event: (
+                event.get("type") == "message_end" and "Synthetic approved plan executed." in json.dumps(event)
+            )), "tier-selected plan execution")
+            wait_for(lambda: host.request(base + "/events")["status"] == "idle", "tier execution to settle")
+            after = state()
+            assert "fixture-secondary" in json.dumps(after["model"]), after["model"]
+            assert after["planMode"] is False
+            assert host.request(base + "/detach", {})["detached"]
+            print("Plan execution switched to the selected role tier after execution", flush=True)
+            edit_session = host.request("/v1/sessions", {
+                **ids, "name": "Plan edit fixture", "model": "fixture/fixture-model",
+            })
+            base = f"/v1/sessions/{edit_session['id']}"
+            seed_id = action("prompt", {"message": LOOP_CONTEXT_SEED})
+            wait_for(lambda: find_event(lambda event: event.get("type") == "prompt_result"
+                                        and event.get("id") == seed_id and event.get("status") == "completed"),
+                     "edit context seed to settle")
+            assert engine_reply("set_plan_mode", {"enabled": True}) == {"enabled": True}
+            model.plan_refined = False
+            model.plan_fixture = "Synthetic plan mode request edit"
+            action("prompt", {"message": model.plan_fixture})
+            review = wait_for(pending_plan, "plan review for inline edit")
+            edited = "# Edited synthetic plan\n\n- marker-inline-edit\n"
+            action("extension_ui_response", {"id": review["id"], "data": {
+                "action": "refine", "feedback": "Add a rollback step", "content": edited,
+            }})
+            wait_for(lambda: getattr(model, "plan_refined", False), "inline-edited refinement to reach the model")
+            assert any("marker-inline-edit" in path.read_text(encoding="utf-8")
+                       for path in root.rglob("fixture-plan.md")), "inline edit did not reach the plan file"
+            wait_for(lambda: host.request(base + "/events")["status"] == "idle",
+                     "edited plan session to settle")
+            assert engine_reply("set_plan_mode", {"enabled": False}) == {"enabled": False}
+            paused = state()
+            assert paused["planMode"] is False and paused["planPaused"] is True, paused
+            assert engine_reply("set_plan_mode", {"enabled": True}) == {"enabled": True}
+            resumed = state()
+            assert resumed["planMode"] is True and resumed["planPaused"] is False, resumed
+            assert engine_reply("set_plan_mode", {"enabled": False}) == {"enabled": False}
+            assert state()["planPaused"] is True
+            assert engine_reply("set_plan_mode", {"enabled": False}) == {"enabled": False}
+            final = state()
+            assert final["planMode"] is False and final["planPaused"] is False, final
+            assert host.request(base + "/detach", {})["detached"]
+            model.plan_fixture = False
+            print("Inline plan edits reached the plan file, and plan toggles paused, resumed, and discarded", flush=True)
             base = main_base
             assert host.request(route + "/config", {
                 "scope": "project", "kind": "setting", "key": "compaction.keepRecentTokens", "value": None, "confirmed": True,
