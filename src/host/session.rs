@@ -238,6 +238,8 @@ pub(super) fn ensure_live(app: &App, host: &mut Host, session: &store::Session) 
             environment: session.environment.clone(),
             fork: None,
             mcp_check: None,
+            supports_mcp_lifecycle: false,
+            mcp_lifecycle: None,
             view_history: None,
         },
     );
@@ -380,6 +382,7 @@ fn receive(host: &mut Host, id: &str, generation: Uuid, event: EngineEvent) {
     match kind {
         "ready" => {
             live.ready = true;
+            live.supports_mcp_lifecycle = frame["supportsMcpLifecycle"] == true;
             if frame["supportedProtocolVersions"]
                 .as_array()
                 .is_some_and(|versions| versions.iter().any(|version| version == 2))
@@ -476,6 +479,15 @@ fn receive(host: &mut Host, id: &str, generation: Uuid, event: EngineEvent) {
             } else {
                 "working"
             });
+        }
+        "response"
+            if matches!(
+                frame["command"].as_str(),
+                Some("mcp_reload" | "mcp_reconnect")
+            ) && live.mcp_lifecycle.as_deref() == Some(frame_id) =>
+        {
+            live.mcp_lifecycle = None;
+            status = Some(if live.is_settled() { "idle" } else { "working" });
         }
         "response" if frame["command"] == "get_state" && frame["success"] == true => {
             let state = &frame["data"];
@@ -634,6 +646,7 @@ pub(super) async fn events(
     Ok(Json(json!({
         "events":events, "cursor":cursor, "gap":gap || reset, "status":session.status, "epoch":app.epoch,
         "pending":pending, "attached":host.live.contains_key(&id),
+        "mcp_lifecycle":host.live.get(&id).is_some_and(|live| live.supports_mcp_lifecycle),
         "has_saved_history":session.omp_file.is_some(),
         "root_registered":session.root_registered,
         "execution_block":session.execution_block,
@@ -706,7 +719,8 @@ pub(super) struct Action {
 
 fn rpc(action: &Action) -> Result<Value> {
     let allowed: &[&str] = match action.action.as_str() {
-        "mcp_check" => &["server"],
+        "mcp_check" | "mcp_reconnect" => &["server"],
+        "mcp_reload" => &[],
         "prompt" => &["message", "images", "streamingBehavior"],
         "steer" | "follow_up" => &["message", "images"],
         "remove_queued_message" => &["message", "queue"],
@@ -760,6 +774,15 @@ fn rpc(action: &Action) -> Result<Value> {
         return Err(ApiError::bad(
             "Model search accepts up to 512 bytes and a limit between 1 and 1000",
         ));
+    }
+    if action.action == "mcp_reconnect"
+        && !action
+            .data
+            .get("server")
+            .and_then(Value::as_str)
+            .is_some_and(valid_mcp_server_name)
+    {
+        return Err(ApiError::bad("Enter a valid MCP server name"));
     }
     if action.action == "mcp_check" {
         let server = action.data.get("server").and_then(Value::as_str).filter(|name| valid_mcp_server_name(name) && !name.contains(' '))
@@ -950,6 +973,32 @@ pub(super) async fn action(
             "Open a settled OMP session before clearing the conversation",
         ));
     }
+    let lifecycle = matches!(input.action.as_str(), "mcp_reload" | "mcp_reconnect");
+    if !readonly
+        && !ui
+        && host
+            .live
+            .get(&id)
+            .is_some_and(|live| live.mcp_lifecycle.is_some())
+    {
+        return Err(ApiError::conflict(
+            "Wait for the MCP connection operation to finish",
+        ));
+    }
+    if lifecycle {
+        let live = host
+            .live
+            .get(&id)
+            .filter(|live| live.supports_mcp_lifecycle)
+            .ok_or_else(|| {
+                ApiError::conflict("This session's OMP engine does not support live MCP controls")
+            })?;
+        if !live.is_settled() || !live.pending.is_empty() || !live.prompts.is_empty() {
+            return Err(ApiError::conflict(
+                "Wait for OMP to settle before changing live MCP connections",
+            ));
+        }
+    }
     let checking = input.action == "mcp_check";
     if checking
         && !host.live.get(&id).is_some_and(|live| {
@@ -992,7 +1041,10 @@ pub(super) async fn action(
     let prior_status = store::session(&host.db, &id)?.status;
     // Persist the claim before touching stdin. A crash can make delivery uncertain, never repeat it.
     if !readonly {
-        let started = resume || checking || matches!(input.action.as_str(), "prompt" | "compact");
+        let started = resume
+            || checking
+            || lifecycle
+            || matches!(input.action.as_str(), "prompt" | "compact");
         let tx = host.db.transaction()?;
         tx.execute(
             "INSERT INTO mutation VALUES (?1,?2,?3)",
@@ -1033,6 +1085,9 @@ pub(super) async fn action(
                 .into(),
             result: None,
         });
+    }
+    if lifecycle {
+        live.mcp_lifecycle = Some(key.clone());
     }
     if checking || input.action == "prompt" {
         live.prompts.insert(key);

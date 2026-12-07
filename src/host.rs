@@ -206,12 +206,14 @@ struct Live {
     environment: String,
     fork: Option<session::Fork>,
     mcp_check: Option<session::McpCheck>,
+    supports_mcp_lifecycle: bool,
+    mcp_lifecycle: Option<String>,
     view_history: Option<(String, std::time::Instant)>,
 }
 
 impl Live {
     fn is_settled(&self) -> bool {
-        self.settled && self.pending_resume.is_none()
+        self.settled && self.pending_resume.is_none() && self.mcp_lifecycle.is_none()
     }
 }
 

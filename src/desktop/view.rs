@@ -616,15 +616,31 @@ impl Desktop {
                     .hello
                     .as_ref()
                     .is_some_and(|hello| hello.capabilities.iter().any(|item| item == "mcp-check"));
-                for (label, reauthorize, available) in [
-                    ("Test connection...", false, enabled && supports_check),
-                    ("Reauthorize in browser...", true, enabled),
+                let lifecycle = self
+                    .transcripts
+                    .get(&session.id)
+                    .is_some_and(|t| t.mcp_lifecycle);
+                if lifecycle
+                    && ui
+                        .add_enabled(enabled, Button::new("Reload MCP configuration"))
+                        .clicked()
+                {
+                    self.action(&session.id, "mcp_reload", json!({}));
+                    ui.close();
+                }
+                for (label, operation, available) in [
+                    ("Test connection...", "mcp_check", enabled && supports_check),
+                    ("Reauthorize in browser...", "reauthorize", enabled),
+                    ("Reconnect server...", "mcp_reconnect", enabled && lifecycle),
                 ] {
+                    if operation == "mcp_reconnect" && !lifecycle {
+                        continue;
+                    }
                     if ui.add_enabled(available, Button::new(label)).clicked() {
                         self.open_form(Form::McpConnection {
                             session: session.id.clone(),
                             server: String::new(),
-                            reauthorize,
+                            operation,
                         });
                         ui.close();
                     }
@@ -2049,8 +2065,13 @@ impl Desktop {
             Form::Rename { .. } => "Rename session",
             Form::ClearContext { .. } => "Clear conversation",
             Form::McpConnection {
-                reauthorize: true, ..
+                operation: "reauthorize",
+                ..
             } => "Reauthorize MCP server",
+            Form::McpConnection {
+                operation: "mcp_reconnect",
+                ..
+            } => "Reconnect MCP server",
             Form::McpConnection { .. } => "Test MCP connection",
             Form::EditWorkspace(_) => "Edit workspace",
         };
@@ -2122,21 +2143,25 @@ impl Desktop {
                             clear_context = Some(session.clone());
                         }
                     }
-                    Form::McpConnection { session, server, reauthorize } => {
+                    Form::McpConnection { session, server, operation } => {
                         if let Some(row) = self.sessions.iter().find(|row| row.id == *session) {
                             ui.label(format!("{} · {} · {}", row.name, row.environment, row.cwd));
                         }
-                        let label = if *reauthorize {
-                            ui.label("OMP opens the workstation browser to authorize this server.");
-                            "Open browser"
-                        } else {
-                            ui.label("OMP opens a temporary connection and lists the available tools.");
-                            "Test connection"
+                        let label = match *operation {
+                            "reauthorize" => {
+                                ui.label("OMP opens the workstation browser to authorize this server.");
+                                "Open browser"
+                            }
+                            "mcp_reconnect" => "Reconnect",
+                            _ => {
+                                ui.label("OMP opens a temporary connection and lists the available tools.");
+                                "Test connection"
+                            }
                         };
                         focus_first(input(ui, "Configured MCP server name", server));
                         if ui.add_enabled(omp_gui::valid_mcp_server_name(server.trim())
-                            && (*reauthorize || !server.trim().contains(' ')), Button::new(label)).clicked() {
-                            mcp_connection = Some((session.clone(), server.trim().to_owned(), *reauthorize));
+                            && (*operation != "mcp_check" || !server.trim().contains(' ')), Button::new(label)).clicked() {
+                            mcp_connection = Some((session.clone(), server.trim().to_owned(), *operation));
                         }
                     }
                     Form::EditWorkspace(workspace) => {
@@ -2207,15 +2232,15 @@ impl Desktop {
         if let Some(session) = clear_context {
             open &= self.action(&session, "clear_context", json!({})).is_none();
         }
-        if let Some((session, server, reauthorize)) = mcp_connection {
-            let sent = if reauthorize {
+        if let Some((session, server, operation)) = mcp_connection {
+            let sent = if operation == "reauthorize" {
                 self.action(
                     &session,
                     "prompt",
                     json!({"message":format!("/mcp reauth {server}")}),
                 )
             } else {
-                self.action(&session, "mcp_check", json!({"server":server}))
+                self.action(&session, operation, json!({"server":server}))
             };
             open &= sent.is_none();
         }

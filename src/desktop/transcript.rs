@@ -7,6 +7,7 @@ pub(super) struct Transcript {
     pub cursor: u64,
     pub epoch: String,
     pub attached: bool,
+    pub mcp_lifecycle: bool,
     pub detached: bool,
     pub messages: Vec<Message>,
     pub events: VecDeque<(u64, Value)>,
@@ -237,6 +238,24 @@ impl Transcript {
                 self.context_usage = None;
                 self.command_output.clear();
                 self.notice = Some("Conversation cleared.".into());
+            }
+            "mcp_reload" => {
+                let count = |key: &str| data[key].as_array().map_or(0, Vec::len);
+                self.mcp_result = Some(format!(
+                    "MCP reload complete. Connected: {}. Connecting: {}. Failed: {}.",
+                    count("connected"),
+                    count("connecting"),
+                    count("failed")
+                ));
+                self.mcp_reauth_command = None;
+            }
+            "mcp_reconnect" => {
+                let tools = data["tools"].as_array().map_or(0, Vec::len);
+                self.mcp_result = Some(format!(
+                    "Reconnected to {}. Tools: {tools}.",
+                    field(data, "server")
+                ));
+                self.mcp_reauth_command = None;
             }
             "mcp_check" => {
                 let mut summary = field(data, "message").to_owned();

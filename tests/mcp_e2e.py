@@ -11,7 +11,7 @@ import tempfile
 import threading
 import uuid
 
-from host_e2e import Host, wait_for
+from host_e2e import Host, rejects, wait_for
 
 
 SERVER = "disposable:echo-fixture"
@@ -127,7 +127,7 @@ def methods(trace):
             if line.endswith("}")]
 
 
-def run(host_exe, omp, root, model):
+def run(host_exe, omp, root, model, live_lifecycle):
     home = root / "home"
     agent = home / "agent"
     agent.mkdir(parents=True)
@@ -296,6 +296,31 @@ def run(host_exe, omp, root, model):
                                    and event.get("toolCallId") == call["id"])
             assert execution["toolName"] == call["name"]
         print("One real tools/call completed and the synthetic model verified the echo", flush=True)
+        assert host.request(base + "/events")["mcp_lifecycle"] is live_lifecycle
+        if live_lifecycle:
+            before = state()
+            count = methods(trace).count("started")
+            reconnected = engine_reply("mcp_reconnect", {"server": SERVER})
+            assert reconnected["server"] == SERVER and len(reconnected["tools"]) == 1, reconnected
+            assert methods(trace).count("started") == count + 1
+            missing = action("mcp_reconnect", {"server": "fixture-missing"})
+            failed = wait_for(lambda: find_event(lambda event: event.get("id") == missing), "missing live MCP server")
+            assert not failed["success"] and failed["error"] == "Unknown MCP server", failed
+            assert methods(trace).count("started") == count + 1
+            config({"enabled": False})
+            removed = engine_reply("mcp_reload", {})
+            assert SERVER not in removed["connected"] and not echo_tools(state()), removed
+            config({"enabled": True})
+            loaded = engine_reply("mcp_reload", {})
+            assert SERVER in loaded["connected"] and echo_tools(state()), loaded
+            after = state()
+            assert after["sessionId"] == before["sessionId"] and after["sessionFile"] == before["sessionFile"]
+            assert host.request(base + "/events")["attached"]
+            print("Native MCP reconnect and reload changed the live tools without replacing the session", flush=True)
+        else:
+            rejects(409, lambda: host.request(base + "/actions", {
+                "id": str(uuid.uuid4()), "action": "mcp_reload", "data": {},
+            }))
         assert host.request(base + "/detach", {})["detached"]
         terminal_lifecycle(host, session, trace, Path(source["path"]), route)
 
@@ -351,6 +376,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("host", type=Path)
     parser.add_argument("omp", type=Path)
+    parser.add_argument("--live-lifecycle", action="store_true")
     parser.add_argument("--fixture-parent", type=Path, default=Path("C:/Users/Public"))
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="omp-mcp-e2e-", dir=args.fixture_parent, ignore_cleanup_errors=True) as scratch, \
@@ -358,7 +384,7 @@ def main():
         worker = threading.Thread(target=model.serve_forever, daemon=True)
         worker.start()
         try:
-            run(args.host.resolve(strict=True), args.omp.resolve(strict=True), Path(scratch), model)
+            run(args.host.resolve(strict=True), args.omp.resolve(strict=True), Path(scratch), model, args.live_lifecycle)
         finally:
             model.shutdown()
             worker.join()

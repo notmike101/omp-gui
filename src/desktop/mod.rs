@@ -90,7 +90,7 @@ enum Form {
     McpConnection {
         session: String,
         server: String,
-        reauthorize: bool,
+        operation: &'static str,
     },
     EditWorkspace(api::Workspace),
 }
@@ -706,6 +706,7 @@ impl Desktop {
                 }
                 transcript.epoch = page.epoch;
                 transcript.attached = page.attached;
+                transcript.mcp_lifecycle = page.mcp_lifecycle;
                 transcript.detached =
                     !page.attached && (transcript.detached || page.status == "detached");
                 let recover = page.gap;

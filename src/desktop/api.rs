@@ -254,6 +254,8 @@ pub(super) struct EventPage {
     pub epoch: String,
     pub pending: Vec<Value>,
     pub attached: bool,
+    #[serde(default)]
+    pub mcp_lifecycle: bool,
     pub root_registered: Option<bool>,
     pub execution_block: Option<ExecutionBlock>,
 }

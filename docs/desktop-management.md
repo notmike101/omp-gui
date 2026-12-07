@@ -15,6 +15,10 @@ Search **OMP configuration** by key or description, or browse by category. OMP 1
 
 In a conversation, **Session → MCP connections** lists the configured servers, tests a temporary connection, or asks OMP to open the browser for OAuth reauthorization. Results appear in the conversation's command output. If a server stays disconnected after reauthorization, its saved credentials apply on the next connection.
 
-For live reconnect and reload in OMP 19.3.0, detach the settled session and open the saved history in the OMP terminal. Use `/mcp reconnect <name>` or `/mcp reload`. Close the TUI and remove its terminal before reattaching the workbench.
+### Live MCP controls on Windows
 
-Check the connected server count after `/mcp reload`. With a malformed project `mcp.json`, OMP 19.3.0 reported reload completion with zero connected servers in the disposable fixture. **OMP management** reported the unreadable configuration. After the fixture restored the file and repeated the reload in the same terminal, OMP reported one connected server and listed it by name. The same terminal commands are available from a paired device with Terminal access.
+The packaged `omp-mcp.exe` is OMP 19.3.0 with a small RPC patch that calls OMP's own live MCP manager. To use it, launch the matching GUI and host, then open **Settings → Host & providers → Manage OMP**, enter the bundled engine's absolute path, and choose **Set path…**. The new engine is used the next time a session attaches. Once attached, **Session → MCP connections** offers **Reconnect server** and **Reload MCP configuration**. Both preserve the session and refresh its tools. Hosts only show these actions for sessions whose engine advertises the capability.
+
+Rebuild with `pwsh -File packaging/build-omp-mcp.ps1`. The build script validates the pinned OMP source and native addon archives and applies the checked-in patch. The Windows fixture runs against both the official engine and the companion build. Run `py -3 tests/mcp_e2e.py <omp-host.exe> <omp-mcp.exe> --live-lifecycle` to verify the live controls with disposable data. [Engine patch](../packaging/omp-rpc-mcp-19.3.0.patch)
+
+With the official OMP 19.3.0 build, live reconnect and reload are available through the OMP terminal. Detach the settled session, open its saved history in the terminal, and run `/mcp reconnect <name>` or `/mcp reload`. Close that terminal and remove it before reattaching the workbench.
