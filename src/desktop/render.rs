@@ -359,6 +359,18 @@ pub(super) fn install(ctx: &egui::Context) {
                 }
             }
         }
+        if let Ok(data) = std::fs::read(path.join("consolab.ttf")) {
+            let family = "Consolas Bold";
+            fonts
+                .font_data
+                .insert(family.into(), egui::FontData::from_owned(data).into());
+            let mut faces = vec![family.into()];
+            faces.extend(fonts.families[&egui::FontFamily::Monospace].iter().cloned());
+            fonts
+                .families
+                .insert(egui::FontFamily::Name(family.into()), faces);
+            ctx.data_mut(|data| data.insert_temp(egui::Id::unique("monospace-bold"), true));
+        }
         ctx.set_fonts(fonts);
     }
 }

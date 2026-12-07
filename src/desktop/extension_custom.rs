@@ -3,11 +3,11 @@ use eframe::egui::{
     scroll_area::{DragScroll, ScrollSource},
 };
 use serde_json::{Value, json};
-use vt100::{MouseProtocolEncoding, MouseProtocolMode};
+use vt100::{Color, MouseProtocolEncoding, MouseProtocolMode};
 
 use super::{
-    Desktop,
-    terminal::{MouseReports, terminal_bytes},
+    Desktop, render,
+    terminal::{MouseReports, palette, terminal_bytes},
 };
 
 #[derive(Default)]
@@ -46,7 +46,13 @@ impl Desktop {
         })
     }
 
-    pub(super) fn prepare_custom_dialog(&mut self, ctx: &egui::Context) -> bool {
+    pub(super) fn custom_fullscreen(&self) -> bool {
+        self.active_custom_dialog()
+            .is_some_and(|frame| frame["overlay"] != false && frame["fullscreen"] == true)
+    }
+
+    pub(super) fn prepare_custom_dialog(&mut self, ui: &mut egui::Ui) -> bool {
+        let ctx = ui.ctx().clone();
         let Some(frame) = self.active_custom_dialog().cloned() else {
             self.focus_composer |= !self.custom_dialog.id.is_empty();
             self.custom_dialog = CustomDialog::default();
@@ -65,7 +71,7 @@ impl Desktop {
                 ..Default::default()
             };
         }
-        if self.custom_input_active(ctx) {
+        if self.custom_input_active(&ctx) {
             let events: Vec<_> = ctx.input_mut(|input| {
                 input
                     .events
@@ -96,18 +102,29 @@ impl Desktop {
         if frame["overlay"] == false {
             return false;
         }
+        if self.custom_fullscreen() {
+            let input = egui::CentralPanel::default()
+                .frame(render::frame(ui, render::BASE, 0))
+                .show(ui, |ui| {
+                    let mut footer = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+                    if !self.custom_dialog.preedit.is_empty() {
+                        footer += ui.text_style_height(&egui::TextStyle::Body)
+                            + ui.spacing().item_spacing.y;
+                    }
+                    let height = (ui.available_height() - footer).max(1.0);
+                    self.draw_custom_view(ui, &frame, height, true)
+                })
+                .inner;
+            self.update_custom_view(&session, &frame, input);
+            return true;
+        }
         let rect = ctx.content_rect();
-        let fullscreen = frame["fullscreen"] == true;
-        let width = (rect.width() - 64.0)
-            .min(if fullscreen { f32::INFINITY } else { 720.0 })
-            .max(160.0);
-        let height = (rect.height() - 120.0)
-            .min(if fullscreen { f32::INFINITY } else { 480.0 })
-            .max(80.0);
-        let modal = egui::Modal::new(egui::Id::unique(("omp-custom", id))).show(ctx, |ui| {
+        let width = (rect.width() - 64.0).clamp(160.0, 720.0);
+        let height = (rect.height() - 120.0).clamp(80.0, 480.0);
+        let modal = egui::Modal::new(egui::Id::unique(("omp-custom", id))).show(&ctx, |ui| {
             ui.set_width(width);
             ui.heading("OMP extension");
-            self.draw_custom_view(ui, &frame, height)
+            self.draw_custom_view(ui, &frame, height, false)
         });
         self.update_custom_view(&session, &frame, modal.inner);
         true
@@ -127,14 +144,20 @@ impl Desktop {
             .push_id(("inline-custom", id), |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.weak("OMP extension");
-                self.draw_custom_view(ui, &frame, height)
+                self.draw_custom_view(ui, &frame, height, false)
             })
             .inner;
         self.update_custom_view(session, &frame, result);
         true
     }
 
-    fn draw_custom_view(&mut self, ui: &mut egui::Ui, frame: &Value, height: f32) -> ViewInput {
+    fn draw_custom_view(
+        &mut self,
+        ui: &mut egui::Ui,
+        frame: &Value,
+        height: f32,
+        fullscreen: bool,
+    ) -> ViewInput {
         let font = egui::TextStyle::Monospace.resolve(ui.style());
         let cell = ui.fonts_mut(|fonts| fonts.glyph_width(&font, 'M')).max(1.0);
         let row_height = ui.fonts_mut(|fonts| fonts.row_height(&font)).max(1.0);
@@ -158,6 +181,7 @@ impl Desktop {
         ScrollArea::both()
             .max_height(height)
             .min_scrolled_height(height)
+            .auto_shrink([!fullscreen, !fullscreen])
             .scroll_source(if mouse_enabled {
                 ScrollSource {
                     mouse_wheel: false,
@@ -183,14 +207,9 @@ impl Desktop {
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
                             ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(
-                                        omp_gui::extension_presentation::display_text(line),
-                                    )
-                                    .monospace(),
-                                )
-                                .selectable(!mouse_enabled)
-                                .wrap_mode(egui::TextWrapMode::Extend),
+                                egui::Label::new(extension_row(ui, line, &font, columns, row_size))
+                                    .selectable(!mouse_enabled)
+                                    .wrap_mode(egui::TextWrapMode::Extend),
                             )
                         },
                     );
@@ -235,7 +254,13 @@ impl Desktop {
             ui.weak(&self.custom_dialog.preedit);
         }
         ViewInput {
-            cancel: ui.button("Cancel").clicked(),
+            cancel: ui
+                .button(if fullscreen {
+                    "Cancel extension"
+                } else {
+                    "Cancel"
+                })
+                .clicked(),
             size,
             pointer,
         }
@@ -278,4 +303,101 @@ impl Desktop {
             self.custom_dialog.size = Some(size);
         }
     }
+}
+
+fn extension_row(
+    ui: &egui::Ui,
+    line: &str,
+    font: &egui::FontId,
+    columns: u16,
+    size: egui::Vec2,
+) -> egui::WidgetText {
+    let line = line.lines().next().unwrap_or_default();
+    if line.is_ascii() && !line.chars().any(char::is_control) {
+        return egui::RichText::new(line).monospace().into();
+    }
+    let mut parser = vt100::Parser::new(1, columns, 0);
+    parser.process(&line.as_bytes()[..line.floor_char_boundary(2048)]);
+    let screen = parser.screen();
+    let theme_fg = render::tint(ui, render::TEXT);
+    let theme_bg = render::tint(ui, render::BASE);
+    let contrast = render::high_contrast(ui.ctx());
+    let bold = ui
+        .ctx()
+        .data_mut(|data| data.get_temp(egui::Id::unique("monospace-bold")))
+        .unwrap_or(false);
+    let end = (0..columns)
+        .rfind(|col| {
+            screen.cell(0, *col).is_some_and(|cell| {
+                cell.has_contents()
+                    || cell.is_wide_continuation()
+                    || cell.inverse()
+                    || cell.bgcolor() != Color::Default
+            })
+        })
+        .map_or(0, |col| col + 1);
+    let mut job = egui::text::LayoutJob::default();
+    let mut advance = 0.0;
+    for col in 0..end {
+        let Some(cell) = screen
+            .cell(0, col)
+            .filter(|cell| !cell.is_wide_continuation())
+        else {
+            continue;
+        };
+        let (mut color, mut background) = if contrast {
+            (theme_fg, theme_bg)
+        } else {
+            (
+                palette(cell.fgcolor(), theme_fg),
+                palette(cell.bgcolor(), theme_bg),
+            )
+        };
+        if cell.inverse() {
+            std::mem::swap(&mut color, &mut background);
+        }
+        if cell.dim() && !contrast {
+            color = background.lerp_to_gamma(color, 0.65);
+        }
+        let mut font_id = font.clone();
+        if cell.bold() && bold {
+            font_id.family = egui::FontFamily::Name("Consolas Bold".into());
+        }
+        let text = if cell.has_contents() {
+            cell.contents()
+        } else {
+            " "
+        };
+        let x = f32::from(col) * (size.x / f32::from(columns));
+        let width = ui.fonts_mut(|fonts| {
+            fonts
+                .layout_no_wrap(text.to_owned(), font_id.clone(), color)
+                .size()
+                .x
+        });
+        job.append(
+            text,
+            x - advance,
+            egui::TextFormat {
+                font_id,
+                color,
+                background: if cell.inverse() || (!contrast && cell.bgcolor() != Color::Default) {
+                    background
+                } else {
+                    egui::Color32::TRANSPARENT
+                },
+                expand_bg: 0.0,
+                line_height: Some(size.y),
+                italics: cell.italic(),
+                underline: if cell.underline() {
+                    egui::Stroke::new(1.0, color)
+                } else {
+                    egui::Stroke::NONE
+                },
+                ..Default::default()
+            },
+        );
+        advance = x + width;
+    }
+    job.into()
 }

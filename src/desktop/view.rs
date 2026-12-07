@@ -22,7 +22,10 @@ pub(super) enum SettingsPage {
 impl Desktop {
     pub(super) fn draw(&mut self, ui: &mut Ui) {
         self.validate_management_target();
-        let extension_overlay = self.prepare_custom_dialog(ui.ctx());
+        let extension_overlay = self.prepare_custom_dialog(ui);
+        if extension_overlay && self.custom_fullscreen() {
+            return;
+        }
         if let Some(page) = self.settings {
             self.settings_area(ui, page);
         } else {

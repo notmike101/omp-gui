@@ -177,6 +177,76 @@ fn guided_goal_returns_to_the_composer_without_consuming_the_draft() {
 }
 
 #[test]
+fn fullscreen_extension_uses_the_workbench_and_keeps_its_styled_grid() {
+    let (mut app, requests) = fixture(egui::Context::default(), "discussion", state::Theme::Light);
+    let draft = app.local.drafts[SESSION].text.clone();
+    app.transcripts
+        .get_mut(SESSION)
+        .unwrap()
+        .dialogs
+        .push_back(json!({
+            "type":"extension_ui_request","id":"fixture-fullscreen","method":"custom",
+            "overlay":true,"fullscreen":true,
+            "lines":["\x1b[38;2;34;56;78;48;2;210;220;230;4mStyled fixture\x1b[0m"]
+        }));
+    frame(&mut app, vec![]);
+    let output = frame(&mut app, vec![]);
+    assert!(label(&output, "Projects").is_none());
+    assert!(label(&output, "Cancel extension").is_some());
+    assert!(label(&output, &draft).is_none());
+    let text = output
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == "Styled fixture" => Some(text),
+            _ => None,
+        })
+        .expect("styled extension row");
+    assert!(text.pos.x < 8.0 && text.pos.y < 8.0, "{:?}", text.pos);
+    let style = &text.galley.job.sections[0].format;
+    assert_eq!(style.color, egui::Color32::from_rgb(34, 56, 78));
+    assert_eq!(style.background, egui::Color32::from_rgb(210, 220, 230));
+    assert!(style.underline.width > 0.0);
+    assert!(requests.try_iter().any(|request| matches!(request,
+        Request::Http {body:Some(body), ..}
+        if body["data"]["data"]["columns"].as_u64().is_some_and(|cols| cols >= 88)
+        && body["data"]["data"]["rows"].as_u64().is_some_and(|rows| rows >= 40)
+    )));
+    render::apply_accessibility(
+        &app.context,
+        app.local.view.accessibility,
+        native::SystemAccessibility {
+            contrast: Some(render::SystemContrast {
+                background: egui::Color32::BLACK,
+                foreground: egui::Color32::YELLOW,
+                link: egui::Color32::LIGHT_BLUE,
+                highlight: egui::Color32::WHITE,
+            }),
+            ..Default::default()
+        },
+    );
+    let high_contrast = frame(&mut app, vec![]);
+    assert!(
+        high_contrast
+            .shapes
+            .iter()
+            .any(|shape| matches!(&shape.shape,
+                egui::Shape::Text(text) if text.galley.text() == "Styled fixture"
+                    && text.galley.job.sections.first().is_some_and(|section|
+                        section.format.color == egui::Color32::YELLOW
+                        && section.format.background == egui::Color32::TRANSPARENT)
+            ))
+    );
+    click(&mut app, "Cancel extension");
+    assert!(requests.try_iter().any(|request| matches!(request,
+        Request::Http {body:Some(body), ..} if body["data"]["cancelled"] == true
+    )));
+    app.transcripts.get_mut(SESSION).unwrap().dialogs.clear();
+    frame(&mut app, vec![]);
+    assert_eq!(app.local.drafts[SESSION].text, draft);
+}
+
+#[test]
 fn extension_click_uses_the_painted_row_and_revision() {
     let (mut app, requests) = fixture(egui::Context::default(), "discussion", state::Theme::Light);
     app.transcripts
@@ -186,7 +256,7 @@ fn extension_click_uses_the_painted_row_and_revision() {
         .push_back(json!({
             "type":"extension_ui_request","id":"fixture-pointer","method":"custom",
             "overlay":false,"mouse":"click","columns":48,"paint":7,
-            "lines":["Fixture first row","Fixture second row"]
+            "lines":["Fixture first row","\x1b[32mFixture second row\x1b[0m"]
         }));
     frame(&mut app, vec![]);
     let output = frame(&mut app, vec![]);

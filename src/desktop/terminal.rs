@@ -1109,7 +1109,7 @@ fn write_mouse_report(
     }
 }
 
-fn palette(color: Color, default: Color32) -> Color32 {
+pub(super) fn palette(color: Color, default: Color32) -> Color32 {
     const ANSI: [(u8, u8, u8); 16] = [
         (17, 17, 21),
         (220, 104, 117),

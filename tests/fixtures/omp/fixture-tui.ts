@@ -58,7 +58,7 @@ export default function (pi) {
   });
   pi.registerCommand("fixture-pointer", {
     description: "Open a disposable extension with clickable controls",
-    async handler(_args, ctx) {
+    async handler(args, ctx) {
       const chosen = await ctx.ui.custom((ui, _theme, _keys, done) => jsx("col", {
         children: () => [
           `Fixture pointer width: ${ui.size().columns}`,
@@ -66,7 +66,7 @@ export default function (pi) {
           jsx("button", { text: "First target", actions: { click: "first" }, onAction: done }),
           jsx("button", { text: "Second target", actions: { click: "second" }, onAction: done }),
         ],
-      }), { overlay: true, mouse: "any" });
+      }), { overlay: true, fullscreen: args.trim() === "fullscreen", mouse: "any" });
       ctx.ui.notify(`Fixture pointer selected ${chosen}`, "info");
     },
   });

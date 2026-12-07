@@ -496,9 +496,9 @@ def run(host_exe, omp, root, model, live_lifecycle, oauth, goals):
             wait_for(lambda: find_event(lambda event: event.get("message") == "Fixture declarative node finished"),
                      "declarative extension node returns control")
             wait_for(lambda: host.request(base + "/events")["status"] == "idle", "custom node settles")
-            action("prompt", {"message": "/fixture-pointer"})
+            action("prompt", {"message": "/fixture-pointer fullscreen"})
             pointer = wait_for(active_control, "mouse-enabled extension view")
-            assert pointer["mouse"] == "any"
+            assert pointer["mouse"] == "any" and pointer["fullscreen"] is True
             action("extension_ui_response", {"id": pointer["id"], "data": {"columns": 48, "rows": 16}})
             narrow = wait_for(lambda: (view := active_control()) and view["columns"] == 48 and view,
                               "pointer layout repaints at the narrow width")
