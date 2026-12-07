@@ -715,6 +715,7 @@ impl Desktop {
                 transcript.mcp_lifecycle = page.mcp_lifecycle;
                 transcript.mcp_oauth = page.mcp_oauth;
                 transcript.goal_editing = page.goal_editing;
+                transcript.guided_goal = page.guided_goal;
                 transcript.mcp_unauth = page.mcp_unauth;
                 transcript.mcp_auth_url = page.mcp_auth_url;
                 transcript.extension_presentation = page.extension_presentation.unwrap_or_default();

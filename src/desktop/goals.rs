@@ -128,7 +128,8 @@ impl Desktop {
                 ui.label("Objective");
                 ui.add(TextEdit::multiline(&mut dialog.objective).char_limit(8192).desired_rows(3).desired_width(f32::INFINITY));
             }
-            ui.label("Token budget (optional)");
+            let can_guide = op == "create" && transcript.guided_goal;
+            ui.label(if can_guide { "Token budget for direct start (optional)" } else { "Token budget (optional)" });
             ui.add(TextEdit::singleline(&mut dialog.budget).char_limit(16).hint_text("No limit"));
             let budget = dialog.budget.trim().parse::<u64>().ok().filter(|value| (1..=9_007_199_254_740_991).contains(value));
             let enabled = (dialog.view == View::Budget || !dialog.objective.trim().is_empty())
@@ -138,6 +139,11 @@ impl Desktop {
             }
             ui.horizontal(|ui| {
                 if op != "create" && ui.button("Back").clicked() { dialog.view = View::Current; }
+                if can_guide
+                    && ui.button("Guided goal").on_hover_text("Discuss the objective in this conversation before starting.").clicked()
+                {
+                    return Some(json!({"op":"guide", "objective":dialog.objective.trim()}));
+                }
                 ui.add_enabled(enabled, egui::Button::new(label)).clicked().then(|| {
                     let mut action = json!({"op":op});
                     if op != "budget" { action["objective"] = json!(dialog.objective.trim()); }

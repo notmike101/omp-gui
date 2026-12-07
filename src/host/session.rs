@@ -247,6 +247,7 @@ pub(super) fn ensure_live(app: &App, host: &mut Host, session: &store::Session) 
             mcp_lifecycle: None,
             supports_mcp_oauth: false,
             supports_goal_editing: false,
+            supports_guided_goal: false,
             supports_mcp_unauth: false,
             mcp_auth: None,
             extension_presentation: Default::default(),
@@ -412,6 +413,7 @@ fn receive(host: &mut Host, id: &str, generation: Uuid, event: EngineEvent) {
             live.supports_mcp_lifecycle = frame["supportsMcpLifecycle"] == true;
             live.supports_mcp_oauth = frame["supportsMcpOAuth"] == true;
             live.supports_goal_editing = frame["supportsGoalEditing"] == true;
+            live.supports_guided_goal = frame["supportsGuidedGoal"] == true;
             live.supports_mcp_unauth = frame["supportsMcpUnauth"] == true;
             if frame["supportedProtocolVersions"]
                 .as_array()
@@ -687,6 +689,7 @@ pub(super) async fn events(
     Ok(Json(json!({
         "mcp_oauth": local_auth.is_some_and(|live| live.supports_mcp_oauth),
         "goal_editing": local_auth.is_some_and(|live| live.supports_goal_editing),
+        "guided_goal": local_auth.is_some_and(|live| live.supports_guided_goal),
         "mcp_unauth": local_auth.is_some_and(|live| live.supports_mcp_unauth),
         "mcp_auth_url": local_auth.and_then(|live| live.mcp_auth.as_ref()?.url.as_deref()),
         "events":events, "cursor":cursor, "gap":gap || reset, "status":session.status, "epoch":app.epoch,
@@ -853,6 +856,14 @@ fn rpc(action: &Action) -> Result<Value> {
                         .is_some_and(|text| !text.trim().is_empty())
             }
             Some("get" | "pause" | "resume" | "drop") => action.data.len() == 1,
+            Some("guide") => {
+                !action.data.contains_key("token_budget")
+                    && action.data.get("objective").is_none_or(|value| {
+                        value
+                            .as_str()
+                            .is_some_and(|text| text.chars().count() <= 8192)
+                    })
+            }
             Some("budget") => !action.data.contains_key("objective") && valid_budget,
             _ => false,
         };
@@ -985,6 +996,17 @@ pub(super) async fn action(
     {
         return Err(ApiError::conflict(
             "OMP is detached. Open the saved transcript or reattach the engine first",
+        ));
+    }
+    if input.action == "goal"
+        && frame["op"] == "guide"
+        && !host
+            .live
+            .get(&id)
+            .is_some_and(|live| live.supports_guided_goal)
+    {
+        return Err(ApiError::conflict(
+            "This OMP engine does not support guided goals",
         ));
     }
     if input.action == "goal"

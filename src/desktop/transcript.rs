@@ -22,6 +22,7 @@ pub(super) struct Transcript {
     pub context_usage: Option<(u64, u64)>,
     pub goal: Option<super::goals::Goal>,
     pub goal_editing: bool,
+    pub guided_goal: bool,
     pub effort: Option<String>,
     pub queued: [Vec<String>; 2],
     pub editor_text: Option<String>,

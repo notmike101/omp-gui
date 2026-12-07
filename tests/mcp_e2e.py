@@ -23,6 +23,15 @@ TOOL_PREFIX = SERVER.replace(":", "_").replace("-", "_")
 MARKER = "fixture echo payload"
 PROMPT = "Ask the disposable echo tool to echo the fixture payload."
 GOAL_OBJECTIVE = "Exercise OMP continuation using only the synthetic model"
+GUIDED_IDEA = "Guided fixture: verify a build without editing files"
+GUIDED_CONFIRM = "Guided fixture: yes, run fixture-check once and make no edits"
+GUIDED_QUESTION = "Which command should verify the build?"
+GUIDED_DRAFT = "I propose fixture-check, one attempt, and no file edits. Confirm?"
+GUIDED_OBJECTIVE = (
+    "## Objective\nVerify the synthetic build.\n## Success criteria\nfixture-check exits 0.\n"
+    "## Verification\nRun fixture-check.\n## Boundaries\nNo file edits.\n"
+    "## Stop conditions\nStop after one attempt or on ambiguity."
+)
 
 
 def terminal_lifecycle(host, session, trace, config_path, management_route):
@@ -105,6 +114,29 @@ class EchoModel(http.server.BaseHTTPRequestHandler):
             arrived.set()
             assert release.wait(20), "Synthetic goal fixture did not release the model"
             delta, reason = {"role": "assistant", "content": "Synthetic goal turn finished."}, "stop"
+        elif getattr(self.server, "guided_goal", False) and any(
+            GUIDED_IDEA in json.dumps(message["content"]) for message in body["messages"]
+        ):
+            messages = body["messages"]
+            names = {tool["function"]["name"] for tool in body.get("tools", [])}
+            assert "goal" in names
+            assert any("Exactly one concise question" in json.dumps(message["content"]) for message in messages)
+            if any(message.get("tool_call_id") == "fixture_goal_create" for message in messages):
+                delta, reason = {"role": "assistant", "content": "Confirmed goal created."}, "stop"
+            elif any(message["role"] == "user" and GUIDED_CONFIRM in json.dumps(message["content"])
+                     for message in messages):
+                delta = {"role": "assistant", "tool_calls": [{
+                    "index": 0, "id": "fixture_goal_create", "type": "function",
+                    "function": {"name": "goal", "arguments": json.dumps({
+                        "op": "create", "objective": GUIDED_OBJECTIVE, "token_budget": 100_000,
+                    })},
+                }]}
+                reason = "tool_calls"
+            elif any(message["role"] == "user" and '"fixture-check"' in json.dumps(message["content"])
+                     for message in messages):
+                delta, reason = {"role": "assistant", "content": GUIDED_DRAFT}, "stop"
+            else:
+                delta, reason = {"role": "assistant", "content": GUIDED_QUESTION}, "stop"
         elif not session_turn:
             # OMP can ask its model for auxiliary text outside the fixture turn.
             delta, reason = {"role": "assistant", "content": "Synthetic auxiliary response."}, "stop"
@@ -527,6 +559,29 @@ def run(host_exe, omp, root, model, live_lifecycle, oauth, goals):
             windows_oauth(host, base, route, action, engine_reply, find_event, state)
         if goals:
             goal_lifecycle(host, base, model, engine_reply, state)
+            if host.request(base + "/events")["goal_editing"]:
+                assert host.request(base + "/events").get("guided_goal"), "Companion must advertise guided goals"
+                model.guided_goal = True
+                try:
+                    engine_reply("goal", {"op": "guide", "objective": GUIDED_IDEA})
+                    for expected, answer in [(GUIDED_QUESTION, "fixture-check"), (GUIDED_DRAFT, GUIDED_CONFIRM)]:
+                        wait_for(lambda: find_event(lambda event: event.get("type") == "message_end"
+                                                    and expected in json.dumps(event)), expected)
+                        goal = engine_reply("goal", {"op": "get"})["goal"]
+                        assert goal is None or goal["status"] == "dropped"
+                        action("prompt", {"message": answer})
+                    created = wait_for(lambda: find_event(lambda event: event.get("type") == "goal_updated"
+                                                          and (event.get("goal") or {}).get("objective")
+                                                          == GUIDED_OBJECTIVE), "confirmed guided objective")
+                    assert created["goal"]["tokenBudget"] == 100_000
+                    engine_reply("goal", {"op": "drop"})
+                    print("Guided goal interviewed in the same session and created a goal after confirmation", flush=True)
+                finally:
+                    model.guided_goal = False
+            else:
+                rejects(409, lambda: host.request(base + "/actions", {
+                    "id": str(uuid.uuid4()), "action": "goal", "data": {"op": "guide"},
+                }))
         assert host.request(base + "/detach", {})["detached"]
         terminal_lifecycle(host, session, trace, Path(source["path"]), route)
 
