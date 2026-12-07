@@ -87,6 +87,25 @@ impl Find {
 
 impl Desktop {
     pub(super) fn show_transcript(&mut self, ui: &mut Ui, session: &str) {
+        if let Some((status, limit)) = self
+            .transcripts
+            .get(session)
+            .filter(|t| t.loop_supported)
+            .and_then(|t| t.repeat_loop.clone())
+        {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(status);
+                if let Some(limit) = limit {
+                    ui.weak(limit);
+                }
+                if ui.button("Pause loop").clicked() {
+                    self.action(session, "loop", serde_json::json!({"op":"pause"}));
+                }
+                if ui.button("End loop").clicked() {
+                    self.action(session, "loop", serde_json::json!({"op":"disable"}));
+                }
+            });
+        }
         let Some(transcript) = self.transcripts.get_mut(session) else {
             return;
         };

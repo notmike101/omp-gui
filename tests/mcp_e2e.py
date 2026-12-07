@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import uuid
 from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, build_opener
@@ -27,6 +28,10 @@ GUIDED_IDEA = "Guided fixture: verify a build without editing files"
 GUIDED_CONFIRM = "Guided fixture: yes, run fixture-check once and make no edits"
 GUIDED_QUESTION = "Which command should verify the build?"
 GUIDED_DRAFT = "I propose fixture-check, one attempt, and no file edits. Confirm?"
+LOOP_COUNTED = "OMP repeat fixture: count"
+LOOP_GATED = "OMP repeat fixture: gate"
+LOOP_REARMED = "OMP repeat fixture: rearm"
+LOOP_DURATION = "OMP repeat fixture: duration"
 GUIDED_OBJECTIVE = (
     "## Objective\nVerify the synthetic build.\n## Success criteria\nfixture-check exits 0.\n"
     "## Verification\nRun fixture-check.\n## Boundaries\nNo file edits.\n"
@@ -109,7 +114,16 @@ class EchoModel(http.server.BaseHTTPRequestHandler):
             message["role"] == "user" and PROMPT in json.dumps(message["content"])
             for message in body["messages"]
         )
-        if (gate := getattr(self.server, "goal_gate", None)) and GOAL_OBJECTIVE in json.dumps(body["messages"]):
+        last_user = next((message["content"] for message in reversed(body["messages"])
+                          if message["role"] == "user"), None)
+        looping = next((marker for marker in (LOOP_COUNTED, LOOP_GATED, LOOP_REARMED, LOOP_DURATION)
+                        if marker in json.dumps(last_user)), None)
+        if looping and (turns := getattr(self.server, "loop_turns", None)) is not None:
+            turns[looping] = turns.get(looping, 0) + 1
+            if looping == LOOP_DURATION:
+                time.sleep(1.1)
+            delta, reason = {"role": "assistant", "content": "Synthetic repeat iteration finished."}, "stop"
+        elif (gate := getattr(self.server, "goal_gate", None)) and GOAL_OBJECTIVE in json.dumps(body["messages"]):
             arrived, release = gate
             arrived.set()
             assert release.wait(20), "Synthetic goal fixture did not release the model"
@@ -591,6 +605,44 @@ def run(host_exe, omp, root, model, live_lifecycle, oauth, goals):
                 rejects(409, lambda: host.request(base + "/actions", {
                     "id": str(uuid.uuid4()), "action": "goal", "data": {"op": "guide"},
                 }))
+        if host.request(base + "/events").get("loop_supported"):
+            model.loop_turns = {}
+            assert engine_reply("loop", {"op": "toggle", "args": f"2 {LOOP_COUNTED}"})["status"] == "running"
+            wait_for(lambda: model.loop_turns.get(LOOP_COUNTED) == 3, "initial turn and two repeat turns")
+            wait_for(lambda: state()["loop"]["status"] == "disabled", "repeat count exhausted")
+            assert model.loop_turns[LOOP_COUNTED] == 3
+            engine_reply("loop", {"op": "toggle", "args": f"--until 'exit 0' {LOOP_GATED}"})
+            wait_for(lambda: state()["loop"]["status"] == "disabled", "successful condition ends the loop")
+            assert model.loop_turns[LOOP_GATED] == 1
+            assert find_event(lambda event: event.get("type") == "loop_update"
+                              and "is now satisfied" in event.get("message", ""))
+            engine_reply("loop", {"op": "toggle", "args": f"--while 'exit 1' {LOOP_GATED}"})
+            wait_for(lambda: state()["loop"]["status"] == "disabled", "false while condition ends the loop")
+            assert model.loop_turns[LOOP_GATED] == 2
+            assert find_event(lambda event: event.get("type") == "loop_update"
+                              and "no longer holds" in event.get("message", ""))
+            engine_reply("loop", {"op": "toggle", "args": f"1s {LOOP_DURATION}"})
+            wait_for(lambda: state()["loop"]["status"] == "disabled", "duration ends the loop")
+            assert model.loop_turns[LOOP_DURATION] == 1
+            args = f"--while 'touch loop-check-started; sleep 2; touch loop-check-finished' {LOOP_GATED}"
+            engine_reply("loop", {"op": "toggle", "args": args})
+            wait_for(lambda: (project / "loop-check-started").exists(), "loop condition started")
+            assert engine_reply("loop", {"op": "pause"})["status"] == "paused"
+            time.sleep(2.2)
+            assert not (project / "loop-check-finished").exists()
+            assert model.loop_turns[LOOP_GATED] == 3
+            engine_reply("loop", {"op": "disable"})
+            assert engine_reply("loop", {"op": "toggle"})["status"] == "waiting"
+            assert engine_reply("loop", {"op": "pause"})["status"] == "paused"
+            action("prompt", {"message": LOOP_REARMED})
+            wait_for(lambda: model.loop_turns.get(LOOP_REARMED, 0) >= 2, "normal prompt resumes a paused loop")
+            assert engine_reply("loop", {"op": "disable"})["status"] == "disabled"
+            wait_for(lambda: host.request(base + "/events")["status"] == "idle", "disabled loop settles")
+            print("Native repeat loop applied a repeat count, shell stop condition, pause, rearm, and disable", flush=True)
+        else:
+            rejects(409, lambda: host.request(base + "/actions", {
+                "id": str(uuid.uuid4()), "action": "loop", "data": {"op": "toggle"},
+            }))
         assert host.request(base + "/detach", {})["detached"]
         rejects(409, lambda: host.request(base + "/actions", {
             "id": str(uuid.uuid4()), "action": "get_session_stats", "data": {},

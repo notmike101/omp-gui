@@ -263,6 +263,8 @@ pub(super) struct EventPage {
     #[serde(default)]
     pub guided_goal: bool,
     #[serde(default)]
+    pub loop_supported: bool,
+    #[serde(default)]
     pub mcp_unauth: bool,
     pub mcp_auth_url: Option<String>,
     pub extension_presentation: Option<omp_gui::extension_presentation::ExtensionPresentation>,

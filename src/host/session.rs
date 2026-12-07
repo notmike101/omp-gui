@@ -248,6 +248,7 @@ pub(super) fn ensure_live(app: &App, host: &mut Host, session: &store::Session) 
             supports_mcp_oauth: false,
             supports_goal_editing: false,
             supports_guided_goal: false,
+            supports_loop: false,
             supports_mcp_unauth: false,
             mcp_auth: None,
             extension_presentation: Default::default(),
@@ -414,6 +415,7 @@ fn receive(host: &mut Host, id: &str, generation: Uuid, event: EngineEvent) {
             live.supports_mcp_oauth = frame["supportsMcpOAuth"] == true;
             live.supports_goal_editing = frame["supportsGoalEditing"] == true;
             live.supports_guided_goal = frame["supportsGuidedGoal"] == true;
+            live.supports_loop = frame["supportsLoop"] == true;
             live.supports_mcp_unauth = frame["supportsMcpUnauth"] == true;
             if frame["supportedProtocolVersions"]
                 .as_array()
@@ -690,6 +692,7 @@ pub(super) async fn events(
         "mcp_oauth": local_auth.is_some_and(|live| live.supports_mcp_oauth),
         "goal_editing": local_auth.is_some_and(|live| live.supports_goal_editing),
         "guided_goal": local_auth.is_some_and(|live| live.supports_guided_goal),
+        "loop_supported": local_auth.is_some_and(|live| live.supports_loop),
         "mcp_unauth": local_auth.is_some_and(|live| live.supports_mcp_unauth),
         "mcp_auth_url": local_auth.and_then(|live| live.mcp_auth.as_ref()?.url.as_deref()),
         "events":events, "cursor":cursor, "gap":gap || reset, "status":session.status, "epoch":app.epoch,
@@ -797,6 +800,7 @@ fn rpc(action: &Action) -> Result<Value> {
         "steer_subagent" => &["subagentId", "message"],
         "get_model_picker" => &["query", "limit"],
         "goal" => &["op", "objective", "token_budget"],
+        "loop" => &["op", "args", "images"],
         "set_model" => &["provider", "modelId", "thinkingLevel", "role"],
         "set_thinking_level" => &["level"],
         "compact" => &["customInstructions"],
@@ -869,6 +873,19 @@ fn rpc(action: &Action) -> Result<Value> {
         };
         if !valid {
             return Err(ApiError::bad("Invalid goal action, objective, or budget"));
+        }
+    }
+    if action.action == "loop" {
+        let valid = match action.data.get("op").and_then(Value::as_str) {
+            Some("toggle") => action
+                .data
+                .get("args")
+                .is_none_or(|value| value.as_str().is_some_and(|args| args.len() <= 32_768)),
+            Some("pause" | "disable") => action.data.len() == 1,
+            _ => false,
+        };
+        if !valid {
+            return Err(ApiError::bad("Invalid loop action or arguments"));
         }
     }
     let mut data = action.data.clone();
@@ -974,9 +991,13 @@ pub(super) async fn action(
             "Manage session goals on the workstation".into(),
         ));
     }
-    let frame = rpc(&input)?;
-    let encoded = Engine::encode(&frame)
-        .map_err(|_| ApiError::bad("OMP commands must fit within the 1 MiB input frame limit"))?;
+    if input.action == "loop" && remote.is_some() {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Manage repeat loops on the workstation".into(),
+        ));
+    }
+    let mut frame = rpc(&input)?;
     let mut host = app.lock()?;
     if host.stopping {
         return Err(ApiError::conflict("Host is shutting down"));
@@ -989,6 +1010,12 @@ pub(super) async fn action(
     }
     let readonly =
         input.action.starts_with("get_") || (input.action == "goal" && frame["op"] == "get");
+    let loop_supported = host.live.get(&id).is_some_and(|live| live.supports_loop);
+    if input.action == "loop" && !loop_supported {
+        return Err(ApiError::conflict(
+            "Repeat loops require an attached companion OMP engine",
+        ));
+    }
     if matches!(
         input.action.as_str(),
         "get_messages" | "get_messages_page" | "get_session_stats" | "goal"
@@ -1027,6 +1054,14 @@ pub(super) async fn action(
     } else {
         frame.to_string()
     });
+    if matches!(input.action.as_str(), "prompt" | "steer" | "follow_up")
+        && remote.is_none()
+        && loop_supported
+    {
+        frame["captureLoop"] = json!(true);
+    }
+    let encoded = Engine::encode(&frame)
+        .map_err(|_| ApiError::bad("OMP commands must fit within the 1 MiB input frame limit"))?;
     let key = input.id.to_string();
     if !readonly
         && let Some(prior) = host

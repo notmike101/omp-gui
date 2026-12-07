@@ -87,6 +87,35 @@ fn native_goal_pause_uses_the_session_action_and_preserves_the_draft() {
 }
 
 #[test]
+fn repeat_loop_routes_the_slash_command_and_shows_controls() {
+    let (mut app, requests) = fixture(egui::Context::default(), "discussion", state::Theme::Light);
+    app.local.drafts.get_mut(SESSION).unwrap().text = "/loop 3 Check the fixture".into();
+    app.submit_message(SESSION);
+    assert!(requests.try_iter().any(|request| matches!(request,
+        Request::Http { body: Some(body), .. } if body["action"] == "loop"
+            && body["data"] == json!({"op":"toggle","args":"3 Check the fixture"})
+    )));
+    let transcript = app.transcripts.get_mut(SESSION).unwrap();
+    transcript.loop_supported = true;
+    transcript.apply(
+        99,
+        json!({"type":"loop_update","status":"running","limit":"3 of 3 iterations remaining"}),
+    );
+    frame(&mut app, vec![]);
+    assert!(label(&frame(&mut app, vec![]), "Loop running").is_some());
+    click(&mut app, "Pause loop");
+    click(&mut app, "End loop");
+    let mut ops = requests.try_iter().filter_map(|request| match request {
+        Request::Http {
+            body: Some(body), ..
+        } if body["action"] == "loop" => body["data"]["op"].as_str().map(str::to_owned),
+        _ => None,
+    });
+    assert_eq!(ops.next().as_deref(), Some("pause"));
+    assert_eq!(ops.next().as_deref(), Some("disable"));
+}
+
+#[test]
 fn session_usage_reads_the_current_engine_and_preserves_the_composer() {
     let (mut app, requests) = fixture(egui::Context::default(), "discussion", state::Theme::Light);
     let draft = app.local.drafts[SESSION].clone();

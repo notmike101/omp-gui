@@ -26,7 +26,15 @@
  import type { RestoredQueuedMessage } from "../../session/agent-session-types";
  import { CACHE_WARMING_MODES } from "../../session/cache-warmer";
  import { findMostRecentNonEmptySession, findRecentSessionContinuation } from "../../session/session-listing";
-@@ -508,6 +512,7 @@
+@@ -89,6 +93,7 @@
+ import { pageRpcMessages, RPC_MESSAGES_PAGE_BUSY_ERROR, RpcMessagesPageError } from "./rpc-messages";
+ import { RpcBtwController } from "./rpc-btw";
+ import { RpcGoalController } from "./rpc-goal";
++import { RpcLoopController } from "./rpc-loop";
+ import { DEFAULT_MODEL_PICKER_LIMIT, RpcModelPicker } from "./rpc-model-picker";
+ import { RpcDictationBridge, type RpcDictationControllerFactory } from "./rpc-dictation";
+ import { RpcLiveBridge, type RpcLiveSessionFactory } from "./rpc-live";
+@@ -508,6 +513,7 @@
  		command.type === "dictation_start" ||
  		command.type === "follow_up" ||
  		command.type === "steer_subagent" ||
@@ -34,7 +42,7 @@
  		command.type === "handoff"
  	) {
  		const task = (async () => {
-@@ -1615,6 +1620,11 @@
+@@ -1615,6 +1621,12 @@
  			maxFrameBytes: MAX_RPC_FRAME_BYTES,
  			maxReassembledFrameBytes: MAX_RPC_REASSEMBLED_BYTES,
  			supportsBashExcludeFromContext: true,
@@ -43,10 +51,34 @@
 +			supportsMcpUnauth: options.mcpManager !== undefined,
 +			supportsGoalEditing: true,
 +			supportsGuidedGoal: true,
++			supportsLoop: true,
  		}),
  	);
  	const output = (obj: RpcResponse | RpcExtensionUIRequest | object) => {
-@@ -1844,9 +1854,9 @@
+@@ -1643,11 +1655,12 @@
+ 	const wordPredictor = new RpcWordPredictor();
+ 	const btw = new RpcBtwController(session, output);
+ 	// A continuation abandoned while waiting leaves nothing to end the activity stretch: re-check settlement.
+-	const goalController = new RpcGoalController(session, () => void settleWatcher.check());
++	const loopController = new RpcLoopController(session, output, () => void settleWatcher.check());
++	const goalController = new RpcGoalController(session, () => void settleWatcher.check(), () => !loopController.enabled);
+ 	// A scheduled or held goal turn will start a turn: every settle report treats it as busy,
+ 	// and any report of "not settled" for that reason is later closed by `session_settled`.
+ 	const goalTurnScheduled = watchedScheduledTurnProbe(
+-		() => goalController.continuationPending,
++		() => loopController.pending || goalController.continuationPending,
+ 		() => settleWatcher,
+ 	);
+ 	const settleWatcher = new RpcSessionSettleWatcher(session, output, goalTurnScheduled);
+@@ -1696,6 +1709,7 @@
+ 			return await change();
+ 		} finally {
+ 			sessionChangesInProgress--;
++			if (!loopController.enabled) loopController.disable();
+ 		}
+ 	};
+ 	const subagentRegistry = subagentEventBus ? new RpcSubagentRegistry(subagentEventBus, output) : undefined;
+@@ -1844,9 +1858,9 @@
  			} as RpcExtensionUIRequest);
  		}
  
@@ -59,10 +91,81 @@
  		}
  
  		pasteToEditor(text: string): void {
-@@ -2516,6 +2526,91 @@
+@@ -1982,6 +1996,7 @@
+ 		},
+ 		onShutdown: () => {
+ 			shutdownState.requested = true;
++			loopController.disable();
+ 			dictationBridge.dispose();
+ 		},
+ 		trackAgentInvokingMessage: task => {
+@@ -1994,6 +2009,7 @@
+ 	// Output all agent events as JSON; prompt results follow the frame that settled them.
+ 	session.subscribe(event => {
+ 		sessionEvents.forward(event);
++		loopController.observe(event);
+ 		// Before the prompt-result and settle reports: a goal continuation decided at this
+ 		// agent_end is scheduled (and reported as pending) before either reads settlement.
+ 		goalController.observe(event);
+@@ -2117,11 +2133,15 @@
+ 			if (!(await isCurrent())) return "cancelled";
+ 			if (!text.trim() && !images?.length) return "local";
+ 			if (command.type === "steer") {
+-				await session.steer(text, images);
++				await session.steer(text, images, { onPromptQueued: () => {
++					if (command.captureLoop) loopController.capture(text);
++				} });
+ 				return "admitted";
+ 			}
+ 			if (command.type === "follow_up") {
+-				await session.followUp(text, images);
++				await session.followUp(text, images, { onPromptQueued: () => {
++					if (command.captureLoop) loopController.capture(text);
++				} });
+ 				return "admitted";
+ 			}
+ 			if (command.type === "prompt") {
+@@ -2207,7 +2227,10 @@
+ 					session.prompt(text, {
+ 						images,
+ 						...(command.type === "prompt" ? { streamingBehavior: command.streamingBehavior } : {}),
+-						onPromptAdmitted,
++						onPromptAdmitted: () => {
++							if (command.type === "prompt" && command.captureLoop) loopController.capture(text);
++							onPromptAdmitted();
++						},
+ 					}),
+ 				results: promptResults,
+ 				onError: onPromptError(command.id, command.type),
+@@ -2293,6 +2316,7 @@
+ 			}
+ 
+ 			case "abort": {
++				loopController.pause();
+ 				goalController.stopForHostAbort();
+ 				abortBuiltinCommands("RPC command aborted by host");
+ 				await session.abort({ reason: USER_INTERRUPT_LABEL });
+@@ -2300,6 +2324,7 @@
+ 			}
+ 
+ 			case "abort_and_restore_queue": {
++				loopController.pause();
+ 				// Mirrors the TUI Esc restore: withdraw queued user input (including input the run
+ 				// dequeued but never recorded) before aborting, so neither the aborted turn nor
+ 				// abort()'s stranded-queue drain can run it.
+@@ -2340,6 +2365,7 @@
+ 			}
+ 
+ 			case "abort_and_prompt": {
++				loopController.pause();
+ 				goalController.stopForHostAbort();
+ 				abortBuiltinCommands("RPC command aborted by host");
+ 				await session.abort({ reason: USER_INTERRUPT_LABEL });
+@@ -2515,6 +2541,91 @@
+ 			// =================================================================
  			// State
  			// =================================================================
- 
++
 +			case "mcp_reauth": {
 +				const manager = options.mcpManager;
 +				if (!manager) return error(id, command.type, "MCP manager is unavailable");
@@ -147,13 +250,62 @@
 +					failed: [...result.errors.keys()],
 +				});
 +			}
-+
+ 
  			case "get_state": {
  				// A goal exit triggered by the last turn restores tools asynchronously; report after it.
- 				await goalController.settled();
+@@ -2560,6 +2671,7 @@
+ 						examples: tool.examples,
+ 					})),
+ 					contextUsage: session.getContextUsage(),
++					loop: loopController.state,
+ 					goal: session.getGoalModeState() ?? null,
+ 				};
+ 				return success(id, "get_state", state);
+@@ -2586,6 +2698,19 @@
+ 					return error(id, "set_slow_mode", "Slow mode is unavailable for the current model.");
+ 				}
+ 				return success(id, "set_slow_mode", { enabled: session.isSlowModeEnabled() });
++			}
++
++			case "loop": {
++				if (command.op === "toggle") {
++					await loopController.toggle(command.args ?? "", command.images);
++				} else if (command.op === "pause") {
++					loopController.pause();
++				} else if (command.op === "disable") {
++					loopController.disable("Loop mode disabled.");
++				} else {
++					return error(id, "loop", "Choose toggle, pause, or disable.");
++				}
++				return success(id, "loop", loopController.state);
+ 			}
+ 
+ 			case "goal": {
+@@ -3224,6 +3349,7 @@
+ 	heldFrames = undefined;
+ 	for (const parsed of held) inputDispatcher.dispatch(parsed);
+ 	await inputRead;
++	loopController.disable();
+ 
+ 	// stdin closed — RPC client is gone. Fail pending side-channel requests
+ 	// first so active/queued commands can settle, then drain accepted work.
 --- a/packages/coding-agent/src/modes/rpc/rpc-types.ts
 +++ b/packages/coding-agent/src/modes/rpc/rpc-types.ts
-@@ -69,6 +69,10 @@
+@@ -53,9 +53,10 @@
+ 	| { id?: string; type: "negotiate_protocol"; protocolVersion: number }
+ 
+ 	// Prompting
+-	| { id?: string; type: "prompt"; message: string; images?: ImageContent[]; streamingBehavior?: "steer" | "followUp" }
+-	| { id?: string; type: "steer"; message: string; images?: ImageContent[] }
+-	| { id?: string; type: "follow_up"; message: string; images?: ImageContent[] }
++	| { id?: string; type: "prompt"; message: string; images?: ImageContent[]; streamingBehavior?: "steer" | "followUp"; captureLoop?: boolean }
++	| { id?: string; type: "loop"; op: "toggle" | "pause" | "disable"; args?: string; images?: ImageContent[] }
++	| { id?: string; type: "steer"; message: string; images?: ImageContent[]; captureLoop?: boolean }
++	| { id?: string; type: "follow_up"; message: string; images?: ImageContent[]; captureLoop?: boolean }
+ 	| { id?: string; type: "remove_queued_message"; message: string; queue: "steering" | "followUp" }
+ 	| { id?: string; type: "promote_queued_message"; message: string }
+ 	| { id?: string; type: "abort" }
+@@ -69,6 +70,10 @@
  
  	// State
  	| { id?: string; type: "get_state" }
@@ -164,7 +316,15 @@
  	| { id?: string; type: "set_fast_mode"; enabled: boolean }
  	| { id?: string; type: "set_slow_mode"; enabled: boolean }
  	| {
-@@ -401,6 +405,11 @@
+@@ -185,6 +190,7 @@
+ // ============================================================================
+ 
+ export interface RpcSessionState {
++	loop?: { status: string; limit?: string };
+ 	model?: Model;
+ 	thinkingLevel: ThinkingLevel | undefined;
+ 	/** The user's thinking selector: `auto` while auto mode picks the effort. */
+@@ -401,6 +407,12 @@
  	maxReassembledFrameBytes: number;
  	/** `bash` accepts `excludeFromContext`; older runtimes omit this capability. Require exactly `true`. */
  	supportsBashExcludeFromContext?: boolean;
@@ -173,10 +333,11 @@
 +	supportsMcpUnauth?: boolean;
 +	supportsGoalEditing?: boolean;
 +	supportsGuidedGoal?: boolean;
++	supportsLoop?: boolean;
  }
  
  export interface RpcChunkFrame {
-@@ -486,6 +495,10 @@
+@@ -486,6 +498,10 @@
  
  	// State
  	| { id?: string; type: "response"; command: "get_state"; success: true; data: RpcSessionState }
@@ -187,7 +348,15 @@
  	| {
  			id?: string;
  			type: "response";
-@@ -870,6 +883,7 @@
+@@ -495,6 +511,7 @@
+ 	  }
+ 	| { id?: string; type: "response"; command: "set_slow_mode"; success: true; data: { enabled: boolean } }
+ 	| { id?: string; type: "response"; command: "goal"; success: true; data: RpcGoalResult }
++	| { id?: string; type: "response"; command: "loop"; success: true; data: { status: string; limit?: string } }
+ 	| { id?: string; type: "response"; command: "set_ask_dialog"; success: true; data: { enabled: boolean } }
+ 	| {
+ 			id?: string;
+@@ -870,6 +887,7 @@
  	/** The whole HTML form of one `ui.formDialog` call (the `ask` tool or an extension); no opt-in is required. */
  	| { type: "extension_ui_request"; id: string; method: "form"; html: string; timeout?: number }
  	| { type: "extension_ui_request"; id: string; method: "cancel"; targetId: string }
@@ -441,7 +610,25 @@
  	| "waitForIdle"
  	| "isStreaming"
  	| "isDisposed"
-@@ -211,6 +216,26 @@
+@@ -90,14 +95,16 @@
+ 	 */
+ 	#changeOverlappedReconcile = false;
+ 	readonly #onContinuationDropped: (() => void) | undefined;
++	readonly #canContinue: () => boolean;
+ 
+ 	/**
+ 	 * @param onContinuationDropped called when a pending continuation is abandoned
+ 	 *   (a gate closed while it waited), so settle reporting can re-check.
+ 	 */
+-	constructor(session: RpcGoalSession, onContinuationDropped?: () => void) {
++	constructor(session: RpcGoalSession, onContinuationDropped?: () => void, canContinue = () => true) {
+ 		this.#session = session;
+ 		this.#onContinuationDropped = onContinuationDropped;
++		this.#canContinue = canContinue;
+ 	}
+ 
+ 	/**
+@@ -211,6 +218,26 @@
  				return this.#state;
  			case "create":
  				return await this.#create(command);
@@ -468,7 +655,7 @@
  			case "resume":
  				return await this.#resume();
  			case "pause":
-@@ -241,6 +266,36 @@
+@@ -241,6 +268,36 @@
  		}
  	}
  
@@ -505,7 +692,7 @@
  	async #create(command: RpcGoalCommand): Promise<RpcGoalResult> {
  		this.#assertCanEnter();
  		const objective = command.objective?.trim();
-@@ -272,7 +327,7 @@
+@@ -272,7 +329,7 @@
  		// enabled beforehand stays enabled when the goal ends.
  		const enabledTools = this.#session.getEnabledToolNames();
  		const state = await start();
@@ -514,7 +701,7 @@
  		await this.#session.setActiveToolsByName([...new Set([...enabledTools, "goal"])]);
  		this.#session.setGoalModeState(state);
  		this.#resetContinuation();
-@@ -363,7 +418,7 @@
+@@ -363,7 +420,7 @@
  		const restored = await runtime.onThreadResumed({ preserveActiveGoal: options?.preserveActiveGoal });
  		if (!restored?.goal) return;
  		const enabledTools = this.#session.getEnabledToolNames();
@@ -523,3 +710,224 @@
  		await this.#session.setActiveToolsByName([...new Set([...enabledTools, "goal"])]);
  	}
  
+@@ -412,6 +469,7 @@
+ 	 */
+ 	#continuationWanted(): boolean {
+ 		const session = this.#session;
++		if (!this.#canContinue()) return false;
+ 		if (!cfgGoalContinuationModes.get(session.settings).includes(RPC_GOAL_CONTINUATION_MODE)) return false;
+ 		if (this.#hostStopped || this.#suppressContinuation || session.isDisposed) return false;
+ 		if (session.getPlanModeState()?.enabled) return false;
+--- /dev/null
++++ b/packages/coding-agent/src/modes/rpc/rpc-loop.ts
+@@ -0,0 +1,210 @@
++import type { ImageContent } from "@oh-my-pi/pi-ai";
++import type { AgentSession, AgentSessionEvent } from "../../session/agent-session";
++import { evaluateLoopCondition } from "../loop-condition";
++import {
++	consumeLoopLimitIteration,
++	createLoopLimitRuntime,
++	describeLoopLimitRuntime,
++	isLoopDurationExpired,
++	isLoopLimitExhausted,
++	type ParsedLoopArgs,
++	parseLoopArgs,
++} from "../loop-limit";
++import { cfgLoopConditionTimeoutMs, cfgLoopMode } from "../settings";
++
++type Loop = {
++	sessionId: string;
++	limit: ReturnType<typeof createLoopLimitRuntime>;
++	condition: ParsedLoopArgs["condition"];
++	prompt?: string;
++	paused: boolean;
++};
++
++export class RpcLoopController {
++	#loop?: Loop;
++	#scheduled?: AbortController;
++	readonly #session: AgentSession;
++	readonly #output: (frame: object) => void;
++	readonly #settle: () => void;
++
++	constructor(session: AgentSession, output: (frame: object) => void, settle: () => void) {
++		this.#session = session;
++		this.#output = output;
++		this.#settle = settle;
++	}
++
++	get enabled(): boolean {
++		return this.#loop?.sessionId === this.#session.sessionManager.getSessionId();
++	}
++
++	get pending(): boolean {
++		return this.enabled && this.#scheduled !== undefined;
++	}
++
++	get state() {
++		const loop = this.enabled ? this.#loop : undefined;
++		return {
++			status: !loop ? "disabled" : loop.paused ? "paused" : loop.prompt ? "running" : "waiting",
++			limit: loop?.limit ? describeLoopLimitRuntime(loop.limit) : undefined,
++		};
++	}
++
++	#emit(message?: string): void {
++		this.#output({ type: "loop_update", ...this.state, message });
++	}
++
++	#cancel(): void {
++		this.#scheduled?.abort();
++		this.#scheduled = undefined;
++	}
++
++	disable(message?: string): void {
++		if (!this.#loop) return;
++		this.#cancel();
++		this.#loop = undefined;
++		this.#emit(message);
++		this.#settle();
++	}
++
++	pause(): void {
++		if (!this.enabled || !this.#loop) return;
++		this.#cancel();
++		this.#loop.prompt = undefined;
++		this.#loop.paused = true;
++		this.#emit();
++		this.#settle();
++	}
++
++	capture(text: string): void {
++		if (!this.enabled || !this.#loop || !text.trim()) return;
++		this.#cancel();
++		this.#loop.prompt = text;
++		this.#loop.paused = false;
++		this.#emit();
++	}
++
++	async toggle(args: string, images?: ImageContent[]): Promise<void> {
++		if (this.enabled) {
++			this.disable("Loop mode disabled.");
++			return;
++		}
++		const parsed = parseLoopArgs(args);
++		if (typeof parsed === "string") throw new Error(parsed);
++		if (!parsed.prompt && images?.length) throw new Error("Enter a loop prompt for the attached images.");
++		const session = this.#session;
++		if (session.isSessionTransitioning || session.isDisposed) {
++			throw new Error("Wait for OMP to finish changing sessions before enabling loop mode.");
++		}
++		const loop: Loop = {
++			sessionId: session.sessionManager.getSessionId(),
++			condition: parsed.condition,
++			limit: createLoopLimitRuntime(parsed.limit),
++			paused: false,
++		};
++		this.#loop = loop;
++		this.#emit();
++		if (parsed.prompt) {
++			const text = parsed.prompt;
++			const admitted = Promise.withResolvers<void>();
++			const turn = session.prompt(text, {
++				images,
++				streamingBehavior: "followUp",
++				throwOnDrop: true,
++				onPromptAdmitted: () => {
++					if (this.#loop === loop && !loop.paused) this.capture(text);
++					admitted.resolve();
++				},
++			});
++			void turn.catch(error => {
++				if (this.#loop === loop) this.disable(error instanceof Error ? error.message : String(error));
++			});
++			await Promise.race([turn, admitted.promise]);
++		}
++	}
++
++	observe(event: AgentSessionEvent): void {
++		if (!this.#loop) return;
++		if (!this.enabled) {
++			this.disable();
++			return;
++		}
++		if (event.type !== "agent_end" || !this.#loop.prompt) return;
++		const last = event.messages.findLast(message => message.role === "assistant");
++		if (last?.role === "assistant" && (last.stopReason === "error" || last.stopReason === "aborted")) {
++			this.pause();
++			return;
++		}
++		if (this.#scheduled) return;
++		const controller = new AbortController();
++		this.#scheduled = controller;
++		void this.#repeat(this.#loop, this.#loop.prompt, controller)
++			.catch(error => {
++				if (!controller.signal.aborted) this.disable(error instanceof Error ? error.message : String(error));
++			})
++			.finally(() => {
++				if (this.#scheduled === controller) {
++					this.#scheduled = undefined;
++					this.#settle();
++				}
++			});
++	}
++
++	async #repeat(loop: Loop, text: string, controller: AbortController): Promise<void> {
++		const session = this.#session;
++		const current = () => !controller.signal.aborted && this.enabled && !session.isDisposed;
++		const ready = () =>
++			current() &&
++			!session.isSessionTransitioning &&
++			!session.isStreaming &&
++			!session.isCompacting &&
++			!session.hasAdmittedSubmission &&
++			session.queuedMessageCount === 0;
++		await Bun.sleep(800);
++		if (!current()) return;
++		await session.waitForIdle();
++		if (!ready()) return;
++		if (isLoopLimitExhausted(loop.limit)) {
++			this.disable("Loop limit reached. Loop mode disabled.");
++			return;
++		}
++		if (loop.condition) {
++			const verdict = await evaluateLoopCondition(loop.condition, {
++				cwd: session.sessionManager.getCwd(),
++				sessionId: loop.sessionId,
++				sessionFile: session.sessionManager.getSessionFile(),
++				timeoutMs: cfgLoopConditionTimeoutMs.get(session.settings),
++				signal: controller.signal,
++				isSessionCurrent: current,
++			});
++			if (!current() || verdict.kind === "aborted") return;
++			if (verdict.kind !== "continue") {
++				this.disable(verdict.message);
++				return;
++			}
++		}
++		if (!ready()) return;
++		if (!consumeLoopLimitIteration(loop.limit)) {
++			this.disable("Loop limit reached. Loop mode disabled.");
++			return;
++		}
++		this.#emit();
++		const mode = cfgLoopMode.get(session.settings);
++		if (mode === "compact") await session.compact();
++		if (mode === "reset") {
++			if (session.getVibeModeState()?.enabled) {
++				this.disable("Exit vibe mode before using reset loops. Loop mode disabled.");
++				return;
++			}
++			const cleared = await session.resetSessionContext();
++			if (!cleared) throw new Error("OMP could not reset the context. Loop mode disabled.");
++			this.#output({ type: "response", command: "clear_context", success: true, data: cleared });
++		}
++		if (!ready()) return;
++		if (isLoopDurationExpired(loop.limit)) {
++			this.disable("Loop time limit reached. Loop mode disabled.");
++			return;
++		}
++		this.#scheduled = undefined; // The new turn owns its own continuation.
++		await session.prompt(text, { throwOnDrop: true });
++	}
++}

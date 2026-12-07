@@ -132,6 +132,13 @@ impl Desktop {
                 "OMP session statistics".into(),
                 Command::Usage(session.clone()),
             ));
+            if self.transcripts[session].loop_supported {
+                all.push((
+                    "Repeat prompt (/loop)".into(),
+                    "Optional count, duration, or --while / --until condition".into(),
+                    Command::Slash("loop".into()),
+                ));
+            }
         }
 
         for workspace in &self.workspaces {

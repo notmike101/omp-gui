@@ -553,16 +553,21 @@ impl Desktop {
             .iter()
             .map(|image| json!({"type":"image","data":image.data,"mimeType":image.mime}))
             .collect();
-        let payload = if images.is_empty() {
-            json!({"message":draft.text})
+        let text = draft.text.trim();
+        let command = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+        let (action, mut payload) = if command.0 == "/loop" {
+            ("loop", json!({"op":"toggle","args":command.1.trim()}))
         } else {
-            json!({"message":draft.text,"images":images})
+            (self.mode, json!({"message":draft.text}))
         };
+        if !images.is_empty() {
+            payload["images"] = json!(images);
+        }
         if payload.to_string().len() > 1024 * 1024 - 256 {
             self.error = Some("The prompt and attachments exceed the host request limit".into());
             return;
         }
-        if let Some(id) = self.action(session, self.mode, payload) {
+        if let Some(id) = self.action(session, action, payload) {
             self.pending.insert(id, (session.to_owned(), draft));
         }
     }
@@ -719,6 +724,10 @@ impl Desktop {
                 transcript.mcp_oauth = page.mcp_oauth;
                 transcript.goal_editing = page.goal_editing;
                 transcript.guided_goal = page.guided_goal;
+                transcript.loop_supported = page.loop_supported;
+                if !page.attached {
+                    transcript.repeat_loop = None;
+                }
                 transcript.mcp_unauth = page.mcp_unauth;
                 transcript.mcp_auth_url = page.mcp_auth_url;
                 transcript.extension_presentation = page.extension_presentation.unwrap_or_default();

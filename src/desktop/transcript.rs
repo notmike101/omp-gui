@@ -23,6 +23,8 @@ pub(super) struct Transcript {
     pub goal: Option<super::goals::Goal>,
     pub goal_editing: bool,
     pub guided_goal: bool,
+    pub loop_supported: bool,
+    pub repeat_loop: Option<(String, Option<String>)>,
     pub effort: Option<String>,
     pub queued: [Vec<String>; 2],
     pub editor_text: Option<String>,
@@ -56,6 +58,7 @@ impl Transcript {
         self.snapshot_ready = false;
         self.context_usage = None;
         self.goal = None;
+        self.repeat_loop = None;
         self.mcp_result = None;
         self.mcp_reauth_command = None;
         self.command_output.clear();
@@ -75,6 +78,12 @@ impl Transcript {
             "response" if event["command"] != "get_messages_page" => self.response(&event),
             "available_commands_update" => self.load_commands(&event),
             "goal_updated" => self.goal = super::goals::Goal::from_value(&event["goal"]),
+            "loop_update" => {
+                self.apply_loop_state(&event);
+                if let Some(message) = event["message"].as_str() {
+                    self.notice = Some(message.into());
+                }
+            }
             "command_output"
                 if let Some(text) = event["text"].as_str().filter(|text| !text.is_empty()) =>
             {
@@ -227,6 +236,19 @@ impl Transcript {
         self.generation += 1;
     }
 
+    fn apply_loop_state(&mut self, data: &Value) {
+        let status = match data["status"].as_str() {
+            Some("waiting") => "Loop waiting for a prompt",
+            Some("running") => "Loop running",
+            Some("paused") => "Loop paused",
+            _ => {
+                self.repeat_loop = None;
+                return;
+            }
+        };
+        self.repeat_loop = Some((status.into(), data["limit"].as_str().map(str::to_owned)));
+    }
+
     fn response(&mut self, event: &Value) {
         if event["success"] == false {
             if field(event, "command") == "get_messages" {
@@ -303,8 +325,10 @@ impl Transcript {
                 }
             }
             "goal" => self.goal = super::goals::Goal::from_value(&data["goal"]),
+            "loop" => self.apply_loop_state(data),
             "get_state" => {
                 self.goal = super::goals::Goal::from_value(&data["goal"]["goal"]);
+                self.apply_loop_state(&data["loop"]);
                 self.model = data.get("model").filter(|value| !value.is_null()).cloned();
                 self.effort = data["thinkingLevel"].as_str().map(str::to_owned);
                 let usage = &data["contextUsage"];
