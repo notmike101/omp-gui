@@ -188,6 +188,9 @@ fn saved_branch(bytes: &[u8]) -> Result<Vec<Value>> {
     while let Some(id) = leaf {
         // Removing each visited entry detects parent cycles without a second traversal index.
         let mut entry = entries.remove(&id).ok_or_else(invalid)?;
+        if entry["type"] == "reset_boundary" {
+            break;
+        }
         leaf = match &entry["parentId"] {
             Value::Null => None,
             value => Some(value.as_str().ok_or_else(invalid)?.to_owned()),
@@ -284,6 +287,20 @@ mod tests {
             saved_page(&updated, request()).unwrap_err().0,
             StatusCode::CONFLICT
         );
+    }
+
+    #[test]
+    fn a_reset_boundary_keeps_only_messages_after_it() {
+        let cleared = [
+            BRANCH,
+            br#"{"type":"reset_boundary","id":"reset","parentId":"chosen"}
+{"type":"message","id":"next","parentId":"reset","message":{"role":"user","content":"After clear"}}
+"#,
+        ]
+        .concat();
+        let messages = saved_branch(&cleared).unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["content"], "After clear");
     }
 
     #[test]

@@ -479,7 +479,7 @@ async fn hello(State(app): State<App>) -> Result<Json<Value>> {
             "terminals","providers","manage-engine","environments","detach","workspace-edit",
             "session-history","view-history","saved-history","shared-draft","image-attachments","queue-actions","file-search",
             "file-review","management","provider-check","provider-accounts","provider-discovery","provider-discovery-only","engine-release-check","terminal-resume","provider-login",
-            "terminal-terminate","terminal-model","provider-login-target","mcp-check","engine-change-status"]
+            "terminal-terminate","terminal-model","provider-login-target","mcp-check","clear-context","engine-change-status"]
     })))
 }
 

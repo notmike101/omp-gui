@@ -280,6 +280,25 @@ def run(host_exe, omp, root, model):
         assert host.request(base + "/detach", {})["detached"]
         terminal_lifecycle(host, session, trace, Path(source["path"]), route)
 
+        # Reopen through the ordinary host action, then clear this saved conversation.
+        state_before_clear = state()
+        clear = action("clear_context")
+        cleared = wait_for(lambda: find_event(lambda event: event.get("id") == clear),
+                           "clear active context in the saved session")
+        assert cleared["success"] and cleared["command"] == "clear_context", cleared
+        state_after_clear = state()
+        assert state_after_clear["sessionId"] == state_before_clear["sessionId"]
+        assert state_after_clear["sessionFile"] == state_before_clear["sessionFile"]
+        assert state_after_clear["model"] == state_before_clear["model"]
+        messages = action("get_messages")
+        empty = wait_for(lambda: find_event(lambda event: event.get("id") == messages),
+                         "cleared session messages")
+        assert empty["success"] and empty["data"]["messages"] == [], empty
+        assert "Fixture echo verified." in Path(state_after_clear["sessionFile"]).read_text(encoding="utf-8")
+        assert host.request(base + "/detach", {})["detached"]
+        assert host.request(base + "/saved-history", {"limit": 32})["messages"] == []
+        print("Native Clear preserves the OMP identity and earlier history while resetting active context", flush=True)
+
         config({"enabled": False})
         (_, disabled), = matching_sources()
         assert not disabled["enabled"]

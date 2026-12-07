@@ -266,6 +266,14 @@ impl Desktop {
             }
             "response" => {
                 let command = field(event, "command");
+                if command == "clear_context" && event["success"] == true {
+                    self.history.waiting.remove(session);
+                    self.history.drains.remove(session);
+                    self.local.view.scroll.remove(session);
+                    if self.local.view.session.as_deref() == Some(session) {
+                        self.transcript_view.reset_scroll();
+                    }
+                }
                 if command == "fork"
                     && (event["success"] != true || event["data"]["cancelled"] == true)
                 {

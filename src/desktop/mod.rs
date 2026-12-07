@@ -83,6 +83,9 @@ enum Form {
         session: String,
         name: String,
     },
+    ClearContext {
+        session: String,
+    },
     McpConnection {
         session: String,
         server: String,

@@ -714,6 +714,7 @@ fn rpc(action: &Action) -> Result<Value> {
         "abort"
         | "abort_and_deliver_queue"
         | "resume"
+        | "clear_context"
         | "get_state"
         | "get_messages"
         | "get_commands"
@@ -923,6 +924,15 @@ pub(super) async fn action(
     {
         return Err(ApiError::conflict(
             "Wait for the OMP MCP connection check to finish",
+        ));
+    }
+    if input.action == "clear_context"
+        && !host.live.get(&id).is_some_and(|live| {
+            live.ready && live.is_settled() && live.pending.is_empty() && live.prompts.is_empty()
+        })
+    {
+        return Err(ApiError::conflict(
+            "Open a settled OMP session before clearing the conversation",
         ));
     }
     let checking = input.action == "mcp_check";

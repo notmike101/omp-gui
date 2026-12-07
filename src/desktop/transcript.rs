@@ -231,6 +231,13 @@ impl Transcript {
         }
         let data = &event["data"];
         match field(event, "command") {
+            "clear_context" => {
+                self.replace_messages(Vec::new());
+                self.queued.iter_mut().for_each(Vec::clear);
+                self.context_usage = None;
+                self.command_output.clear();
+                self.notice = Some("Conversation cleared.".into());
+            }
             "mcp_check" => {
                 let mut summary = field(data, "message").to_owned();
                 if let Some(tools) = data["tools"].as_array() {

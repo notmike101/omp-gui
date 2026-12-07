@@ -655,6 +655,23 @@ impl Desktop {
             self.export_session(&session.id);
             ui.close();
         }
+        if self.hello.as_ref().is_some_and(|hello| {
+            hello
+                .capabilities
+                .iter()
+                .any(|item| item == "clear-context")
+        }) && ui
+            .add_enabled(
+                attached && !held && !busy(&session.status),
+                Button::new("Clear conversation..."),
+            )
+            .clicked()
+        {
+            self.open_form(Form::ClearContext {
+                session: session.id.clone(),
+            });
+            ui.close();
+        }
         if ui
             .add_enabled(attached && !held, Button::new("Compact context"))
             .clicked()
@@ -2011,11 +2028,13 @@ impl Desktop {
         let mut submission = None;
         let mut rename = None;
         let mut mcp_connection = None;
+        let mut clear_context = None;
         let mut edit = None;
         let title = match form {
             Form::Workspace { .. } => "Add workspace",
             Form::Session { .. } => "New session",
             Form::Rename { .. } => "Rename session",
+            Form::ClearContext { .. } => "Clear conversation",
             Form::McpConnection {
                 reauthorize: true, ..
             } => "Reauthorize MCP server",
@@ -2079,6 +2098,15 @@ impl Desktop {
                         focus_first(input(ui, "Session name", name));
                         if ui.add_enabled(!name.trim().is_empty(), Button::new("Rename session")).clicked() {
                             rename = Some((session.clone(), name.trim().to_owned()));
+                        }
+                    }
+                    Form::ClearContext { session } => {
+                        if let Some(row) = self.sessions.iter().find(|row| row.id == *session) {
+                            ui.strong(&row.name);
+                        }
+                        ui.label("Start with empty context in this session. Earlier messages remain in saved history.");
+                        if ui.button("Clear conversation").clicked() {
+                            clear_context = Some(session.clone());
                         }
                     }
                     Form::McpConnection { session, server, reauthorize } => {
@@ -2162,6 +2190,9 @@ impl Desktop {
                 None,
                 Some(json!({"name": name})),
             );
+        }
+        if let Some(session) = clear_context {
+            open &= self.action(&session, "clear_context", json!({})).is_none();
         }
         if let Some((session, server, reauthorize)) = mcp_connection {
             let sent = if reauthorize {
