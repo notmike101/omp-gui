@@ -59,7 +59,7 @@ fn change<T>(items: &mut BTreeMap<String, T>, key: &Value, value: Option<T>) {
     }
 }
 
-fn display_text(text: &str) -> String {
+pub fn display_text(text: &str) -> String {
     let text = text.lines().next().unwrap_or_default();
     let text = &text[..text.floor_char_boundary(512)];
     if text.chars().any(char::is_control) {

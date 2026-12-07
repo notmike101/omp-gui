@@ -1,5 +1,6 @@
 mod api;
 mod dialogs;
+mod extension_custom;
 mod file_search;
 mod history;
 mod management;
@@ -162,6 +163,7 @@ struct Desktop {
     management: management::ManagementWindow,
     dialog_value: (String, String),
     dialog_form: dialogs::DialogForm,
+    custom_dialog: extension_custom::CustomDialog,
 }
 
 impl Desktop {
@@ -267,6 +269,7 @@ impl Desktop {
             management: Default::default(),
             dialog_value: (String::new(), String::new()),
             dialog_form: dialogs::DialogForm::default(),
+            custom_dialog: Default::default(),
         }
     }
 
@@ -1047,6 +1050,10 @@ impl eframe::App for Desktop {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.draw(ui);
+        if self.active_custom_dialog().is_some() {
+            self.save_local(false);
+            return;
+        }
         self.pairing.show(ui.ctx(), &self.worker);
         self.worktree_window(ui.ctx());
         self.history_windows(ui.ctx());

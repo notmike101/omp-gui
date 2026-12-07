@@ -67,6 +67,25 @@ fn key(app: &mut Desktop, modifiers: Modifiers, key: Key) {
 }
 
 #[test]
+fn custom_extension_keeps_raw_keys_out_of_the_composer() {
+    let (mut app, requests) = fixture(egui::Context::default(), "discussion", state::Theme::Light);
+    let draft = app.local.drafts[SESSION].text.clone();
+    app.transcripts.get_mut(SESSION).unwrap().dialogs.push_back(json!({
+        "type":"extension_ui_request","id":"fixture-custom","method":"custom","lines":["Fixture interactive rows"]
+    }));
+    frame(&mut app, vec![]);
+    let out = frame(&mut app, vec![]);
+    assert!(label(&out, "Fixture interactive rows").is_some());
+    frame(&mut app, vec![Event::Text("q".into())]);
+    assert!(requests.try_iter().any(
+        |request| matches!(request, Request::Http { body:Some(body), .. }
+        if body["action"] == "extension_ui_response" && body["data"]["id"] == "fixture-custom"
+        && body["data"]["data"]["input"] == "q")
+    ));
+    assert_eq!(app.local.drafts[SESSION].text, draft);
+}
+
+#[test]
 fn extension_widgets_surround_the_composer_and_clear_with_the_snapshot() {
     let (mut app, _) = fixture(egui::Context::default(), "discussion", state::Theme::Light);
     app.transcripts

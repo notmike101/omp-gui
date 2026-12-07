@@ -552,9 +552,10 @@ fn receive(host: &mut Host, id: &str, generation: Uuid, event: EngineEvent) {
         "extension_ui_request" if !frame_id.is_empty() => match frame["method"].as_str() {
             Some("setStatus" | "setWidget") => live.extension_presentation.apply(&frame),
             Some("cancel") => {
-                live.pending.remove(frame_id);
+                live.pending
+                    .remove(frame["targetId"].as_str().unwrap_or(frame_id));
             }
-            Some("select" | "confirm" | "input" | "editor" | "ask" | "form") => {
+            Some("select" | "confirm" | "input" | "editor" | "ask" | "form" | "custom") => {
                 live.pending.insert(frame_id.into(), frame.clone());
                 if live.pending.len() > 64 {
                     live.pending.remove(frame_id);
@@ -669,11 +670,17 @@ pub(super) async fn events(
         .get(&id)
         .map(|log| log.after(if reset { 0 } else { query.after }))
         .unwrap_or((query.after != 0, 0, Vec::new()));
-    let pending: Vec<_> = host
+    let mut pending: Vec<_> = host
         .live
         .get(&id)
         .map(|live| live.pending.values().collect())
         .unwrap_or_default();
+    pending.sort_by_key(|frame| {
+        (
+            frame["method"] == "custom",
+            std::cmp::Reverse(frame["id"].as_str().and_then(|id| id.parse::<u64>().ok())),
+        )
+    });
     let local_auth = host.live.get(&id).filter(|_| remote.is_none());
     Ok(Json(json!({
         "mcp_oauth": local_auth.is_some_and(|live| live.supports_mcp_oauth),
@@ -1129,7 +1136,13 @@ pub(super) async fn action(
             ApiError::conflict("The OMP command stream closed before accepting this request")
         });
     }
-    if ui {
+    let custom_input = ui
+        && live
+            .pending
+            .get(dialog)
+            .is_some_and(|request| request["method"] == "custom")
+        && input.data.get("cancelled") != Some(&Value::Bool(true));
+    if ui && !custom_input {
         live.pending.remove(dialog);
     }
     if checking {
@@ -1160,7 +1173,7 @@ pub(super) async fn action(
     if let Some(fork) = fork {
         live.fork = Some(fork);
     }
-    if ui {
+    if ui && !custom_input {
         publish(
             &mut host,
             &id,
@@ -1191,6 +1204,19 @@ fn validate_dialog(pending: &Value, data: &Map<String, Value>) -> Result<()> {
         Some("input" | "editor") => data.get("value").is_some_and(Value::is_string),
         Some("ask") => data.get("answers").is_some_and(Value::is_array),
         Some("form") => data.get("data").is_some_and(Value::is_object),
+        Some("custom") => data
+            .get("data")
+            .and_then(Value::as_object)
+            .is_some_and(|value| {
+                (value.len() == 1
+                    && value
+                        .get("input")
+                        .and_then(Value::as_str)
+                        .is_some_and(|text| !text.is_empty() && text.len() <= 8192))
+                    || (value.len() == 2
+                        && matches!(value.get("columns").and_then(Value::as_u64), Some(20..=240))
+                        && matches!(value.get("rows").and_then(Value::as_u64), Some(4..=80)))
+            }),
         _ => false,
     };
     if valid { Ok(()) } else { Err(invalid()) }

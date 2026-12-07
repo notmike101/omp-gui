@@ -341,6 +341,44 @@ def run(host_exe, omp, root, model, live_lifecycle, oauth):
         wait_for(lambda: host.request(base + "/events")["status"] == "idle", "fixture extension settles")
         print("OMP keyed extension widgets and status appeared in the host snapshot and then cleared", flush=True)
 
+        if live_lifecycle:
+            def active_control():
+                return next((dialog for dialog in host.request(base + "/events")["pending"]
+                             if dialog["method"] == "custom"), None)
+
+            invocation = action("prompt", {"message": "/fixture-tui"})
+            initial = wait_for(active_control, "native interactive extension view")
+            assert "Fixture terminal control. Press q." in initial["lines"]
+            action("extension_ui_response", {"id": initial["id"], "data": {"columns": 67, "rows": 19}})
+            wait_for(lambda: "Fixture width: 67" in (active_control() or {}).get("lines", []),
+                     "extension layout follows the desktop size")
+            action("extension_ui_response", {"id": initial["id"], "data": {"input": "\x1b[A"}})
+            wait_for(lambda: "Fixture received arrow up" in (active_control() or {}).get("lines", []),
+                     "extension redraws after keyboard input")
+            action("extension_ui_response", {"id": initial["id"], "data": {"input": "q"}})
+            wait_for(lambda: find_event(lambda event: event.get("type") == "prompt_result"
+                                       and event.get("id") == invocation), "custom completion")
+            assert not active_control()
+            wait_for(lambda: find_event(lambda event: event.get("message") == "Fixture terminal control handled q"),
+                     "extension resumed after custom UI returned")
+            action("prompt", {"message": "/fixture-tui"})
+            cancellation = wait_for(active_control, "second interactive extension view")
+            action("extension_ui_response", {"id": cancellation["id"], "cancelled": True})
+            wait_for(lambda: not active_control() and host.request(base + "/events")["status"] in ("idle", "error"),
+                     "cancel releases the interactive extension")
+            action("prompt", {"message": "/fixture-node"})
+            node = wait_for(active_control, "declarative extension view")
+            assert "Fixture node count: 0" in [line.rstrip() for line in node["lines"]]
+            action("extension_ui_response", {"id": node["id"], "data": {"input": "\x1b[A"}})
+            wait_for(lambda: any("Fixture node count: 1" in line
+                                 for line in (active_control() or {}).get("lines", [])),
+                     "declarative extension node redraws on key")
+            action("extension_ui_response", {"id": node["id"], "data": {"input": "\r"}})
+            wait_for(lambda: find_event(lambda event: event.get("message") == "Fixture declarative node finished"),
+                     "declarative extension node returns control")
+            wait_for(lambda: host.request(base + "/events")["status"] == "idle", "custom node settles")
+            print("Native custom extension rendered, resized, received keys, and settled after completion and cancellation", flush=True)
+
         starts = methods(trace).count("started")
         check_id = action("mcp_check", {"server": SERVER})
         response = wait_for(lambda: find_event(lambda event: event.get("id") == check_id),

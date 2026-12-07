@@ -1151,7 +1151,7 @@ fn palette(color: Color, default: Color32) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
-fn terminal_bytes(
+pub(super) fn terminal_bytes(
     events: &[Event],
     preedit: &mut String,
     application_cursor: bool,

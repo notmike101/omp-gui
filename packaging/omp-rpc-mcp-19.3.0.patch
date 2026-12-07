@@ -1,6 +1,22 @@
 --- a/packages/coding-agent/src/modes/rpc/rpc-mode.ts
 +++ b/packages/coding-agent/src/modes/rpc/rpc-mode.ts
-@@ -61,7 +61,8 @@
+@@ -19,12 +19,15 @@
+ import { toolWireSchema } from "@oh-my-pi/pi-ai/utils/schema";
+ import { routedModelsAreEqual } from "@oh-my-pi/pi-catalog/models";
+ import { $env, isRecord, logger, Snowflake, toError } from "@oh-my-pi/pi-utils";
++import { showRpcCustom } from "./rpc-custom-ui";
+ import { clearPluginRootsAndCaches, resolveActiveProjectRegistryPath } from "../../discovery/helpers";
+ import {
+ 	type ExtensionAskDialogQuestion,
+ 	type ExtensionAskDialogResult,
+ 	type ExtensionAskDialogSubmitResult,
+ 	type ExtensionFormDialogResult,
++	type ExtensionCustomFactory,
++	type ExtensionCustomOptions,
+ 	type ExtensionUIContext,
+ 	type ExtensionUIDialogOptions,
+ 	type ExtensionUISelectItem,
+@@ -61,7 +64,8 @@
  import type { AgentSessionHandle } from "../../session/agent-session-handle";
  import { disposeLocalMcpHost } from "../../mcp/host/local";
  import type { MCPManager } from "../../mcp/manager";
@@ -10,7 +26,7 @@
  import type { RestoredQueuedMessage } from "../../session/agent-session-types";
  import { CACHE_WARMING_MODES } from "../../session/cache-warmer";
  import { findMostRecentNonEmptySession, findRecentSessionContinuation } from "../../session/session-listing";
-@@ -508,6 +509,7 @@
+@@ -508,6 +512,7 @@
  		command.type === "dictation_start" ||
  		command.type === "follow_up" ||
  		command.type === "steer_subagent" ||
@@ -18,7 +34,7 @@
  		command.type === "handoff"
  	) {
  		const task = (async () => {
-@@ -1615,6 +1617,9 @@
+@@ -1615,6 +1620,9 @@
  			maxFrameBytes: MAX_RPC_FRAME_BYTES,
  			maxReassembledFrameBytes: MAX_RPC_REASSEMBLED_BYTES,
  			supportsBashExcludeFromContext: true,
@@ -28,7 +44,20 @@
  		}),
  	);
  	const output = (obj: RpcResponse | RpcExtensionUIRequest | object) => {
-@@ -2516,6 +2521,91 @@
+@@ -1844,9 +1852,9 @@
+ 			} as RpcExtensionUIRequest);
+ 		}
+ 
+-		async custom(): Promise<never> {
+-			// Custom UI not supported in RPC mode
+-			return undefined as never;
++		async custom<T>(factory: ExtensionCustomFactory<T>, options?: ExtensionCustomOptions): Promise<T> {
++			if (process.env.OMP_GUI_EXTENSION_CUSTOM !== "1") return undefined as T;
++			return showRpcCustom(factory, options, this.pendingRequests, this.output);
+ 		}
+ 
+ 		pasteToEditor(text: string): void {
+@@ -2516,6 +2524,91 @@
  			// State
  			// =================================================================
  
@@ -154,6 +183,14 @@
  	| {
  			id?: string;
  			type: "response";
+@@ -870,6 +881,7 @@
+ 	/** The whole HTML form of one `ui.formDialog` call (the `ask` tool or an extension); no opt-in is required. */
+ 	| { type: "extension_ui_request"; id: string; method: "form"; html: string; timeout?: number }
+ 	| { type: "extension_ui_request"; id: string; method: "cancel"; targetId: string }
++	| { type: "extension_ui_request"; id: string; method: "custom"; lines: string[]; fullscreen: boolean }
+ 	| {
+ 			type: "extension_ui_request";
+ 			id: string;
 --- a/packages/coding-agent/src/mcp/oauth-reauth.ts
 +++ b/packages/coding-agent/src/mcp/oauth-reauth.ts
 @@ -30,7 +30,9 @@
@@ -258,3 +295,107 @@
  			await this.reloadServers();
  
  			this.#showMessage(
+--- /dev/null
++++ b/packages/coding-agent/src/modes/rpc/rpc-custom-ui.ts
+@@ -0,0 +1,101 @@
++import { createRoot, effect, signal } from "@oh-my-pi/pi-tui";
++import { bubbleKey, bubblePaste } from "@oh-my-pi/pi-tui/dispatch";
++import { decodeInput } from "@oh-my-pi/pi-tui/driver/input/decoder";
++import { staticEnvironment } from "@oh-my-pi/pi-tui/term/paint";
++import { renderBlock } from "@oh-my-pi/pi-tui/term/render";
++import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
++import { isRecord, Snowflake } from "@oh-my-pi/pi-utils";
++import { getKeybindings } from "../../config/keybindings/keybindings";
++import type { ExtensionCustomFactory, ExtensionCustomOptions } from "../../extensibility/extensions";
++import { extensionOutput, extensionTheme, singleNode } from "../../ui/extensions/render-output";
++import type { PendingExtensionRequest } from "./rpc-mode";
++
++export async function showRpcCustom<T>(
++	factory: ExtensionCustomFactory<T>,
++	options: ExtensionCustomOptions | undefined,
++	pending: Map<string, PendingExtensionRequest>,
++	output: (frame: object) => void,
++): Promise<T> {
++	const id = Snowflake.next() as string;
++	const result = Promise.withResolvers<T>();
++	const revision = signal(0);
++	const size = signal({ columns: 80, rows: 24 });
++	let closed = false;
++	let published = false;
++	let dispose: (() => void) | undefined;
++	let deliver: ((bytes: string) => void) | undefined;
++
++	const finish = (settle: () => void) => {
++		if (closed) return;
++		closed = true;
++		options?.signal?.removeEventListener("abort", onAbort);
++		pending.delete(id);
++		if (published) output({ type: "extension_ui_request", id, method: "cancel", targetId: id });
++		try { dispose?.(); } finally { settle(); }
++	};
++	const fail = (error: unknown) => finish(() => result.reject(error));
++	const cancel = () => fail(new DOMException("Extension control cancelled", "AbortError"));
++	const onAbort = () => fail(options?.signal?.reason ?? new DOMException("Extension control aborted", "AbortError"));
++	const done = (value: T) => finish(() => result.resolve(value));
++
++	if (options?.signal?.aborted) {
++		onAbort();
++		return result.promise;
++	}
++	options?.signal?.addEventListener("abort", onAbort, { once: true });
++	pending.set(id, {
++		resolve(response) {
++			if ("cancelled" in response && response.cancelled) return cancel();
++			if (!("data" in response) || !isRecord(response.data)) return;
++			const { input, columns, rows } = response.data;
++			try {
++				if (typeof input === "string" && input.length <= 8192) {
++					deliver?.(input);
++					revision.set(revision.peek() + 1);
++				} else if (
++					typeof columns === "number" && Number.isInteger(columns) && columns >= 20 && columns <= 240 &&
++					typeof rows === "number" && Number.isInteger(rows) && rows >= 4 && rows <= 80
++				) {
++					size.set({ columns, rows });
++				}
++			} catch (error) { fail(error); }
++		},
++		reject: fail,
++	});
++
++	Promise.try(() => factory({
++		requestRender: () => revision.set(revision.peek() + 1),
++		size: () => size(),
++		suspend: async () => { throw new Error("Suspending the terminal is unavailable in this desktop control"); },
++	}, extensionTheme(currentTheme()), getKeybindings(), done)).then(view => {
++		if (closed) {
++			if (view && typeof view === "object" && "dispose" in view) view.dispose?.();
++			return;
++		}
++		createRoot(cleanup => {
++			dispose = cleanup;
++			const node = singleNode(extensionOutput(view, { revision, input: true, onError: fail }) ?? []);
++			const env = staticEnvironment(currentTheme(), { focus: node });
++			deliver = bytes => {
++				for (const input of decodeInput(bytes)) {
++					if (closed) break;
++					if (input.type === "key") bubbleKey([node], input.key);
++					else if (input.type === "paste") bubblePaste([node], input.paste);
++				}
++			};
++			effect(() => {
++				revision();
++				const { columns, rows } = size();
++				const lines = renderBlock(node, columns, { env, height: rows }).rows.slice(0, rows)
++					.map(line => line.slice(0, 2048));
++				if (closed) return;
++				published = true;
++				output({ type: "extension_ui_request", id, method: "custom", lines, fullscreen: options?.fullscreen === true });
++			});
++		});
++		if (options?.overlay && !closed) {
++			options.onHandle?.({ get closed() { return closed; }, close: cancel, isFocused: () => !closed });
++		}
++	}).catch(fail);
++	return result.promise;
++}

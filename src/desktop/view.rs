@@ -22,10 +22,14 @@ pub(super) enum SettingsPage {
 impl Desktop {
     pub(super) fn draw(&mut self, ui: &mut Ui) {
         self.validate_management_target();
+        let interactive_extension = self.extension_custom_window(ui.ctx());
         if let Some(page) = self.settings {
             self.settings_area(ui, page);
         } else {
             self.workbench(ui);
+        }
+        if interactive_extension {
+            return;
         }
         if let Some(id) = self.local.view.session.clone() {
             self.extension_dialog(ui.ctx(), &id);

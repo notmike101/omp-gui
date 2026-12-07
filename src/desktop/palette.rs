@@ -56,7 +56,8 @@ impl Desktop {
     }
 
     pub(super) fn palette_shortcuts(&mut self, ctx: &egui::Context) {
-        if self.form.is_some()
+        if self.active_custom_dialog().is_some()
+            || self.form.is_some()
             || self.shutdown.is_some()
             || self.engine_confirm.is_some()
             || self.discard_change.is_some()
