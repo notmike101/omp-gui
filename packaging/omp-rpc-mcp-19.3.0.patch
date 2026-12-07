@@ -5,7 +5,7 @@
  import { disposeLocalMcpHost } from "../../mcp/host/local";
  import type { MCPManager } from "../../mcp/manager";
 -import { reconnectMcpManagerServer } from "../../mcp/oauth-reauth";
-+import { findMcpServerForAuth, reauthorizeMcpServer, reconnectMcpManagerServer } from "../../mcp/oauth-reauth";
++import { clearStoredMcpOAuth, findMcpServerForAuth, reauthorizeMcpServer, reconnectMcpManagerServer } from "../../mcp/oauth-reauth";
 +import { cfgMcpEnableProjectConfig } from "../../mcp/settings";
  import type { RestoredQueuedMessage } from "../../session/agent-session-types";
  import { CACHE_WARMING_MODES } from "../../session/cache-warmer";
@@ -18,16 +18,17 @@
  		command.type === "handoff"
  	) {
  		const task = (async () => {
-@@ -1615,6 +1617,8 @@
+@@ -1615,6 +1617,9 @@
  			maxFrameBytes: MAX_RPC_FRAME_BYTES,
  			maxReassembledFrameBytes: MAX_RPC_REASSEMBLED_BYTES,
  			supportsBashExcludeFromContext: true,
 +			supportsMcpLifecycle: options.mcpManager !== undefined,
 +			supportsMcpOAuth: options.mcpManager !== undefined,
++			supportsMcpUnauth: options.mcpManager !== undefined,
  		}),
  	);
  	const output = (obj: RpcResponse | RpcExtensionUIRequest | object) => {
-@@ -2516,6 +2520,73 @@
+@@ -2516,6 +2521,91 @@
  			// State
  			// =================================================================
  
@@ -67,6 +68,24 @@
 +				return authorize();
 +			}
 +
++			case "mcp_unauth": {
++				const manager = options.mcpManager;
++				if (!manager) return error(id, command.type, "MCP manager is unavailable");
++				if (!isSessionSettled(session, goalTurnScheduled)) {
++					return error(id, command.type, "Wait for the session to settle", "session_busy");
++				}
++				const found = await findMcpServerForAuth(command.server, session.sessionManager.getCwd(), manager, {
++					enableProjectConfig: cfgMcpEnableProjectConfig.get(session.settings),
++				});
++				if (!found) return error(id, command.type, "Unknown MCP server");
++				const removed = await clearStoredMcpOAuth(command.server, found, session.modelRegistry.authStorage);
++				if (removed) {
++					await session.reloadMCPServers();
++					await emitAvailableCommandsUpdate();
++				}
++				return success(id, command.type, { server: command.server, removed });
++			}
++
 +			case "mcp_reload":
 +			case "mcp_reconnect": {
 +				const manager = options.mcpManager;
@@ -103,32 +122,139 @@
  				await goalController.settled();
 --- a/packages/coding-agent/src/modes/rpc/rpc-types.ts
 +++ b/packages/coding-agent/src/modes/rpc/rpc-types.ts
-@@ -69,6 +69,9 @@
+@@ -69,6 +69,10 @@
  
  	// State
  	| { id?: string; type: "get_state" }
 +	| { id?: string; type: "mcp_reload" }
 +	| { id?: string; type: "mcp_reconnect"; server: string }
 +	| { id?: string; type: "mcp_reauth"; server: string }
++	| { id?: string; type: "mcp_unauth"; server: string }
  	| { id?: string; type: "set_fast_mode"; enabled: boolean }
  	| { id?: string; type: "set_slow_mode"; enabled: boolean }
  	| {
-@@ -401,6 +404,8 @@
+@@ -401,6 +405,9 @@
  	maxReassembledFrameBytes: number;
  	/** `bash` accepts `excludeFromContext`; older runtimes omit this capability. Require exactly `true`. */
  	supportsBashExcludeFromContext?: boolean;
 +	supportsMcpLifecycle?: boolean;
 +	supportsMcpOAuth?: boolean;
++	supportsMcpUnauth?: boolean;
  }
  
  export interface RpcChunkFrame {
-@@ -486,6 +491,9 @@
+@@ -486,6 +493,10 @@
  
  	// State
  	| { id?: string; type: "response"; command: "get_state"; success: true; data: RpcSessionState }
 +	| { id?: string; type: "response"; command: "mcp_reload"; success: true; data: { connected: string[]; connecting: string[]; failed: string[] } }
 +	| { id?: string; type: "response"; command: "mcp_reconnect"; success: true; data: { server: string; tools: string[] } }
 +	| { id?: string; type: "response"; command: "mcp_reauth"; success: true; data: { server: string; connected: boolean } }
++	| { id?: string; type: "response"; command: "mcp_unauth"; success: true; data: { server: string; removed: boolean } }
  	| {
  			id?: string;
  			type: "response";
+--- a/packages/coding-agent/src/mcp/oauth-reauth.ts
++++ b/packages/coding-agent/src/mcp/oauth-reauth.ts
+@@ -30,7 +30,9 @@
+ import {
+ 	hasMcpAuthorizationHeader,
+ 	lookupMcpOAuthCredentialForServer,
++	mcpOAuthCredentialIdsForServerUrl,
+ 	removeManagedMcpOAuthCredential,
++	removeManagedMcpOAuthCredentials,
+ } from "./oauth-credentials";
+ import {
+ 	MCPOAuthClientIdRequiredError,
+@@ -909,3 +911,17 @@
+ 
+ 	return { config: updatedConfig, persisted: shouldPersist, oauth, credentialId: oauthResult.credentialId };
+ }
++
++
++/** Clear the profile binding and any explicit OAuth pointer without altering other auth methods. */
++export async function clearStoredMcpOAuth(name: string, found: FoundMcpServer, authStorage: AuthStorage): Promise<boolean> {
++	const { config } = found;
++	const explicit = config.auth?.type === "oauth" ? config.auth : undefined;
++	const ids = config.type === "http" || config.type === "sse"
++		? mcpOAuthCredentialIdsForServerUrl(config.url)
++		: [];
++	if (explicit) await removeManagedMcpOAuthCredential(authStorage, explicit.credentialId);
++	const removed = await removeManagedMcpOAuthCredentials(authStorage, ids);
++	if (explicit) await updateMCPServer(found.filePath, name, stripMcpOAuthAuth(config));
++	return !!explicit || removed;
++}
+--- a/packages/coding-agent/src/modes/controllers/mcp-command-controller.ts
++++ b/packages/coding-agent/src/modes/controllers/mcp-command-controller.ts
+@@ -18,6 +18,7 @@
+ 	resolveMCPTransformContext,
+ } from "../../mcp";
+ import {
++	clearStoredMcpOAuth,
+ 	findMcpServerForAuth,
+ 	MCPOAuthCancelledError,
+ 	persistMcpOAuthResult,
+@@ -25,7 +26,6 @@
+ 	raceAbortSignal,
+ 	reauthorizeMcpServer,
+ 	runMcpOAuthFlow,
+-	stripMcpOAuthAuth,
+ 	withTimeout,
+ 	type McpOAuthFlowPresentation,
+ 	type OAuthFlowResult,
+@@ -42,11 +42,6 @@
+ 	updateMCPServer,
+ 	validateServerName,
+ } from "../../mcp/config-writer";
+-import {
+-	mcpOAuthCredentialIdsForServerUrl,
+-	removeManagedMcpOAuthCredential,
+-	removeManagedMcpOAuthCredentials,
+-} from "../../mcp/oauth-credentials";
+ import type { MCPAuthChallenge, MCPConfigFile, MCPServerConfig, MCPServerConnection } from "../../mcp/types";
+ import { shortenPath } from "../../utils/render-utils";
+ import { copyToClipboard } from "../../utils/clipboard";
+@@ -1371,41 +1366,11 @@
+ 				return;
+ 			}
+ 
+-			const currentAuth = found.config.auth;
+-			const authStorage = this.ctx.session.modelRegistry.authStorage;
+-			if (currentAuth?.type === "oauth") {
+-				await removeManagedMcpOAuthCredential(authStorage, currentAuth.credentialId);
+-			}
+-			// Also drop this profile's url-keyed binding so the server is truly
+-			// signed out even when the config carries no auth block. Runtime
+-			// discovery expands `${...}` URL values before MCPManager looks up the
+-			// deterministic credential row, so unauth must clear that same key.
+-			let removedUrlKeyedCredential = false;
+-			if ((found.config.type === "http" || found.config.type === "sse") && found.config.url) {
+-				removedUrlKeyedCredential = await removeManagedMcpOAuthCredentials(
+-					authStorage,
+-					mcpOAuthCredentialIdsForServerUrl(found.config.url),
+-				);
+-			}
+-
+-			if (found.discovered && currentAuth?.type !== "oauth") {
+-				if (!removedUrlKeyedCredential) {
+-					this.#showMessage(
+-						["", currentTheme().fg("muted", `No stored OAuth auth to remove for "${name}".`), ""].join("\n"),
+-					);
+-					return;
+-				}
+-				await this.reloadServers();
+-				this.#showMessage(
+-					["", currentTheme().fg("success", `- Cleared auth for "${name}" (${found.scope} config)`), ""].join(
+-						"\n",
+-					),
+-				);
++			if (!(await clearStoredMcpOAuth(name, found, this.ctx.session.modelRegistry.authStorage))) {
++				this.#showMessage(currentTheme().fg("muted", `No stored OAuth auth to remove for "${name}".`));
+ 				return;
+ 			}
+ 
+-			const updated = stripMcpOAuthAuth(found.config);
+-			await updateMCPServer(found.filePath, name, updated);
+ 			await this.reloadServers();
+ 
+ 			this.#showMessage(

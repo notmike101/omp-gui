@@ -209,7 +209,9 @@ struct Live {
     supports_mcp_lifecycle: bool,
     mcp_lifecycle: Option<String>,
     supports_mcp_oauth: bool,
+    supports_mcp_unauth: bool,
     mcp_auth: Option<session::McpAuth>,
+    extension_presentation: crate::extension_presentation::ExtensionPresentation,
     view_history: Option<(String, std::time::Instant)>,
 }
 

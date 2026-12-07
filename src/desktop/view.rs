@@ -620,6 +620,10 @@ impl Desktop {
                     .transcripts
                     .get(&session.id)
                     .is_some_and(|t| t.mcp_lifecycle);
+                let unauth = self
+                    .transcripts
+                    .get(&session.id)
+                    .is_some_and(|t| t.mcp_unauth);
                 if lifecycle
                     && ui
                         .add_enabled(enabled, Button::new("Reload MCP configuration"))
@@ -632,8 +636,11 @@ impl Desktop {
                     ("Test connection...", "mcp_check", enabled && supports_check),
                     ("Reauthorize in browser...", "reauthorize", enabled),
                     ("Reconnect server...", "mcp_reconnect", enabled && lifecycle),
+                    ("Clear stored OAuth...", "mcp_unauth", enabled && unauth),
                 ] {
-                    if operation == "mcp_reconnect" && !lifecycle {
+                    if (operation == "mcp_reconnect" && !lifecycle)
+                        || (operation == "mcp_unauth" && !unauth)
+                    {
                         continue;
                     }
                     if ui.add_enabled(available, Button::new(label)).clicked() {
@@ -1180,6 +1187,9 @@ impl Desktop {
         let pending = self.pending.values().any(|(id, _)| id == session);
         let connected = self.hello.is_some() && !self.connecting;
         let transcript = self.transcripts.get(session);
+        if let Some(transcript) = transcript.filter(|_| connected && attached) {
+            extension_widgets(ui, transcript, false);
+        }
         let selected_model = transcript
             .and_then(|item| item.model.as_ref())
             .or(model)
@@ -1478,6 +1488,25 @@ impl Desktop {
                     },
                 );
             });
+        if let Some(transcript) = self
+            .transcripts
+            .get(session)
+            .filter(|_| connected && attached)
+        {
+            extension_widgets(ui, transcript, true);
+            if !transcript.extension_presentation.statuses.is_empty() {
+                ScrollArea::vertical()
+                    .id_salt("extension-statuses")
+                    .max_height(40.0)
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            for status in transcript.extension_presentation.statuses.values() {
+                                ui.weak(status);
+                            }
+                        });
+                    });
+            }
+        }
         if editor_focused {
             ui.painter().rect_stroke(
                 tray.response.rect,
@@ -2072,6 +2101,10 @@ impl Desktop {
                 operation: "mcp_reconnect",
                 ..
             } => "Reconnect MCP server",
+            Form::McpConnection {
+                operation: "mcp_unauth",
+                ..
+            } => "Clear stored MCP OAuth",
             Form::McpConnection { .. } => "Test MCP connection",
             Form::EditWorkspace(_) => "Edit workspace",
         };
@@ -2153,6 +2186,10 @@ impl Desktop {
                                 "Start authorization"
                             }
                             "mcp_reconnect" => "Reconnect",
+                            "mcp_unauth" => {
+                                ui.label("Remove the selected server's stored OAuth credentials from this OMP profile.");
+                                "Clear stored OAuth"
+                            }
                             _ => {
                                 ui.label("OMP opens a temporary connection and lists the available tools.");
                                 "Test connection"
@@ -2809,6 +2846,28 @@ pub(super) fn flat_row(
         button
     };
     ui.add(button)
+}
+
+fn extension_widgets(ui: &mut Ui, transcript: &super::transcript::Transcript, below: bool) {
+    let widgets = || {
+        transcript
+            .extension_presentation
+            .widgets
+            .values()
+            .filter(|widget| widget.below_editor == below)
+    };
+    if widgets().next().is_some() {
+        ScrollArea::vertical()
+            .id_salt(("extension-widgets", below))
+            .max_height(80.0)
+            .show(ui, |ui| {
+                for widget in widgets() {
+                    for line in &widget.lines {
+                        ui.monospace(line);
+                    }
+                }
+            });
+    }
 }
 
 pub(super) fn busy(status: &str) -> bool {

@@ -1,4 +1,5 @@
 pub mod engine;
+pub mod extension_presentation;
 pub mod host;
 pub mod install;
 mod management;

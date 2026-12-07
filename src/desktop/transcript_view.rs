@@ -127,7 +127,7 @@ impl Desktop {
             });
         }
         if let Some(result) = &transcript.mcp_result {
-            egui::CollapsingHeader::new("MCP connection check")
+            egui::CollapsingHeader::new("MCP connection result")
                 .id_salt((session, "mcp-check"))
                 .default_open(true)
                 .show_accessible(ui, |ui| {

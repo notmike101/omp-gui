@@ -9,7 +9,9 @@ pub(super) struct Transcript {
     pub attached: bool,
     pub mcp_lifecycle: bool,
     pub mcp_oauth: bool,
+    pub mcp_unauth: bool,
     pub mcp_auth_url: Option<String>,
+    pub extension_presentation: omp_gui::extension_presentation::ExtensionPresentation,
     pub detached: bool,
     pub messages: Vec<Message>,
     pub events: VecDeque<(u64, Value)>,
@@ -258,6 +260,16 @@ impl Transcript {
                     field(data, "server")
                 ));
                 self.mcp_reauth_command = None;
+            }
+            "mcp_unauth" => {
+                let server = field(data, "server");
+                self.mcp_result = Some(if data["removed"] == true {
+                    format!("Cleared stored OAuth for {server}.")
+                } else {
+                    format!("No stored OAuth to clear for {server}.")
+                });
+                self.mcp_reauth_command = None;
+                self.notice = None;
             }
             "mcp_reauth" => {
                 let server = field(data, "server");

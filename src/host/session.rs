@@ -246,7 +246,9 @@ pub(super) fn ensure_live(app: &App, host: &mut Host, session: &store::Session) 
             supports_mcp_lifecycle: false,
             mcp_lifecycle: None,
             supports_mcp_oauth: false,
+            supports_mcp_unauth: false,
             mcp_auth: None,
+            extension_presentation: Default::default(),
             view_history: None,
         },
     );
@@ -408,6 +410,7 @@ fn receive(host: &mut Host, id: &str, generation: Uuid, event: EngineEvent) {
             live.ready = true;
             live.supports_mcp_lifecycle = frame["supportsMcpLifecycle"] == true;
             live.supports_mcp_oauth = frame["supportsMcpOAuth"] == true;
+            live.supports_mcp_unauth = frame["supportsMcpUnauth"] == true;
             if frame["supportedProtocolVersions"]
                 .as_array()
                 .is_some_and(|versions| versions.iter().any(|version| version == 2))
@@ -508,7 +511,7 @@ fn receive(host: &mut Host, id: &str, generation: Uuid, event: EngineEvent) {
         "response"
             if matches!(
                 frame["command"].as_str(),
-                Some("mcp_reload" | "mcp_reconnect" | "mcp_reauth")
+                Some("mcp_reload" | "mcp_reconnect" | "mcp_reauth" | "mcp_unauth")
             ) && live.mcp_lifecycle.as_deref() == Some(frame_id) =>
         {
             live.mcp_lifecycle = None;
@@ -547,6 +550,7 @@ fn receive(host: &mut Host, id: &str, generation: Uuid, event: EngineEvent) {
             }
         }
         "extension_ui_request" if !frame_id.is_empty() => match frame["method"].as_str() {
+            Some("setStatus" | "setWidget") => live.extension_presentation.apply(&frame),
             Some("cancel") => {
                 live.pending.remove(frame_id);
             }
@@ -673,9 +677,11 @@ pub(super) async fn events(
     let local_auth = host.live.get(&id).filter(|_| remote.is_none());
     Ok(Json(json!({
         "mcp_oauth": local_auth.is_some_and(|live| live.supports_mcp_oauth),
+        "mcp_unauth": local_auth.is_some_and(|live| live.supports_mcp_unauth),
         "mcp_auth_url": local_auth.and_then(|live| live.mcp_auth.as_ref()?.url.as_deref()),
         "events":events, "cursor":cursor, "gap":gap || reset, "status":session.status, "epoch":app.epoch,
         "pending":pending, "attached":host.live.contains_key(&id),
+        "extension_presentation":host.live.get(&id).map(|live| &live.extension_presentation),
         "mcp_lifecycle":host.live.get(&id).is_some_and(|live| live.supports_mcp_lifecycle),
         "has_saved_history":session.omp_file.is_some(),
         "root_registered":session.root_registered,
@@ -749,7 +755,7 @@ pub(super) struct Action {
 
 fn rpc(action: &Action) -> Result<Value> {
     let allowed: &[&str] = match action.action.as_str() {
-        "mcp_check" | "mcp_reconnect" | "mcp_reauth" => &["server"],
+        "mcp_check" | "mcp_reconnect" | "mcp_reauth" | "mcp_unauth" => &["server"],
         "mcp_reload" => &[],
         "prompt" => &["message", "images", "streamingBehavior"],
         "steer" | "follow_up" => &["message", "images"],
@@ -805,12 +811,14 @@ fn rpc(action: &Action) -> Result<Value> {
             "Model search accepts up to 512 bytes and a limit between 1 and 1000",
         ));
     }
-    if matches!(action.action.as_str(), "mcp_reconnect" | "mcp_reauth")
-        && !action
-            .data
-            .get("server")
-            .and_then(Value::as_str)
-            .is_some_and(valid_mcp_server_name)
+    if matches!(
+        action.action.as_str(),
+        "mcp_reconnect" | "mcp_reauth" | "mcp_unauth"
+    ) && !action
+        .data
+        .get("server")
+        .and_then(Value::as_str)
+        .is_some_and(valid_mcp_server_name)
     {
         return Err(ApiError::bad("Enter a valid MCP server name"));
     }
@@ -909,10 +917,11 @@ pub(super) async fn action(
     Json(input): Json<Action>,
 ) -> Result<Json<Value>> {
     let authorizing = input.action == "mcp_reauth";
-    if authorizing && remote.is_some() {
+    let clearing_auth = input.action == "mcp_unauth";
+    if (authorizing || clearing_auth) && remote.is_some() {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
-            "Open MCP authorization on the workstation".into(),
+            "Manage MCP authorization on the workstation".into(),
         ));
     }
     let frame = rpc(&input)?;
@@ -1011,7 +1020,9 @@ pub(super) async fn action(
             "Open a settled OMP session before clearing the conversation",
         ));
     }
-    let lifecycle = authorizing || matches!(input.action.as_str(), "mcp_reload" | "mcp_reconnect");
+    let lifecycle = authorizing
+        || clearing_auth
+        || matches!(input.action.as_str(), "mcp_reload" | "mcp_reconnect");
     if !readonly
         && !ui
         && host.live.get(&id).is_some_and(|live| {
@@ -1029,6 +1040,8 @@ pub(super) async fn action(
             .filter(|live| {
                 if authorizing {
                     live.supports_mcp_oauth
+                } else if clearing_auth {
+                    live.supports_mcp_unauth
                 } else {
                     live.supports_mcp_lifecycle
                 }

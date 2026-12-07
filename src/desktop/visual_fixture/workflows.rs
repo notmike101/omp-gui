@@ -67,6 +67,35 @@ fn key(app: &mut Desktop, modifiers: Modifiers, key: Key) {
 }
 
 #[test]
+fn extension_widgets_surround_the_composer_and_clear_with_the_snapshot() {
+    let (mut app, _) = fixture(egui::Context::default(), "discussion", state::Theme::Light);
+    app.transcripts
+        .get_mut(SESSION)
+        .unwrap()
+        .extension_presentation = serde_json::from_value(json!({
+        "statuses":{"fixture":"Fixture status"},
+        "widgets":{
+            "above":{"lines":["Fixture above"],"below_editor":false},
+            "below":{"lines":["Fixture below"],"below_editor":true}
+        }
+    }))
+    .unwrap();
+    frame(&mut app, vec![]);
+    let out = frame(&mut app, vec![]);
+    let draft = &app.local.drafts[SESSION].text;
+    let composer = label(&out, draft).expect("composer draft").y;
+    assert!(label(&out, "Fixture above").unwrap().y < composer);
+    assert!(label(&out, "Fixture below").unwrap().y > composer);
+    assert!(label(&out, "Fixture status").is_some());
+    app.transcripts
+        .get_mut(SESSION)
+        .unwrap()
+        .extension_presentation = Default::default();
+    let out = frame(&mut app, vec![]);
+    assert!(label(&out, "Fixture above").is_none() && label(&out, "Fixture below").is_none());
+}
+
+#[test]
 fn mcp_oauth_opens_the_browser_only_after_a_click() {
     let (mut app, _requests) = fixture(egui::Context::default(), "discussion", state::Theme::Light);
     let fixture_url = "http://127.0.0.1:8123/authorize?state=fixture";

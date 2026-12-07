@@ -186,6 +186,20 @@ def windows_oauth(host, base, management, action, engine_reply, find_event, stat
             assert after["sessionId"] == before["sessionId"] and after["sessionFile"] == before["sessionFile"]
             assert any("protected_echo" in tool["name"] for tool in after["dumpTools"])
             assert "fixture-access-" not in json.dumps(host.request(base + "/events"))
+            assert host.request(base + "/events")["mcp_unauth"]
+            observations = (issuer.grants, issuer.lists)
+            assert engine_reply("mcp_unauth", {"server": server}) == {"server": server, "removed": True}
+            cleared = state()
+            assert cleared["sessionId"] == before["sessionId"] and cleared["sessionFile"] == before["sessionFile"]
+            assert not any("protected_echo" in tool["name"] for tool in cleared["dumpTools"])
+            assert any(TOOL_PREFIX in tool["name"] for tool in cleared["dumpTools"])
+            request_id = action("mcp_check", {"server": server})
+            anonymous = wait_for(lambda: find_event(lambda event: event.get("id") == request_id),
+                                 "credential is absent on the next probe")
+            assert anonymous["data"]["status"] == "authentication_failed", anonymous
+            assert (issuer.grants, issuer.lists) == observations
+            assert engine_reply("mcp_unauth", {"server": server}) == {"server": server, "removed": False}
+            print("Native OAuth removal cleared the credential, retained unrelated tools, and was idempotent", flush=True)
             assert host.request(management + "/config", {
                 "scope": "project", "kind": "mcp", "key": server, "confirmed": True, "value": None,
             }) == {"ok": True}
@@ -200,6 +214,10 @@ def run(host_exe, omp, root, model, live_lifecycle, oauth):
     home = root / "home"
     agent = home / "agent"
     agent.mkdir(parents=True)
+    extensions = agent / "extensions"
+    extensions.mkdir()
+    fixture_ui = Path(__file__).resolve().parent / "fixtures/omp/fixture-tui.ts"
+    (extensions / fixture_ui.name).write_bytes(fixture_ui.read_bytes())
     project = root / "workspace with spaces"
     project.mkdir()
     trace = root / "mcp-events.jsonl"
@@ -305,6 +323,23 @@ def run(host_exe, omp, root, model, live_lifecycle, oauth):
         assert all(method in methods(trace) for method in
                    ("initialize", "notifications/initialized", "tools/list"))
         print(f"OMP initialized and listed MCP tools; get_state exposed {tool}", flush=True)
+
+        action("prompt", {"message": "/fixture-presentation"})
+        def get_presentation():
+            return host.request(base + "/events?after=999999")["extension_presentation"]
+
+        presentation = wait_for(lambda: (p := get_presentation())["widgets"].get("fixture-below") and p,
+                                "extension presentation snapshot without journal events")
+        assert presentation["statuses"] == {"fixture-status": "Fixture status"}
+        assert presentation["widgets"] == {
+            "fixture-above": {"lines": ["Fixture above"], "below_editor": False},
+            "fixture-below": {"lines": ["Fixture below"], "below_editor": True},
+        }
+        action("prompt", {"message": "/fixture-presentation clear"})
+        wait_for(lambda: get_presentation() == {"statuses": {}, "widgets": {}},
+                 "extension clears its presentation by key")
+        wait_for(lambda: host.request(base + "/events")["status"] == "idle", "fixture extension settles")
+        print("OMP keyed extension widgets and status appeared in the host snapshot and then cleared", flush=True)
 
         starts = methods(trace).count("started")
         check_id = action("mcp_check", {"server": SERVER})
