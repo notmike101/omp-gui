@@ -154,6 +154,21 @@ fn plan_mode_routes_the_slash_command_and_requires_an_answer() {
         Request::Http { body: Some(body), .. } if body["action"] == "extension_ui_response"
             && body["data"]["data"] == json!({"action":"refine","feedback":"Add test coverage"})
     )));
+    // Note flow: a selection plus a note merges into the TUI feedback format.
+    app.plan_selection = Some("Synthetic plan".to_owned());
+    app.plan_note_draft = "Be explicit".to_owned();
+    let output = frame(&mut app, vec![]);
+    assert!(label(&output, "Add note").is_some());
+    click(&mut app, "Add note");
+    let output = frame(&mut app, vec![]);
+    assert!(label(&output, "Clear notes").is_some());
+    click(&mut app, "Refine plan");
+    // The first refine cleared the free-text box (dialog responses clear it),
+    // so only the note rides along here.
+    let feedback = "Refinement feedback on the plan:\n\n## Synthetic plan\n> \"Synthetic plan\"\n- Be explicit\n";
+    assert!(requests.try_iter().any(|request| matches!(request,
+        Request::Http { body: Some(body), .. } if body["data"]["data"] == json!({"action":"refine","feedback": feedback})
+    )));
 }
 
 #[test]

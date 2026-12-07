@@ -173,6 +173,12 @@ struct Desktop {
     /// plan text (id, original message, current text).
     plan_tier: (String, usize),
     plan_text: (String, String, String),
+    /// Plan review notes (the TUI review's annotations): (dialog id, list of
+    /// (quoted plan text, note)), the note draft being typed, and the last
+    /// selection in the plan editor.
+    plan_notes: (String, Vec<(String, String)>),
+    plan_note_draft: String,
+    plan_selection: Option<String>,
     dialog_form: dialogs::DialogForm,
     custom_dialog: extension_custom::CustomDialog,
     goal_dialog: Option<goals::GoalDialog>,
@@ -283,6 +289,9 @@ impl Desktop {
             dialog_value: (String::new(), String::new()),
             plan_tier: (String::new(), 0),
             plan_text: (String::new(), String::new(), String::new()),
+            plan_notes: (String::new(), Vec::new()),
+            plan_note_draft: String::new(),
+            plan_selection: None,
             dialog_form: dialogs::DialogForm::default(),
             custom_dialog: Default::default(),
             goal_dialog: None,

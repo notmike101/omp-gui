@@ -47,6 +47,6 @@ Covered natively. The Settings tab reads the full OMP settings registry (659 key
 1. `/hotkeys` — no desktop keybinding help UI; the only missing built-in command. The TUI opens a native hotkeys sheet (`ui/overlays/panels/hotkeys-sheet.tsx`).
 2. Agents hub per-agent model/prewalk/advisor editing — subagent observation is native; the TUI's per-agent configuration editor has no desktop equivalent.
 3. Paused-plan discard — the desktop plan toggle resumes a paused plan but does not expose the second-disable discard path; discard is available through the host API.
-4. Plan annotations — the TUI merges review annotations into refinement feedback; the desktop dialog offers inline editing only.
+4. Plan annotations — the desktop plan review dialog now supports notes on selected plan text (quote + note), and Refine/Save merge them into the TUI's feedback format (`Refinement feedback on the plan:` with `## section` / `> "quote"` / `- note` blocks). Still TUI-only: notes persisting across re-reviews (the TUI keeps per-path annotation state), removing plan sections from annotations, and line-anchored notes (desktop notes quote selected text instead).
 5. Session-name seeding — the TUI seeds the session name from the plan title (`humanizePlanTitle`); the desktop does not.
 6. Role-tier execution switching (applying the selected role's model after execution) is companion behavior kept for RPC parity; the TUI has no separate RPC concept for it.

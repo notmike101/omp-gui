@@ -1,8 +1,10 @@
 use std::path::Path;
 
 use eframe::egui::{
-    self, Align, Button, Key, Label, Layout, Panel, RichText, ScrollArea, TextEdit, Ui,
+    self, Align, Button, Key, Label, Layout, Panel, RichText, ScrollArea, TextBuffer as _,
+    TextEdit, Ui,
 };
+use regress::Regex;
 use serde_json::{Value, json};
 
 use super::{
@@ -2399,6 +2401,11 @@ impl Desktop {
                         if self.plan_text.0 != id {
                             self.plan_text = (id.to_owned(), message.to_owned(), message.to_owned());
                         }
+                    if self.plan_notes.0 != id {
+                        self.plan_notes = (id.to_owned(), Vec::new());
+                        self.plan_note_draft = String::new();
+                        self.plan_selection = None;
+                    }
                         let tiers = options["tiers"].as_array();
                         let tier_count = tiers.map_or(0, Vec::len);
                         if self.plan_tier.0 != id {
@@ -2440,15 +2447,63 @@ impl Desktop {
                             .is_some_and(|(tokens, window)| {
                                 window > 0 && tokens.saturating_mul(100) > window.saturating_mul(95)
                             });
-                        ScrollArea::vertical()
+                        let plan_out = ScrollArea::vertical()
                             .max_height(240.0)
                             .show(ui, |ui| {
-                                ui.add(
-                                    TextEdit::multiline(&mut self.plan_text.2)
-                                        .desired_rows(8)
-                                        .hint_text("Plan (editable)"),
-                                );
+                                TextEdit::multiline(&mut self.plan_text.2)
+                                    .desired_rows(8)
+                                    .hint_text("Plan (editable)")
+                                    .show(ui)
                             });
+                        // The editor reports its cursor range only while focused; keep the
+                        // last selection so the note controls survive the click onto them.
+                        if let Some(range) = plan_out.inner.cursor_range {
+                            let chars = range.as_sorted_char_range();
+                            self.plan_selection = (chars.start < chars.end)
+                                .then(|| self.plan_text.2.char_range(chars).to_owned());
+                        }
+                        // Plan notes (the TUI review's annotations): select plan text,
+                        // type a note, attach it; Refine merges notes into feedback.
+                        if let Some(selected) = self.plan_selection.clone() {
+                            ui.horizontal(|ui| {
+                                let quote: String = selected.chars().take(40).collect();
+                                let ellipsis =
+                                    if selected.chars().count() > 40 { "\u{2026}" } else { "" };
+                                ui.add(
+                                    TextEdit::singleline(&mut self.plan_note_draft)
+                                        .hint_text(format!("Note on \u{201C}{quote}{ellipsis}\u{201D}"))
+                                        .char_limit(512),
+                                );
+                                if ui
+                                    .add_enabled(!self.plan_note_draft.trim().is_empty(), Button::new("Add note"))
+                                    .clicked()
+                                {
+                                    self.plan_notes.1
+                                        .push((selected, self.plan_note_draft.trim().to_owned()));
+                                    self.plan_note_draft.clear();
+                                    self.plan_selection = None;
+                                }
+                            });
+                        }
+                        if !self.plan_notes.1.is_empty() {
+                            ui.horizontal_wrapped(|ui| {
+                                for (quote, note) in &self.plan_notes.1 {
+                                    let quote = quote_line(quote);
+                                    let preview: String = quote.chars().take(32).collect();
+                                    let ellipsis =
+                                        if quote.chars().count() > 32 { "\u{2026}" } else { "" };
+                                    ui.label(
+                                        RichText::new(format!("\u{201C}{preview}{ellipsis}\u{201D} \u{2014} {note}"))
+                                            .small()
+                                            .color(MUTED),
+                                    );
+                                }
+                                if ui.small_button("Clear notes").clicked() {
+                                    self.plan_notes.1.clear();
+                                    self.plan_selection = None;
+                                }
+                            });
+                        }
                         let edited = (self.plan_text.2 != self.plan_text.1).then(|| self.plan_text.2.clone());
                         let decision = |action: &str| {
                             let mut data = json!({"action": action});
@@ -2466,6 +2521,18 @@ impl Desktop {
                                 .hint_text("Refinement feedback")
                                 .char_limit(2048),
                         );
+                        // The TUI review carries annotations as structured feedback; merge
+                        // plan notes into the same format. Without notes, the plain
+                        // free-text box stays the feedback (unchanged behavior).
+                        let refine_feedback = if self.plan_notes.1.is_empty() {
+                            self.dialog_value.1.clone()
+                        } else {
+                            build_refinement_feedback(
+                                &self.plan_text.2,
+                                &self.plan_notes.1,
+                                &self.dialog_value.1,
+                            )
+                        };
                         ui.horizontal_wrapped(|ui| {
                             if ui
                                 .add_enabled(!over_context, egui::Button::new("Approve and keep context"))
@@ -2482,11 +2549,15 @@ impl Desktop {
                                 }
                             }
                             if ui
-                                .add_enabled(!self.dialog_value.1.trim().is_empty(), egui::Button::new("Refine plan"))
+                                .add_enabled(
+                                    !self.dialog_value.1.trim().is_empty()
+                                        || !self.plan_notes.1.is_empty(),
+                                    egui::Button::new("Refine plan"),
+                                )
                                 .clicked()
                             {
                                 let mut refine =
-                                    json!({"action":"refine","feedback":self.dialog_value.1});
+                                    json!({"action":"refine","feedback":refine_feedback.clone()});
                                 if let Some(content) = &edited {
                                     refine["content"] = json!(content);
                                 }
@@ -2503,7 +2574,7 @@ impl Desktop {
                             ui.add(TextEdit::singleline(&mut path).hint_text("Save path").char_limit(512));
                             if ui.add_enabled(!path.trim().is_empty(), egui::Button::new("Save")).clicked() {
                                 let mut save =
-                                    json!({"action":"save","path":path,"feedback":self.dialog_value.1});
+                                    json!({"action":"save","path":path,"feedback":refine_feedback.clone()});
                                 if let Some(content) = &edited {
                                     save["content"] = json!(content);
                                 }
@@ -3085,5 +3156,187 @@ fn mode_name(mode: &str) -> &str {
         "steer" => "Steer",
         "follow_up" => "Follow up",
         _ => "Prompt",
+    }
+}
+
+/// Whitespace-normalized one-line quote, rendered the way the TUI's `quoteLine` does.
+fn quote_line(quote: &str) -> String {
+    quote.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// One section of a plan's markdown: its title with inline markdown
+/// stripped, and its source range in the plan text.
+struct PlanSectionInfo {
+    title: String,
+    start: usize,
+    end: usize,
+}
+
+/// Split `text` into sections the way the TUI's `parsePlanSections` does: the
+/// preamble before the first heading, then one section per ATX heading that is
+/// not inside a code fence.
+fn plan_sections(text: &str) -> Vec<PlanSectionInfo> {
+    let heading_re = Regex::new(r"^(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$").expect("static pattern");
+    let fence_re = Regex::new(r"^ {0,3}(`{3,}|~{3,})(.*)$").expect("static pattern");
+    let mut heads: Vec<(usize, String)> = Vec::new();
+    let mut fence: Option<(char, usize)> = None;
+    let mut offset = 0usize;
+    for line in text.split('\n') {
+        let start = offset;
+        offset += line.len() + 1;
+        let run = fence_re.find(line);
+        if let Some((fchar, flen)) = fence {
+            if let Some(m) = run {
+                let marker = &line[m.group(1).unwrap()];
+                let rest = &line[m.group(2).unwrap()];
+                if marker.starts_with(fchar)
+                    && marker.chars().count() >= flen
+                    && rest.trim().is_empty()
+                {
+                    fence = None;
+                }
+            }
+            continue;
+        }
+        if let Some(m) = run {
+            let marker = &line[m.group(1).unwrap()];
+            fence = Some((
+                marker.chars().next().expect("non-empty marker"),
+                marker.chars().count(),
+            ));
+            continue;
+        }
+        if let Some(m) = heading_re.find(line) {
+            let title = &line[m.group(2).unwrap()];
+            heads.push((start, strip_inline_markdown(title)));
+        }
+    }
+    let mut sections = Vec::new();
+    let first = heads.first().map_or(text.len(), |(start, _)| *start);
+    if first > 0 {
+        sections.push(PlanSectionInfo {
+            title: String::new(),
+            start: 0,
+            end: first,
+        });
+    }
+    for (index, (start, title)) in heads.iter().enumerate() {
+        let end = heads.get(index + 1).map_or(text.len(), |(next, _)| *next);
+        sections.push(PlanSectionInfo {
+            title: title.clone(),
+            start: *start,
+            end,
+        });
+    }
+    sections
+}
+
+/// Collapse inline markdown emphasis, links and code syntax into readable
+/// text: a port of the TUI's `stripInlineMarkdown` with default options.
+fn strip_inline_markdown(text: &str) -> String {
+    let mut out = text.to_owned();
+    // Images first, so the link pass below cannot eat their `(url)` part.
+    for (pattern, replacement) in [
+        (r"!\[([^\]]*)\]\([^)]*\)", "$1"),
+        (r"\[([^\]]*)\]\([^)]*\)", "$1"),
+        (r"\[([^\]]*)\]\[[^\]]*\]", "$1"),
+        (r"<([^>\s]+)>", "$1"),
+        (r"`([^`]+)`", "$1"),
+        (r"(\*\*|__)(.+?)\1", "$2"),
+        (r"(\*|_)(.+?)\2", "$2"),
+        (r"~~(.+?)~~", "$1"),
+    ] {
+        out = Regex::new(pattern)
+            .expect("static pattern")
+            .replace_all(&out, replacement);
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Merge plan notes into refinement feedback in the TUI's review format: a
+/// header, then each annotated section's heading with its quoted target and
+/// note. Unanchored free-form feedback rides along as a preamble bullet.
+fn build_refinement_feedback(plan: &str, notes: &[(String, String)], feedback: &str) -> String {
+    let mut out = String::from("Refinement feedback on the plan:\n");
+    if !feedback.trim().is_empty() {
+        out.push_str(&format!("- {}\n", feedback.trim()));
+    }
+    if notes.is_empty() {
+        return out;
+    }
+    let sections = plan_sections(plan);
+    // Attribute each note to the section containing its quote (plan order);
+    // a quote no longer found in the plan falls back to the first section.
+    let mut attributed: Vec<Vec<&(String, String)>> = vec![Vec::new(); sections.len()];
+    for note in notes {
+        let at = plan.find(note.0.as_str()).unwrap_or(0);
+        let index = sections
+            .iter()
+            .position(|s| s.start <= at && at < s.end)
+            .unwrap_or(0);
+        attributed[index].push(note);
+    }
+    for (group, section) in attributed.into_iter().zip(&sections) {
+        if group.is_empty() {
+            continue;
+        }
+        let title = if section.title.is_empty() {
+            "Plan preamble"
+        } else {
+            section.title.as_str()
+        };
+        out.push_str(&format!("\n## {title}\n"));
+        for (quote, note) in group {
+            out.push_str(&format!("> \"{}\"\n", quote_line(quote)));
+            out.push_str(&format!("- {}\n", note));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refinement_feedback_merges_notes_in_tui_format() {
+        let plan = "# Goal\nDo the thing.\n\n## Steps\n1. First\n";
+        let notes = vec![
+            ("Do the thing.".to_owned(), "Be explicit".to_owned()),
+            ("Steps".to_owned(), "Add a rollback".to_owned()),
+        ];
+        assert_eq!(
+            build_refinement_feedback(plan, &notes, "tighten wording"),
+            "Refinement feedback on the plan:\n- tighten wording\n\n## Goal\n> \"Do the thing.\"\n- Be explicit\n\n## Steps\n> \"Steps\"\n- Add a rollback\n",
+        );
+    }
+
+    #[test]
+    fn notes_without_free_text_and_unfound_quote() {
+        assert_eq!(
+            build_refinement_feedback(
+                "preamble text\n",
+                &[("missing".to_owned(), "note".to_owned())],
+                "",
+            ),
+            "Refinement feedback on the plan:\n\n## Plan preamble\n> \"missing\"\n- note\n",
+        );
+    }
+
+    #[test]
+    fn fenced_headings_do_not_split_sections() {
+        let sections = plan_sections("# A\n```md\n## B\n```\nafter\n");
+        assert_eq!(sections.len(), 1);
+        assert_eq!(sections[0].title, "A");
+    }
+
+    #[test]
+    fn strip_inline_markdown_matches_tui_defaults() {
+        assert_eq!(
+            strip_inline_markdown("**Bold** and `code`"),
+            "Bold and code"
+        );
+        assert_eq!(strip_inline_markdown("[link](https://x)"), "link");
+        assert_eq!(strip_inline_markdown("  multi   space  "), "multi space");
     }
 }
