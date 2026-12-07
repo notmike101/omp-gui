@@ -1,6 +1,12 @@
 import { jsx, signal } from "@oh-my-pi/pi-tui";
 
 export default function (pi) {
+  let repeatSkillInvocations = 0;
+  pi.on("input", event => {
+    if (event.text === "synthetic repeat skill alias") {
+      return { text: `/skill:fixture-repeat hook invocation ${++repeatSkillInvocations}` };
+    }
+  });
   pi.registerCommand("fixture-presentation", {
     description: "Exercise keyed status and text widgets",
     async handler(args, ctx) {

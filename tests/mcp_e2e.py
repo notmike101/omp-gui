@@ -34,6 +34,8 @@ LOOP_COUNTED = "OMP repeat fixture: count"
 LOOP_GATED = "OMP repeat fixture: gate"
 LOOP_REARMED = "OMP repeat fixture: rearm"
 LOOP_DURATION = "OMP repeat fixture: duration"
+LOOP_SKILL = "OMP repeat fixture: expanded skill"
+LOOP_BUILTIN = "OMP repeat fixture: builtin command"
 GUIDED_OBJECTIVE = (
     "## Objective\nVerify the synthetic build.\n## Success criteria\nfixture-check exits 0.\n"
     "## Verification\nRun fixture-check.\n## Boundaries\nNo file edits.\n"
@@ -118,9 +120,14 @@ class EchoModel(http.server.BaseHTTPRequestHandler):
         )
         last_user = next((message["content"] for message in reversed(body["messages"])
                           if message["role"] == "user"), None)
-        looping = next((marker for marker in (LOOP_COUNTED, LOOP_GATED, LOOP_REARMED, LOOP_DURATION)
+        looping = next((marker for marker in (LOOP_COUNTED, LOOP_GATED, LOOP_REARMED, LOOP_DURATION,
+                                              LOOP_SKILL, LOOP_BUILTIN)
                         if marker in json.dumps(last_user)), None)
         if looping and (turns := getattr(self.server, "loop_turns", None)) is not None:
+            if looping == LOOP_BUILTIN:
+                assert "/force" not in json.dumps(last_user), last_user
+            if looping == LOOP_SKILL:
+                self.server.loop_skill_inputs.append(json.dumps(last_user))
             turns[looping] = turns.get(looping, 0) + 1
             if looping == LOOP_DURATION:
                 time.sleep(1.1)
@@ -327,6 +334,12 @@ def run(host_exe, omp, root, model, live_lifecycle, oauth, goals):
     agent.mkdir(parents=True)
     extensions = agent / "extensions"
     extensions.mkdir()
+    skill = agent / "skills" / "fixture-repeat"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text(
+        f"---\nname: fixture-repeat\ndescription: Synthetic skill for native repeat mode.\n---\n{LOOP_SKILL}\n",
+        encoding="utf-8",
+    )
     fixture_ui = Path(__file__).resolve().parent / "fixtures/omp/fixture-tui.ts"
     (extensions / fixture_ui.name).write_bytes(fixture_ui.read_bytes())
     project = root / "workspace with spaces"
@@ -392,10 +405,22 @@ def run(host_exe, omp, root, model, live_lifecycle, oauth, goals):
 
         session = host.request("/v1/sessions", {**ids, "name": "MCP fixture", "model": "fixture/fixture-model"})
         base = f"/v1/sessions/{session['id']}"
+        event_host = host
+        event_cursor = 0
+        events = []
 
         def find_event(predicate):
-            return next((item["event"] for item in host.request(base + "/events")["events"]
-                         if predicate(item["event"])), None)
+            nonlocal event_host, event_cursor
+            if event_host is not host:
+                event_host, event_cursor = host, 0
+                events.clear()
+            while True:
+                page = host.request(f"{base}/events?after={event_cursor}")
+                events.extend(item["event"] for item in page["events"])
+                event_cursor = page["cursor"]
+                match = next((event for event in events if predicate(event)), None)
+                if match is not None or not page["events"]:
+                    return match
 
         def action(kind, data=None):
             command_id = str(uuid.uuid4())
@@ -695,10 +720,28 @@ def run(host_exe, omp, root, model, live_lifecycle, oauth, goals):
                 }))
         if host.request(base + "/events").get("loop_supported"):
             model.loop_turns = {}
+            model.loop_skill_inputs = []
             assert engine_reply("loop", {"op": "toggle", "args": f"2 {LOOP_COUNTED}"})["status"] == "running"
             wait_for(lambda: model.loop_turns.get(LOOP_COUNTED) == 3, "initial turn and two repeat turns")
             wait_for(lambda: state()["loop"]["status"] == "disabled", "repeat count exhausted")
             assert model.loop_turns[LOOP_COUNTED] == 3
+            assert engine_reply("loop", {"op": "toggle", "args": "1 /skill:fixture-repeat"})["status"] == "running"
+            wait_for(lambda: model.loop_turns.get(LOOP_SKILL) == 2, "inline skill and its expanded repeat")
+            wait_for(lambda: state()["loop"]["status"] == "disabled", "skill repeat count exhausted")
+            assert engine_reply("loop", {"op": "toggle", "args": "1"})["status"] == "waiting"
+            action("prompt", {"message": "synthetic repeat skill alias"})
+            wait_for(lambda: model.loop_turns.get(LOOP_SKILL) == 4, "manual skill captured by armed loop")
+            wait_for(lambda: state()["loop"]["status"] == "disabled", "manual skill repeat count exhausted")
+            assert "hook invocation 1" in model.loop_skill_inputs[2]
+            assert "hook invocation 2" in model.loop_skill_inputs[3]
+            assert engine_reply("loop", {"op": "toggle", "args": f"1 /force:read {LOOP_BUILTIN}"})["status"] == "running"
+            wait_for(lambda: model.loop_turns.get(LOOP_BUILTIN) == 2, "builtin command forwards both prompt turns")
+            wait_for(lambda: state()["loop"]["status"] == "disabled", "builtin repeat count exhausted")
+            assert engine_reply("loop", {"op": "toggle", "args": "1 /session info"})["status"] == "paused"
+            engine_reply("loop", {"op": "disable"})
+            assert engine_reply("loop", {"op": "toggle", "args": "1 /fixture-presentation"})["status"] == "paused"
+            engine_reply("loop", {"op": "disable"})
+            action("prompt", {"message": "/fixture-presentation clear"})
             engine_reply("loop", {"op": "toggle", "args": f"--until 'exit 0' {LOOP_GATED}"})
             wait_for(lambda: state()["loop"]["status"] == "disabled", "successful condition ends the loop")
             assert model.loop_turns[LOOP_GATED] == 1
@@ -726,7 +769,8 @@ def run(host_exe, omp, root, model, live_lifecycle, oauth, goals):
             wait_for(lambda: model.loop_turns.get(LOOP_REARMED, 0) >= 2, "normal prompt resumes a paused loop")
             assert engine_reply("loop", {"op": "disable"})["status"] == "disabled"
             wait_for(lambda: host.request(base + "/events")["status"] == "idle", "disabled loop settles")
-            print("Native repeat loop applied a repeat count, shell stop condition, pause, rearm, and disable", flush=True)
+            assert not find_event(lambda event: event.get("type") == "prompt_result" and not event.get("id"))
+            print("Native repeat loop dispatched skills, input hooks and slash commands, and applied count, duration, shell gates, pause and rearm", flush=True)
         else:
             rejects(409, lambda: host.request(base + "/actions", {
                 "id": str(uuid.uuid4()), "action": "loop", "data": {"op": "toggle"},

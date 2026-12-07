@@ -52,7 +52,27 @@
  	RpcOpenSessionResult,
  	RpcRemoveQueuedMessageResult,
  	RpcResponse,
-@@ -508,6 +515,7 @@
+@@ -342,6 +349,7 @@
+ 	extensionUserMessageTracker: RpcExtensionUserMessageTracker;
+ 	images?: ImageContent[];
+ 	isCurrent?: () => boolean | Promise<boolean>;
++	onAdmitted?: () => void;
+ }): Promise<RpcSkillCommandResult | "cancelled" | null> {
+ 	const invocation = resolveRpcSkillInvocation(input.session, input.message);
+ 	if (!invocation) return null;
+@@ -362,7 +370,10 @@
+ 				invocation,
+ 				input.streamingBehavior ?? "steer",
+ 				built,
+-				onPromptAdmitted,
++				() => {
++					input.onAdmitted?.();
++					onPromptAdmitted();
++				},
+ 				input.images,
+ 			),
+ 		results: input.results,
+@@ -508,6 +519,7 @@
  		command.type === "dictation_start" ||
  		command.type === "follow_up" ||
  		command.type === "steer_subagent" ||
@@ -60,7 +80,7 @@
  		command.type === "handoff"
  	) {
  		const task = (async () => {
-@@ -1568,6 +1576,7 @@
+@@ -1568,6 +1580,7 @@
  	createDictationController?: RpcDictationControllerFactory;
  	/** The session's MCP manager, so `/mcp` builtins resolve and reconnect live servers. */
  	mcpManager?: MCPManager;
@@ -68,7 +88,7 @@
  }
  
  /**
-@@ -1615,6 +1624,13 @@
+@@ -1615,6 +1628,13 @@
  			maxFrameBytes: MAX_RPC_FRAME_BYTES,
  			maxReassembledFrameBytes: MAX_RPC_REASSEMBLED_BYTES,
  			supportsBashExcludeFromContext: true,
@@ -82,12 +102,33 @@
  		}),
  	);
  	const output = (obj: RpcResponse | RpcExtensionUIRequest | object) => {
-@@ -1643,11 +1659,12 @@
+@@ -1643,11 +1663,33 @@
  	const wordPredictor = new RpcWordPredictor();
  	const btw = new RpcBtwController(session, output);
  	// A continuation abandoned while waiting leaves nothing to end the activity stretch: re-check settlement.
 -	const goalController = new RpcGoalController(session, () => void settleWatcher.check());
-+	const loopController = new RpcLoopController(session, output, () => void settleWatcher.check());
++	const loopController = new RpcLoopController(
++		session,
++		output,
++		() => void settleWatcher.check(),
++		async (message, input) => {
++			const command: Extract<RpcCommand, { type: "prompt" }> = {
++				type: "prompt",
++				message,
++				images: input.images,
++				streamingBehavior: input.initial ? "followUp" : undefined,
++			};
++			inputGate.accept(command);
++			const ticket = promptResults.begin(undefined, true);
++			try {
++				const outcome = await dispatchOrderedUserInput(command, ticket, input);
++				if (outcome === "local" || outcome === "cancelled") promptResults.discard(ticket);
++			} catch (error) {
++				promptResults.discard(ticket);
++				throw error;
++			}
++		},
++	);
 +	const goalController = new RpcGoalController(session, () => void settleWatcher.check(), () => !loopController.enabled);
  	// A scheduled or held goal turn will start a turn: every settle report treats it as busy,
  	// and any report of "not settled" for that reason is later closed by `session_settled`.
@@ -97,7 +138,7 @@
  		() => settleWatcher,
  	);
  	const settleWatcher = new RpcSessionSettleWatcher(session, output, goalTurnScheduled);
-@@ -1696,6 +1713,7 @@
+@@ -1696,6 +1738,7 @@
  			return await change();
  		} finally {
  			sessionChangesInProgress--;
@@ -105,7 +146,7 @@
  		}
  	};
  	const subagentRegistry = subagentEventBus ? new RpcSubagentRegistry(subagentEventBus, output) : undefined;
-@@ -1844,9 +1862,12 @@
+@@ -1844,9 +1887,12 @@
  			} as RpcExtensionUIRequest);
  		}
  
@@ -121,7 +162,7 @@
  		}
  
  		pasteToEditor(text: string): void {
-@@ -1982,6 +2003,7 @@
+@@ -1982,6 +2028,7 @@
  		},
  		onShutdown: () => {
  			shutdownState.requested = true;
@@ -129,7 +170,7 @@
  			dictationBridge.dispose();
  		},
  		trackAgentInvokingMessage: task => {
-@@ -1994,6 +2016,7 @@
+@@ -1994,6 +2041,7 @@
  	// Output all agent events as JSON; prompt results follow the frame that settled them.
  	session.subscribe(event => {
  		sessionEvents.forward(event);
@@ -137,37 +178,91 @@
  		// Before the prompt-result and settle reports: a goal continuation decided at this
  		// agent_end is scheduled (and reported as pending) before either reads settlement.
  		goalController.observe(event);
-@@ -2117,11 +2140,15 @@
+@@ -2098,11 +2146,21 @@
+ 	const dispatchOrderedUserInput = (
+ 		command: OrderedUserInput,
+ 		ticket: RpcPromptTicket | undefined,
++		loopInput?: { signal: AbortSignal; onAdmitted: () => void; onError: (error: Error) => void },
+ 	): Promise<OrderedInputOutcome> =>
+ 		inputGate.enqueue(async () => {
+ 			const sessionId = session.sessionId;
+ 			const isCurrent = async () =>
+-				(await isCurrentInput(command)) && !shutdownState.requested && session.sessionId === sessionId;
++				(await isCurrentInput(command)) &&
++				!loopInput?.signal.aborted &&
++				!shutdownState.requested &&
++				session.sessionId === sessionId;
++			const onAdmitted =
++				loopInput?.onAdmitted ??
++				(() => {
++					if (command.type === "prompt" && command.captureLoop) loopController.capture(command.message);
++				});
++			const onError = loopInput?.onError ?? onPromptError(command.id, command.type);
+ 			if (!(await isCurrent())) return "cancelled";
+ 			let text = command.message;
+ 			let images = command.images;
+@@ -2117,11 +2175,15 @@
  			if (!(await isCurrent())) return "cancelled";
  			if (!text.trim() && !images?.length) return "local";
  			if (command.type === "steer") {
 -				await session.steer(text, images);
 +				await session.steer(text, images, { onPromptQueued: () => {
-+					if (command.captureLoop) loopController.capture(text);
++					if (command.captureLoop) loopController.capture(command.message);
 +				} });
  				return "admitted";
  			}
  			if (command.type === "follow_up") {
 -				await session.followUp(text, images);
 +				await session.followUp(text, images, { onPromptQueued: () => {
-+					if (command.captureLoop) loopController.capture(text);
++					if (command.captureLoop) loopController.capture(command.message);
 +				} });
  				return "admitted";
  			}
  			if (command.type === "prompt") {
-@@ -2207,7 +2234,10 @@
+@@ -2132,7 +2194,8 @@
+ 					message: text,
+ 					streamingBehavior: command.streamingBehavior,
+ 					results: promptResults,
+-					onError: onPromptError(command.id, "prompt"),
++					onError,
++					onAdmitted,
+ 					extensionUserMessageTracker,
+ 					images,
+ 					isCurrent,
+@@ -2164,7 +2227,7 @@
+ 								return state;
+ 							}
+ 						: undefined,
+-					signal: builtinAbort.signal,
++					signal: loopInput ? AbortSignal.any([builtinAbort.signal, loopInput.signal]) : builtinAbort.signal,
+ 					runCommandInBackground: task => {
+ 						backgroundedBuiltin = true;
+ 						shutdownCoordinator.track(task().finally(() => builtinCommandAborts.delete(builtinAbort)));
+@@ -2201,16 +2264,21 @@
+ 				}
+ 			}
+ 			if (!(await isCurrent()) || !ticket) return "cancelled";
++			const extensionCommand = text.startsWith("/") && runner?.getCommand(text.slice(1).split(" ", 1)[0]!);
+ 			await watchAndReportPromptResult({
+ 				ticket,
+ 				startPrompt: onPromptAdmitted =>
  					session.prompt(text, {
  						images,
  						...(command.type === "prompt" ? { streamingBehavior: command.streamingBehavior } : {}),
 -						onPromptAdmitted,
++						throwOnDrop: loopInput !== undefined,
 +						onPromptAdmitted: () => {
-+							if (command.type === "prompt" && command.captureLoop) loopController.capture(text);
++							if (!extensionCommand) onAdmitted();
 +							onPromptAdmitted();
 +						},
  					}),
  				results: promptResults,
- 				onError: onPromptError(command.id, command.type),
-@@ -2293,6 +2323,7 @@
+-				onError: onPromptError(command.id, command.type),
++				onError,
+ 				extensionUserMessageTracker,
+ 			});
+ 			return "admitted";
+@@ -2293,6 +2361,7 @@
  			}
  
  			case "abort": {
@@ -175,7 +270,7 @@
  				goalController.stopForHostAbort();
  				abortBuiltinCommands("RPC command aborted by host");
  				await session.abort({ reason: USER_INTERRUPT_LABEL });
-@@ -2300,6 +2331,7 @@
+@@ -2300,6 +2369,7 @@
  			}
  
  			case "abort_and_restore_queue": {
@@ -183,7 +278,7 @@
  				// Mirrors the TUI Esc restore: withdraw queued user input (including input the run
  				// dequeued but never recorded) before aborting, so neither the aborted turn nor
  				// abort()'s stranded-queue drain can run it.
-@@ -2340,6 +2372,7 @@
+@@ -2340,6 +2410,7 @@
  			}
  
  			case "abort_and_prompt": {
@@ -191,7 +286,7 @@
  				goalController.stopForHostAbort();
  				abortBuiltinCommands("RPC command aborted by host");
  				await session.abort({ reason: USER_INTERRUPT_LABEL });
-@@ -2515,6 +2548,91 @@
+@@ -2515,6 +2586,91 @@
  			// =================================================================
  			// State
  			// =================================================================
@@ -283,7 +378,7 @@
  
  			case "get_state": {
  				// A goal exit triggered by the last turn restores tools asynchronously; report after it.
-@@ -2560,6 +2678,7 @@
+@@ -2560,6 +2716,7 @@
  						examples: tool.examples,
  					})),
  					contextUsage: session.getContextUsage(),
@@ -291,7 +386,7 @@
  					goal: session.getGoalModeState() ?? null,
  				};
  				return success(id, "get_state", state);
-@@ -2586,6 +2705,19 @@
+@@ -2586,6 +2743,19 @@
  					return error(id, "set_slow_mode", "Slow mode is unavailable for the current model.");
  				}
  				return success(id, "set_slow_mode", { enabled: session.isSlowModeEnabled() });
@@ -311,7 +406,7 @@
  			}
  
  			case "goal": {
-@@ -2932,7 +3064,9 @@
+@@ -2932,7 +3102,9 @@
  				// A resumed session's persisted subagents count toward its credits from the first call.
  				await session.hydratePersistedSubagents();
  				const stats = session.getSessionStats();
@@ -322,7 +417,7 @@
  			}
  
  			case "get_session_lease": {
-@@ -3224,6 +3358,7 @@
+@@ -3224,6 +3396,7 @@
  	heldFrames = undefined;
  	for (const parsed of held) inputDispatcher.dispatch(parsed);
  	await inputRead;
@@ -966,7 +1061,7 @@
  		if (session.getPlanModeState()?.enabled) return false;
 --- /dev/null
 +++ b/packages/coding-agent/src/modes/rpc/rpc-loop.ts
-@@ -0,0 +1,211 @@
+@@ -0,0 +1,256 @@
 +import type { ImageContent } from "@oh-my-pi/pi-ai";
 +import type { AgentSession, AgentSessionEvent } from "../../session/agent-session";
 +import { evaluateLoopCondition } from "../loop-condition";
@@ -990,17 +1085,35 @@
 +	paused: boolean;
 +};
 +
++type SubmitLoopPrompt = (
++	text: string,
++	options: {
++		images?: ImageContent[];
++		signal: AbortSignal;
++		initial: boolean;
++		onAdmitted: () => void;
++		onError: (error: Error) => void;
++	},
++) => Promise<void>;
++
 +export class RpcLoopController {
 +	#loop?: Loop;
 +	#scheduled?: AbortController;
 +	readonly #session: AgentSession;
 +	readonly #output: (frame: object) => void;
 +	readonly #settle: () => void;
++	readonly #submitPrompt: SubmitLoopPrompt;
 +
-+	constructor(session: AgentSession, output: (frame: object) => void, settle: () => void) {
++	constructor(
++		session: AgentSession,
++		output: (frame: object) => void,
++		settle: () => void,
++		submitPrompt: SubmitLoopPrompt,
++	) {
 +		this.#session = session;
 +		this.#output = output;
 +		this.#settle = settle;
++		this.#submitPrompt = submitPrompt;
 +	}
 +
 +	get enabled(): boolean {
@@ -1074,21 +1187,49 @@
 +		this.#loop = loop;
 +		this.#emit();
 +		if (parsed.prompt) {
-+			const text = parsed.prompt;
-+			const admitted = Promise.withResolvers<void>();
-+			const turn = session.prompt(text, {
++			const controller = new AbortController();
++			this.#scheduled = controller;
++			await this.#submit(loop, parsed.prompt, controller, true, images);
++		}
++	}
++
++	async #submit(
++		loop: Loop,
++		text: string,
++		controller: AbortController,
++		initial = false,
++		images?: ImageContent[],
++	): Promise<void> {
++		const current = () => this.#loop === loop && this.enabled && !controller.signal.aborted;
++		let admitted = false;
++		const onError = (error: Error) => {
++			if (current() && (this.#scheduled === controller || (admitted && loop.prompt === text))) {
++				this.disable(error.message);
++			}
++		};
++		try {
++			await this.#submitPrompt(text, {
 +				images,
-+				streamingBehavior: "followUp",
-+				throwOnDrop: true,
-+				onPromptAdmitted: () => {
-+					if (this.#loop === loop && !loop.paused) this.capture(text);
-+					admitted.resolve();
++				signal: controller.signal,
++				initial,
++				onAdmitted: () => {
++					if (!current() || this.#scheduled !== controller) return;
++					admitted = true;
++					this.#scheduled = undefined;
++					if (initial) {
++						loop.prompt = text;
++						this.#emit();
++					}
 +				},
++				onError,
 +			});
-+			void turn.catch(error => {
-+				if (this.#loop === loop) this.disable(error instanceof Error ? error.message : String(error));
-+			});
-+			await Promise.race([turn, admitted.promise]);
++			if (!admitted && current() && this.#scheduled === controller) {
++				// A locally consumed command may have started independent background work.
++				this.#scheduled = undefined;
++				this.pause();
++			}
++		} catch (error) {
++			onError(error instanceof Error ? error : new Error(String(error)));
 +		}
 +	}
 +
@@ -1174,8 +1315,7 @@
 +			this.disable("Loop time limit reached. Loop mode disabled.");
 +			return;
 +		}
-+		this.#scheduled = undefined; // The new turn owns its own continuation.
-+		await session.prompt(text, { throwOnDrop: true });
++		await this.#submit(loop, text, controller);
 +	}
 +}
 --- a/packages/coding-agent/src/modes/rpc/wire/commands.ts
@@ -4641,3 +4781,32 @@
  			console.log(chalk.green(`${currentTheme().symbols.symbol("status.success")} Deleted ${key}`));
  			break;
  		}
+--- a/packages/coding-agent/src/modes/rpc/rpc-prompt-results.ts
++++ b/packages/coding-agent/src/modes/rpc/rpc-prompt-results.ts
+@@ -22,6 +22,7 @@
+ /** A prompt accepted by RPC mode whose `prompt_result` is still owed; see {@link RpcPromptResults.begin}. */
+ export interface RpcPromptTicket {
+ 	readonly id: string | undefined;
++	readonly silent?: boolean;
+ }
+ 
+ interface RunOutcome {
+@@ -86,8 +87,8 @@
+ 	}
+ 
+ 	/** Open a ticket before the prompt starts any work. Close it with exactly one report or {@link discard}. */
+-	begin(id: string | undefined): RpcPromptTicket {
+-		const ticket: RpcPromptTicket = { id };
++	begin(id: string | undefined, silent = false): RpcPromptTicket {
++		const ticket: RpcPromptTicket = silent ? { id, silent: true } : { id };
+ 		this.#open.set(ticket, {
+ 			startsAtBegin: this.#agentStarts,
+ 			refusalAtBegin: this.#costCapRefusal?.(),
+@@ -177,6 +178,7 @@
+ 
+ 	#report(ticket: RpcPromptTicket, agentInvoked: boolean, outcome: RunOutcome): void {
+ 		if (!this.#open.delete(ticket)) return;
++		if (ticket.silent) return;
+ 		// A prompt command's response is written after the handler's remaining
+ 		// microtasks; deferring to the next macrotask keeps every prompt_result
+ 		// behind the response for the same id and lets queue drains land before
