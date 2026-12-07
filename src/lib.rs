@@ -2,7 +2,7 @@ pub mod engine;
 pub mod host;
 pub mod install;
 mod management;
-pub use management::local_profile_settings;
+pub use management::{local_profile_settings, valid_mcp_server_name};
 pub mod providers;
 pub mod remote;
 pub mod terminal;

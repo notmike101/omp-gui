@@ -83,9 +83,10 @@ enum Form {
         session: String,
         name: String,
     },
-    McpCheck {
+    McpConnection {
         session: String,
         server: String,
+        reauthorize: bool,
     },
     EditWorkspace(api::Workspace),
 }

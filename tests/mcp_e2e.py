@@ -243,6 +243,17 @@ def run(host_exe, omp, root, model):
         assert methods(trace).count("started") == starts + 1
         print("OMP /mcp help returned command output without invoking the model", flush=True)
 
+        for message, expected in (
+            ("/mcp list", SERVER),
+            ("/mcp reauth fixture-missing", 'Server "fixture-missing" not found'),
+        ):
+            request_id = action("prompt", {"message": message})
+            result = wait_for(lambda: find_event(lambda event: event.get("id") == request_id), message)
+            assert result["success"] and result["data"]["agentInvoked"] is False
+            wait_for(lambda: find_event(lambda event: event["type"] == "command_output"
+                                       and expected in event.get("text", "")), f"output for {message}")
+        print("RPC listed the MCP server and rejected reauthorization of an unknown server", flush=True)
+
         prompt_id = action("prompt", {"message": PROMPT})
         wait_for(lambda: find_event(lambda event: event.get("type") == "agent_end"
                                    and "Fixture echo verified." in json.dumps(event)),

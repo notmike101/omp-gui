@@ -822,7 +822,7 @@ fn identifier(text: &str) -> bool {
 }
 
 // OMP's config writer accepts colon-delimited namespaces and single spaces in names.
-pub(crate) fn valid_mcp_server_name(text: &str) -> bool {
+pub fn valid_mcp_server_name(text: &str) -> bool {
     text.len() <= 100
         && text.split(' ').all(|part| {
             !part.is_empty()
