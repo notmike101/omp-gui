@@ -17,6 +17,7 @@ mod subagents;
 mod terminal;
 mod transcript;
 mod transcript_view;
+mod usage;
 mod view;
 mod worktrees;
 
@@ -166,6 +167,7 @@ struct Desktop {
     dialog_form: dialogs::DialogForm,
     custom_dialog: extension_custom::CustomDialog,
     goal_dialog: Option<goals::GoalDialog>,
+    session_usage: Option<usage::SessionUsage>,
 }
 
 impl Desktop {
@@ -273,6 +275,7 @@ impl Desktop {
             dialog_form: dialogs::DialogForm::default(),
             custom_dialog: Default::default(),
             goal_dialog: None,
+            session_usage: None,
         }
     }
 
@@ -731,6 +734,9 @@ impl Desktop {
                         if let Some(picker) = &mut self.model_picker {
                             picker.event(&session, &event.event);
                         }
+                        if let Some(usage) = &mut self.session_usage {
+                            usage.event(&session, &event.event);
+                        }
                         settled |= event.event["type"] == "session_settled";
                         transcript.detached |=
                             !page.attached && event.event["type"] == "host_detached";
@@ -743,6 +749,11 @@ impl Desktop {
                         history_events.push(event.event.clone());
                     }
                     transcript.apply(event.seq, event.event);
+                }
+                if (page.gap || epoch_changed || !page.attached)
+                    && let Some(usage) = &mut self.session_usage
+                {
+                    usage.lost_events(&session);
                 }
                 let detached = transcript.detached
                     || page.root_registered == Some(false)
@@ -788,6 +799,10 @@ impl Desktop {
                     Err(error)
                         if self.history_http_error(&session, &id, &error)
                             || self.subagents.http_error(&session, &id, &error)
+                            || self
+                                .session_usage
+                                .as_mut()
+                                .is_some_and(|usage| usage.failed(&session, &id, &error))
                             || self
                                 .model_picker
                                 .as_mut()

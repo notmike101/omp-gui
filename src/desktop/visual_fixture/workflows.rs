@@ -87,6 +87,51 @@ fn native_goal_pause_uses_the_session_action_and_preserves_the_draft() {
 }
 
 #[test]
+fn session_usage_reads_the_current_engine_and_preserves_the_composer() {
+    let (mut app, requests) = fixture(egui::Context::default(), "discussion", state::Theme::Light);
+    let draft = app.local.drafts[SESSION].clone();
+    frame(&mut app, vec![]);
+    key(&mut app, Modifiers::CTRL, Key::K);
+    frame(&mut app, vec![Event::Text("Session usage".into())]);
+    key(&mut app, Modifiers::NONE, Key::Enter);
+    let request_id = requests
+        .try_iter()
+        .find_map(|request| match request {
+            Request::Http {
+                body: Some(body), ..
+            } if body["action"] == "get_session_stats" => body["id"].as_str().map(str::to_owned),
+            _ => None,
+        })
+        .expect("native session statistics request");
+    let mut response = json!({
+        "id":"old-request","type":"response","command":"get_session_stats","success":true,
+        "data":{"sessionId":"fixture-session","tokens":{"input":1234,"output":567},"cost":0.0123}
+    });
+    let replay = |app: &mut Desktop, seq, event| {
+        app.apply_reply(
+            Reply::Events(SESSION.into()),
+            Ok(json!({
+                "events":[{"seq":seq,"event":event}], "cursor":seq, "gap":false,
+                "status":"idle","epoch":"fixture","pending":[],"attached":true
+            })),
+        )
+        .unwrap();
+    };
+    replay(&mut app, 5, response.clone());
+    assert!(label(&frame(&mut app, vec![]), "Loading usage…").is_some());
+    response["id"] = json!(request_id);
+    replay(&mut app, 6, response);
+    frame(&mut app, vec![]);
+    let usage = frame(&mut app, vec![]);
+    for name in ["fixture-session", "1234", "567", "0.0123"] {
+        assert!(label(&usage, name).is_some(), "{name} is missing");
+    }
+    click(&mut app, "Close");
+    assert!(app.session_usage.is_none());
+    assert_eq!(app.local.drafts[SESSION], draft);
+}
+
+#[test]
 fn guided_goal_returns_to_the_composer_without_consuming_the_draft() {
     let (mut app, requests) = fixture(egui::Context::default(), "discussion", state::Theme::Light);
     let draft = app.local.drafts[SESSION].text.clone();

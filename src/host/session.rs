@@ -991,7 +991,7 @@ pub(super) async fn action(
         input.action.starts_with("get_") || (input.action == "goal" && frame["op"] == "get");
     if matches!(
         input.action.as_str(),
-        "get_messages" | "get_messages_page" | "goal"
+        "get_messages" | "get_messages_page" | "get_session_stats" | "goal"
     ) && !host.live.contains_key(&id)
     {
         return Err(ApiError::conflict(

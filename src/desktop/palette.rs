@@ -21,6 +21,7 @@ enum Command {
     SearchFiles,
     History,
     Review,
+    Usage(String),
 }
 
 impl Desktop {
@@ -57,6 +58,7 @@ impl Desktop {
 
     pub(super) fn palette_shortcuts(&mut self, ctx: &egui::Context) {
         if self.active_custom_dialog().is_some()
+            || self.session_usage.is_some()
             || self.form.is_some()
             || self.shutdown.is_some()
             || self.engine_confirm.is_some()
@@ -120,6 +122,15 @@ impl Desktop {
                 "Find in transcript".to_owned(),
                 String::new(),
                 Command::Find,
+            ));
+        }
+        if let Some(session) = &self.local.view.session
+            && self.transcripts.get(session).is_some_and(|t| t.attached)
+        {
+            all.push((
+                "Session usage".into(),
+                "OMP session statistics".into(),
+                Command::Usage(session.clone()),
             ));
         }
 
@@ -242,6 +253,7 @@ impl Desktop {
                     });
                 }
                 Command::Find => self.open_find(),
+                Command::Usage(session) => self.open_session_usage(&session),
                 Command::SearchFiles => {
                     self.local.view.side_tab = SideTab::Files;
                     self.local.view.side_open = true;

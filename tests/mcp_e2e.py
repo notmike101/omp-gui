@@ -159,6 +159,10 @@ class EchoModel(http.server.BaseHTTPRequestHandler):
             event = {"id": "fixture-model-reply", "object": "chat.completion.chunk",
                      "created": 1, "model": "fixture-model", "choices": [choice]}
             self.wfile.write(f"data: {json.dumps(event)}\n\n".encode())
+        if session_turn:
+            usage = {**event, "choices": [], "usage": {"prompt_tokens": 300, "completion_tokens": 42,
+                                                       "total_tokens": 342}}
+            self.wfile.write(f"data: {json.dumps(usage)}\n\n".encode())
         self.wfile.write(b"data: [DONE]\n\n")
 
 
@@ -530,6 +534,11 @@ def run(host_exe, omp, root, model, live_lifecycle, oauth, goals):
                                    and event.get("toolCallId") == call["id"])
             assert execution["toolName"] == call["name"]
         print("One real tools/call completed and the synthetic model verified the echo", flush=True)
+        stats = engine_reply("get_session_stats", {})
+        assert stats["sessionId"] == state()["sessionId"]
+        assert stats["userMessages"] >= 1 and stats["toolCalls"] >= 1 and stats["toolResults"] >= 1
+        assert stats["tokens"]["input"] >= 300 and stats["tokens"]["output"] >= 42, stats["tokens"]
+        print("Session usage reads saved counts and model-reported token totals from OMP", flush=True)
         assert host.request(base + "/events")["mcp_lifecycle"] is live_lifecycle
         if live_lifecycle:
             before = state()
@@ -583,6 +592,10 @@ def run(host_exe, omp, root, model, live_lifecycle, oauth, goals):
                     "id": str(uuid.uuid4()), "action": "goal", "data": {"op": "guide"},
                 }))
         assert host.request(base + "/detach", {})["detached"]
+        rejects(409, lambda: host.request(base + "/actions", {
+            "id": str(uuid.uuid4()), "action": "get_session_stats", "data": {},
+        }))
+        assert not host.request(base + "/events")["attached"]
         terminal_lifecycle(host, session, trace, Path(source["path"]), route)
 
         # Reopen through the ordinary host action, then clear this saved conversation.
