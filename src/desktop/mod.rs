@@ -1,8 +1,13 @@
+mod agents;
 mod api;
 mod dialogs;
+mod extension_custom;
 mod file_search;
+mod goals;
 mod history;
+mod hotkeys;
 mod management;
+mod model_picker;
 mod native;
 mod pairing;
 mod palette;
@@ -14,6 +19,7 @@ mod subagents;
 mod terminal;
 mod transcript;
 mod transcript_view;
+mod usage;
 mod view;
 mod worktrees;
 
@@ -83,9 +89,18 @@ enum Form {
         session: String,
         name: String,
     },
-    McpCheck {
+    ClearContext {
+        session: String,
+    },
+    DeleteSession {
+        session: String,
+        session_id: String,
+        submitted: Option<state::Draft>,
+    },
+    McpConnection {
         session: String,
         server: String,
+        operation: &'static str,
     },
     EditWorkspace(api::Workspace),
 }
@@ -118,6 +133,9 @@ struct Desktop {
     transcript_view: transcript_view::TranscriptView,
     subagents: subagents::Panel,
     palette: palette::Palette,
+    model_picker: Option<model_picker::Picker>,
+    hotkeys: Option<hotkeys::HotkeySheet>,
+    agents: Option<agents::AgentsSheet>,
     focus_composer: bool,
     history: history::History,
     pending: HashMap<String, (String, Draft)>,
@@ -152,9 +170,25 @@ struct Desktop {
     providers: Option<providers::ProviderWindow>,
     pairing: pairing::PairingPanel,
     worktrees: Option<worktrees::WorktreeWindow>,
+    settings: Option<view::SettingsPage>,
     management: management::ManagementWindow,
     dialog_value: (String, String),
+    /// Plan review extras: selected tier index per dialog, and the editable
+    /// plan text (id, original message, current text).
+    plan_tier: (String, usize),
+    plan_text: (String, String, String),
+    /// Plan review notes (the TUI review's annotations): (dialog id, list of
+    /// (anchor, note)) — the anchor is selected plan text or a line under a
+    /// collapsed cursor — the note draft being typed, the last anchored
+    /// selection, and the sections marked for removal (TUI section deletes).
+    plan_notes: (String, Vec<(view::PlanNoteTarget, String)>),
+    plan_note_draft: String,
+    plan_target: Option<view::PlanNoteTarget>,
+    plan_deleted: Vec<String>,
     dialog_form: dialogs::DialogForm,
+    custom_dialog: extension_custom::CustomDialog,
+    goal_dialog: Option<goals::GoalDialog>,
+    session_usage: Option<usage::SessionUsage>,
 }
 
 impl Desktop {
@@ -211,6 +245,9 @@ impl Desktop {
             transcript_view: Default::default(),
             subagents: Default::default(),
             palette: Default::default(),
+            model_picker: None,
+            hotkeys: None,
+            agents: None,
             focus_composer: false,
             history: Default::default(),
             hello: None,
@@ -255,9 +292,19 @@ impl Desktop {
             providers: None,
             pairing: pairing::PairingPanel::default(),
             worktrees: None,
+            settings: None,
             management: Default::default(),
             dialog_value: (String::new(), String::new()),
+            plan_tier: (String::new(), 0),
+            plan_text: (String::new(), String::new(), String::new()),
+            plan_notes: (String::new(), Vec::new()),
+            plan_note_draft: String::new(),
+            plan_target: None,
+            plan_deleted: Vec::new(),
             dialog_form: dialogs::DialogForm::default(),
+            custom_dialog: Default::default(),
+            goal_dialog: None,
+            session_usage: None,
         }
     }
 
@@ -535,16 +582,117 @@ impl Desktop {
             .iter()
             .map(|image| json!({"type":"image","data":image.data,"mimeType":image.mime}))
             .collect();
-        let payload = if images.is_empty() {
-            json!({"message":draft.text})
-        } else {
-            json!({"message":draft.text,"images":images})
+        let text = draft.text.trim();
+        if omp_gui::host::is_session_delete_command(text) {
+            if images.is_empty() {
+                self.open_delete_session(session, Some(draft));
+            } else {
+                self.error = Some("Remove attachments before running this session command.".into());
+            }
+            return;
+        }
+        let command = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+        let args = command.1.trim();
+        if images.is_empty() && self.open_management_command(command.0, args) {
+            self.local.drafts.remove(session);
+            self.drafts_dirty = true;
+            return;
+        }
+        if matches!(command.0, "/new" | "/clear" | "/fresh" | "/resume") && !images.is_empty() {
+            self.error = Some("Remove attachments before running this session command.".into());
+            return;
+        }
+        if matches!(command.0, "/new" | "/clear" | "/fresh") && !args.is_empty() {
+            self.error = Some(format!("Usage: {}", command.0));
+            return;
+        }
+        if command.0 == "/session" && matches!(args, "" | "info") && images.is_empty() {
+            if let Some(id) = self.open_session_usage(session) {
+                self.pending.insert(id, (session.to_owned(), draft));
+            }
+            return;
+        }
+        if command.0 == "/hotkeys" {
+            if !args.is_empty() || !images.is_empty() {
+                self.error = Some("Run /hotkeys on its own.".into());
+                return;
+            }
+            self.open_hotkeys(session);
+            self.local.drafts.remove(session);
+            self.drafts_dirty = true;
+            return;
+        }
+        if command.0 == "/agents" {
+            if !args.is_empty() || !images.is_empty() {
+                self.error = Some("Run /agents on its own.".into());
+                return;
+            }
+            self.open_agents(session);
+            self.local.drafts.remove(session);
+            self.drafts_dirty = true;
+            return;
+        }
+        if command.0 == "/resume" {
+            let opened = match args {
+                "@claude" => self.browse_foreign_history("claude"),
+                "@codex" => self.browse_foreign_history("codex"),
+                _ => self.browse_history_matching(args),
+            };
+            if opened {
+                self.local.drafts.remove(session);
+                self.drafts_dirty = true;
+            }
+            return;
+        }
+        let (action, mut payload) = match command.0 {
+            "/plan" => {
+                if !args.is_empty() || !images.is_empty() {
+                    self.error =
+                        Some("Run /plan on its own, then send your planning request.".into());
+                    return;
+                }
+                let Some(transcript) = self.transcripts.get(session).filter(|t| t.plan_supported)
+                else {
+                    self.error =
+                        Some("Plan mode requires an attached companion OMP engine.".into());
+                    return;
+                };
+                (
+                    "set_plan_mode",
+                    json!({"enabled": !transcript.plan_enabled}),
+                )
+            }
+            "/vibe" => {
+                if !args.is_empty() || !images.is_empty() {
+                    self.error =
+                        Some("Run /vibe on its own to toggle worker-director mode.".into());
+                    return;
+                }
+                let Some(transcript) = self.transcripts.get(session).filter(|t| t.vibe_supported)
+                else {
+                    self.error =
+                        Some("Vibe mode requires an attached companion OMP engine.".into());
+                    return;
+                };
+                (
+                    "set_vibe_mode",
+                    json!({"enabled": !transcript.vibe_enabled}),
+                )
+            }
+            "/loop" => ("loop", json!({"op":"toggle","args":args})),
+            "/new" => ("new_session", json!({})),
+            "/clear" => ("clear_context", json!({})),
+            "/fresh" => ("prompt", json!({"message":"/fresh"})),
+            _ => (self.mode, json!({"message":draft.text})),
         };
+        if !images.is_empty() {
+            payload["images"] = json!(images);
+        }
         if payload.to_string().len() > 1024 * 1024 - 256 {
             self.error = Some("The prompt and attachments exceed the host request limit".into());
             return;
         }
-        if let Some(id) = self.action(session, self.mode, payload) {
+        if let Some(id) = self.action(session, action, payload) {
             self.pending.insert(id, (session.to_owned(), draft));
         }
     }
@@ -697,6 +845,23 @@ impl Desktop {
                 }
                 transcript.epoch = page.epoch;
                 transcript.attached = page.attached;
+                transcript.mcp_lifecycle = page.mcp_lifecycle;
+                transcript.mcp_oauth = page.mcp_oauth;
+                transcript.goal_editing = page.goal_editing;
+                transcript.guided_goal = page.guided_goal;
+                transcript.loop_supported = page.loop_supported;
+                transcript.plan_supported = page.plan_supported;
+                transcript.vibe_supported = page.vibe_supported;
+                transcript.deletable_session_id = page.deletable_session_id;
+                if !page.attached {
+                    transcript.repeat_loop = None;
+                    transcript.plan_enabled = false;
+                    transcript.plan_paused = false;
+                    transcript.vibe_enabled = false;
+                }
+                transcript.mcp_unauth = page.mcp_unauth;
+                transcript.mcp_auth_url = page.mcp_auth_url;
+                transcript.extension_presentation = page.extension_presentation.unwrap_or_default();
                 transcript.detached =
                     !page.attached && (transcript.detached || page.status == "detached");
                 let recover = page.gap;
@@ -706,9 +871,25 @@ impl Desktop {
                 for event in page.events {
                     if event.seq > transcript.cursor {
                         self.subagents.event(&session, &event.event);
+                        if let Some(picker) = &mut self.model_picker {
+                            picker.event(&session, &event.event);
+                        }
+                        if let Some(sheet) = &mut self.hotkeys {
+                            sheet.event(&session, &event.event);
+                        }
+                        if let Some(sheet) = &mut self.agents {
+                            sheet.event(&session, &event.event);
+                        }
+                        if let Some(usage) = &mut self.session_usage {
+                            usage.event(&session, &event.event);
+                        }
                         settled |= event.event["type"] == "session_settled";
                         transcript.detached |=
                             !page.attached && event.event["type"] == "host_detached";
+                    }
+                    if transcript::empties_context(&event.event) && event.seq > transcript.cursor {
+                        history_events
+                            .retain(|previous: &Value| previous["command"] != "get_messages_page");
                     }
                     if matches!(
                         transcript::field(&event.event, "type"),
@@ -718,6 +899,11 @@ impl Desktop {
                         history_events.push(event.event.clone());
                     }
                     transcript.apply(event.seq, event.event);
+                }
+                if (page.gap || epoch_changed || !page.attached)
+                    && let Some(usage) = &mut self.session_usage
+                {
+                    usage.lost_events(&session);
                 }
                 let detached = transcript.detached
                     || page.root_registered == Some(false)
@@ -762,7 +948,15 @@ impl Desktop {
                     Ok(response) => response,
                     Err(error)
                         if self.history_http_error(&session, &id, &error)
-                            || self.subagents.http_error(&session, &id, &error) =>
+                            || self.subagents.http_error(&session, &id, &error)
+                            || self
+                                .session_usage
+                                .as_mut()
+                                .is_some_and(|usage| usage.failed(&session, &id, &error))
+                            || self
+                                .model_picker
+                                .as_mut()
+                                .is_some_and(|p| p.failed(&session, &id, &error)) =>
                     {
                         return Ok(());
                     }
@@ -1026,9 +1220,12 @@ impl eframe::App for Desktop {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.draw(ui);
+        if self.custom_input_active(ui.ctx()) {
+            self.save_local(false);
+            return;
+        }
         self.pairing.show(ui.ctx(), &self.worker);
         self.worktree_window(ui.ctx());
-        self.management_window(ui.ctx());
         self.history_windows(ui.ctx());
         self.subagent_window(ui.ctx());
         self.palette_window(ui.ctx());

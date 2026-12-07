@@ -274,7 +274,7 @@ pub(crate) fn agent_path_text(stdout: &[u8]) -> io::Result<&str> {
     Ok(path)
 }
 
-fn list_models(omp: &impl Fn() -> io::Result<Command>) -> io::Result<Vec<ModelChoice>> {
+pub(crate) fn list_models(omp: &impl Fn() -> io::Result<Command>) -> io::Result<Vec<ModelChoice>> {
     #[derive(Deserialize)]
     struct Catalog {
         models: Vec<ModelChoice>,
@@ -390,6 +390,16 @@ fn capture(stream: impl Read + Send + 'static) -> mpsc::Receiver<io::Result<Vec<
     receive
 }
 
+pub(crate) fn lock_models(directory: &Path) -> io::Result<fs::File> {
+    let lock = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(directory.join(".omp-gui-providers.lock"))?;
+    fs2::FileExt::try_lock_exclusive(&lock)?;
+    Ok(lock)
+}
+
 fn change_custom(
     omp: &impl Fn() -> io::Result<Command>,
     agent_dir: PathBuf,
@@ -408,13 +418,7 @@ fn change_custom(
     };
     let _native_lock = if linux.is_none() {
         fs::create_dir_all(&directory)?;
-        let lock = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(directory.join(".omp-gui-providers.lock"))?;
-        fs2::FileExt::try_lock_exclusive(&lock)?;
-        Some(lock)
+        Some(lock_models(&directory)?)
     } else {
         None
     };
@@ -504,7 +508,7 @@ fn change_custom(
     }
 }
 
-fn models_path(agent_dir: &Path) -> io::Result<PathBuf> {
+pub(crate) fn models_path(agent_dir: &Path) -> io::Result<PathBuf> {
     for name in ["models.yml", "models.yaml", "models.json"] {
         let path = agent_dir.join(name);
         match fs::symlink_metadata(&path) {
@@ -991,7 +995,7 @@ fi
         Ok(())
     }
 
-    fn check_model_files(&self, directory: &Path) -> io::Result<()> {
+    pub(crate) fn check_model_files(&self, directory: &Path) -> io::Result<()> {
         let dir = self.linux_path(directory)?;
         const CHECK: &str = r#"
 set -eu

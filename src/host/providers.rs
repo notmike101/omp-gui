@@ -8,8 +8,36 @@ use std::{
 
 #[derive(Deserialize)]
 pub(super) struct Target {
-    workspace_id: String,
-    root_id: String,
+    #[serde(default)]
+    pub(super) workspace_id: String,
+    #[serde(default)]
+    pub(super) root_id: String,
+    #[serde(default)]
+    scope: TargetScope,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum TargetScope {
+    #[default]
+    Checkout,
+    Profile,
+}
+
+impl Target {
+    pub(super) fn is_profile(&self) -> Result<bool> {
+        match self.scope {
+            TargetScope::Profile if self.workspace_id.is_empty() && self.root_id.is_empty() => {
+                Ok(true)
+            }
+            TargetScope::Checkout if !self.workspace_id.is_empty() && !self.root_id.is_empty() => {
+                Ok(false)
+            }
+            _ => Err(ApiError::bad(
+                "Choose either the Windows OMP profile or one registered checkout",
+            )),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -67,8 +95,8 @@ enum AccountAction {
         credential_id: u64,
         revision: String,
         confirmed: bool,
-        expected_path: String,
-        expected_environment: String,
+        expected_path: Option<String>,
+        expected_environment: Option<String>,
     },
 }
 
@@ -124,7 +152,8 @@ pub(super) fn valid_provider_id(provider: &str) -> bool {
 enum EngineTarget {
     Native {
         path: PathBuf,
-        root: Root,
+        cwd: PathBuf,
+        root: Option<Root>,
     },
     Wsl {
         root: Root,
@@ -137,12 +166,28 @@ fn selected(app: &App, target: Target) -> Result<EngineTarget> {
     if host.stopping {
         return Err(ApiError::conflict("Host is shutting down"));
     }
-    let root = store::root(&host.db, &target.workspace_id, &target.root_id)?;
-    host.require_omp_available(&root.environment)?;
-    if root.wsl()?.is_some() {
-        let selection = engines::wsl_selection(&host.db, &root)?;
-        return Ok(EngineTarget::Wsl { root, selection });
-    }
+    let root = if target.is_profile()? {
+        None
+    } else {
+        Some(store::root(
+            &host.db,
+            &target.workspace_id,
+            &target.root_id,
+        )?)
+    };
+    host.require_omp_available(
+        root.as_ref()
+            .map_or("windows", |root| root.environment.as_str()),
+    )?;
+    let root = if let Some(root) = root {
+        if root.wsl()?.is_some() {
+            let selection = engines::wsl_selection(&host.db, &root)?;
+            return Ok(EngineTarget::Wsl { root, selection });
+        }
+        Some(root)
+    } else {
+        None
+    };
     if let Some(error) = &host.engine.error {
         return Err(ApiError::conflict(error));
     }
@@ -151,7 +196,11 @@ fn selected(app: &App, target: Target) -> Result<EngineTarget> {
         .path
         .clone()
         .ok_or_else(|| ApiError::conflict("OMP is unavailable"))?;
-    Ok(EngineTarget::Native { path, root })
+    let cwd = root
+        .as_ref()
+        .map_or_else(|| app.profile.path(), |root| root.path.as_path())
+        .to_owned();
+    Ok(EngineTarget::Native { path, cwd, root })
 }
 
 enum Operation {
@@ -171,9 +220,10 @@ struct Account {
 }
 
 impl EngineTarget {
-    fn root(&self) -> &Root {
+    fn root(&self) -> Option<&Root> {
         match self {
-            Self::Native { root, .. } | Self::Wsl { root, .. } => root,
+            Self::Native { root, .. } => root.as_ref(),
+            Self::Wsl { root, .. } => Some(root),
         }
     }
 
@@ -194,7 +244,12 @@ impl EngineTarget {
         };
         let command = || match &wsl {
             Some((target, executable)) => Ok(target.command(executable)?),
-            None => history::native_program(&executable, self.root()),
+            None => {
+                let Self::Native { cwd, .. } = &self else {
+                    unreachable!()
+                };
+                history::native_program(&executable, cwd)
+            }
         };
         let profile = if verb == "get_login_providers" {
             String::new()
@@ -208,9 +263,7 @@ impl EngineTarget {
                 Sha256::digest(
                     json!([
                         epoch,
-                        self.root().id,
-                        self.root().environment,
-                        self.root().path,
+                        self.root(),
                         executable,
                         profile,
                         provider,
@@ -324,8 +377,8 @@ impl EngineTarget {
 
     fn check(self, model: &str) -> io::Result<()> {
         match self {
-            Self::Native { path, root } => {
-                let cwd = workspace::canonical_dir(&root.path)?;
+            Self::Native { path, cwd, .. } => {
+                let cwd = workspace::canonical_dir(&cwd)?;
                 crate::providers::check_native(
                     &|| {
                         let mut command = Command::new(&path);
@@ -343,8 +396,8 @@ impl EngineTarget {
 
     fn run(self, operation: Operation) -> io::Result<ProviderSetup> {
         match self {
-            Self::Native { path, root } => {
-                let cwd = workspace::canonical_dir(&root.path)?;
+            Self::Native { path, cwd, .. } => {
+                let cwd = workspace::canonical_dir(&cwd)?;
                 let omp = || {
                     let mut command = Command::new(&path);
                     workspace::hidden(&mut command).current_dir(&cwd);
@@ -389,8 +442,13 @@ pub(super) async fn accounts(
         expected_environment,
         ..
     } = &input.action
-        && (target.root().path.to_string_lossy() != *expected_path
-            || target.root().environment != *expected_environment)
+        && match target.root() {
+            Some(root) => {
+                expected_path.as_deref() != Some(&root.path.to_string_lossy())
+                    || expected_environment.as_deref() != Some(&root.environment)
+            }
+            None => expected_path.is_some() || expected_environment.is_some(),
+        }
     {
         return Err(ApiError::conflict(
             "The provider root changed. Refresh and review the account again.",

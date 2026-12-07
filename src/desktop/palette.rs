@@ -20,7 +20,9 @@ enum Command {
     Find,
     SearchFiles,
     History,
+    ForeignHistory(&'static str),
     Review,
+    Usage(String),
 }
 
 impl Desktop {
@@ -56,7 +58,9 @@ impl Desktop {
     }
 
     pub(super) fn palette_shortcuts(&mut self, ctx: &egui::Context) {
-        if self.form.is_some()
+        if self.custom_input_active(ctx)
+            || self.session_usage.is_some()
+            || self.form.is_some()
             || self.shutdown.is_some()
             || self.engine_confirm.is_some()
             || self.discard_change.is_some()
@@ -64,6 +68,23 @@ impl Desktop {
                 && self.local.view.side_tab == SideTab::Terminal
                 && self.terminals.input_focused(ctx))
         {
+            return;
+        }
+        if self.model_picker.is_some() {
+            return;
+        }
+        if self.supports_model_picker()
+            && self.settings.is_none()
+            && ctx.input_mut(|input| input.consume_key(Modifiers::ALT, Key::P))
+        {
+            self.open_model_picker(false);
+            return;
+        }
+        if self.supports_model_picker()
+            && self.settings.is_none()
+            && ctx.input_mut(|input| input.consume_key(Modifiers::CTRL, Key::P))
+        {
+            self.open_model_picker(true);
             return;
         }
         if ctx.input_mut(|input| input.consume_key(Modifiers::CTRL, Key::K)) {
@@ -90,6 +111,13 @@ impl Desktop {
                 String::new(),
                 Command::History,
             ));
+            for (source, label) in [("claude", "Claude Code"), ("codex", "Codex")] {
+                all.push((
+                    format!("Import {label} history"),
+                    format!("/resume @{source}"),
+                    Command::ForeignHistory(source),
+                ));
+            }
             all.push((
                 "Search workspace files".to_owned(),
                 String::new(),
@@ -103,6 +131,57 @@ impl Desktop {
                 String::new(),
                 Command::Find,
             ));
+        }
+        if let Some(session) = &self.local.view.session
+            && self.transcripts.get(session).is_some_and(|t| t.attached)
+        {
+            for (name, description) in [
+                ("new", "Start a new OMP conversation in this chat"),
+                (
+                    "clear",
+                    "Clear the active context and keep the saved history",
+                ),
+                ("resume", "Find a saved OMP session in this checkout"),
+            ] {
+                all.push((
+                    format!("/{name}"),
+                    description.into(),
+                    Command::Slash(name.into()),
+                ));
+            }
+            all.push((
+                "Session usage".into(),
+                "OMP session statistics".into(),
+                Command::Usage(session.clone()),
+            ));
+            if self.transcripts[session].loop_supported {
+                all.push((
+                    "Repeat prompt (/loop)".into(),
+                    "Optional count, duration, or --while / --until condition".into(),
+                    Command::Slash("loop".into()),
+                ));
+            }
+            if self.transcripts[session].plan_supported {
+                all.push((
+                    "Plan mode (/plan)".into(),
+                    "Toggle protected planning and review".into(),
+                    Command::Slash("plan".into()),
+                ));
+            }
+            if self.transcripts[session].vibe_supported {
+                all.push((
+                    "Vibe mode (/vibe)".into(),
+                    "Toggle worker-director mode".into(),
+                    Command::Slash("vibe".into()),
+                ));
+            }
+            if self.transcripts[session].deletable_session_id.is_some() {
+                all.push((
+                    "/delete".into(),
+                    "Delete the saved OMP conversation and start a new one".into(),
+                    Command::Slash("delete".into()),
+                ));
+            }
         }
 
         for workspace in &self.workspaces {
@@ -130,7 +209,7 @@ impl Desktop {
         {
             for command in &transcript.commands {
                 let name = field(command, "name").trim_start_matches('/');
-                if !name.is_empty() {
+                if !name.is_empty() && !matches!(name, "new" | "clear" | "resume") {
                     all.push((
                         format!("/{name}"),
                         field(command, "description").into(),
@@ -224,6 +303,9 @@ impl Desktop {
                     });
                 }
                 Command::Find => self.open_find(),
+                Command::Usage(session) => {
+                    self.open_session_usage(&session);
+                }
                 Command::SearchFiles => {
                     self.local.view.side_tab = SideTab::Files;
                     self.local.view.side_open = true;
@@ -231,6 +313,9 @@ impl Desktop {
                     self.refresh_side();
                 }
                 Command::History => self.browse_history(),
+                Command::ForeignHistory(source) => {
+                    self.browse_foreign_history(source);
+                }
                 Command::Review => {
                     self.local.view.side_tab = SideTab::Review;
                     self.local.view.side_open = true;

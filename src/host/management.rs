@@ -1,5 +1,7 @@
 use super::*;
-use crate::management::{ConfigEdit, Management, PluginEdit, ResourceEdit, ResourceKind, Scope};
+use crate::management::{
+    ConfigEdit, ConfigKind, Management, PluginAction, PluginEdit, ResourceEdit, ResourceKind, Scope,
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -7,6 +9,8 @@ pub(super) struct ResourceQuery {
     scope: Option<Scope>,
     kind: Option<ResourceKind>,
     name: Option<String>,
+    plugin: Option<String>,
+    option: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -54,6 +58,10 @@ fn selected(
     if root.environment != "windows" {
         return Err(ApiError::bad("Unsupported workspace environment"));
     }
+    native_management(native_engine, root.path)
+}
+
+fn native_management(native_engine: engines::EngineInfo, cwd: PathBuf) -> Result<Management> {
     if native_engine.version.as_deref() != Some(crate::install::PINNED_VERSION)
         || native_engine.error.is_some()
     {
@@ -62,7 +70,7 @@ fn selected(
     let path = native_engine
         .path
         .ok_or_else(|| ApiError::conflict("Select the pinned native OMP engine"))?;
-    Management::new(path, root.path).map_err(management_error)
+    Management::new(path, cwd).map_err(management_error)
 }
 
 fn management_error(error: io::Error) -> ApiError {
@@ -90,6 +98,51 @@ async fn run(
     .map_err(|_| ApiError::internal("OMP management did not finish"))?
 }
 
+async fn global_operation(app: App, edit: Option<ConfigEdit>) -> Result<Json<Value>> {
+    if let Some(edit) = &edit
+        && (!edit.confirmed
+            || edit.scope != Scope::User
+            || !matches!(edit.kind, ConfigKind::Setting | ConfigKind::Role))
+    {
+        return Err(ApiError::bad(
+            "Expected a confirmed global setting or model role change",
+        ));
+    }
+    tokio::task::spawn_blocking(move || {
+        let engine = {
+            let host = app.lock()?;
+            if host.stopping {
+                return Err(ApiError::conflict("Host is shutting down"));
+            }
+            host.require_omp_available("windows")?;
+            host.engine.clone()
+        };
+        let management = native_management(engine, app.profile.path().to_owned())?;
+        if let Some(edit) = edit {
+            management.edit_config(edit).map_err(management_error)?;
+            Ok(Json(json!({"ok":true})))
+        } else {
+            management
+                .global_settings()
+                .map(Json)
+                .map_err(management_error)
+        }
+    })
+    .await
+    .map_err(|_| ApiError::internal("Global settings operation did not finish"))?
+}
+
+pub(super) async fn inspect_global(State(app): State<App>) -> Result<Json<Value>> {
+    global_operation(app, None).await
+}
+
+pub(super) async fn edit_global(
+    State(app): State<App>,
+    Json(edit): Json<ConfigEdit>,
+) -> Result<Json<Value>> {
+    global_operation(app, Some(edit)).await
+}
+
 pub(super) async fn inspect(
     State(app): State<App>,
     Path(ids): Path<(String, String)>,
@@ -99,15 +152,24 @@ pub(super) async fn inspect(
         app,
         ids,
         RootExpectation::default(),
-        move |management| match (query.scope, query.kind, query.name) {
-            (None, None, None) => management.inspect(),
-            (Some(scope), Some(kind), Some(name)) => {
+        move |management| match (
+            query.scope,
+            query.kind,
+            query.name,
+            query.plugin,
+            query.option,
+        ) {
+            (None, None, None, None, None) => management.inspect(),
+            (scope, None, None, Some(plugin), Some(option)) => {
+                management.plugin_option(scope.unwrap_or(Scope::User), &plugin, &option)
+            }
+            (Some(scope), Some(kind), Some(name), None, None) => {
                 let resource = management.read_resource(scope, kind, &name)?;
                 serde_json::to_value(resource).map_err(io::Error::other)
             }
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Supply scope, kind, and name together",
+                "Supply scope, kind, and name together, or supply plugin and option together",
             )),
         },
     )
@@ -132,6 +194,22 @@ pub(super) async fn config(
     .await
 }
 
+#[derive(Deserialize)]
+pub(super) struct SkillQuery {
+    q: Option<String>,
+}
+
+pub(super) async fn skills(
+    State(app): State<App>,
+    Path(ids): Path<(String, String)>,
+    Query(query): Query<SkillQuery>,
+) -> Result<Json<Value>> {
+    run(app, ids, RootExpectation::default(), move |management| {
+        management.skills(query.q.as_deref())
+    })
+    .await
+}
+
 pub(super) async fn resource(
     State(app): State<App>,
     Path(ids): Path<(String, String)>,
@@ -143,8 +221,14 @@ pub(super) async fn resource(
             "Confirm that you trust this OMP configuration change",
         ));
     }
+    let host = app.clone();
     run(app, ids, expected, move |management| {
+        let scope = edit.scope;
+        let refresh = matches!(edit.kind, ResourceKind::Skill | ResourceKind::Command);
         management.edit_resource(edit)?;
+        if refresh && let Some(cwd) = management.windows_cwd() {
+            session::resources_changed(&host, cwd, scope);
+        }
         Ok(json!({"ok":true}))
     })
     .await
@@ -161,8 +245,28 @@ pub(super) async fn plugin(
             "Confirm that you trust this OMP configuration change",
         ));
     }
+    let host = app.clone();
     run(app, ids, expected, move |management| {
-        management.edit_plugin(edit)?;
+        let scope = edit.scope;
+        let refresh = matches!(
+            edit.action,
+            PluginAction::Install
+                | PluginAction::Uninstall
+                | PluginAction::Upgrade
+                | PluginAction::Enable
+                | PluginAction::Disable
+                | PluginAction::Link
+                | PluginAction::SkillInstall
+                | PluginAction::SkillUpdate
+                | PluginAction::SkillUninstall
+                | PluginAction::SkillForget
+        );
+        if let Some(review) = management.edit_plugin(edit)? {
+            return Ok(json!({"script_review":review}));
+        }
+        if refresh && let Some(cwd) = management.windows_cwd() {
+            session::resources_changed(&host, cwd, scope);
+        }
         Ok(json!({"ok":true}))
     })
     .await
@@ -215,6 +319,7 @@ async fn registered_resource_route_requires_auth_and_confirmation() {
         authority: "127.0.0.1:41000".into(),
         epoch: Uuid::new_v4(),
         root: fixture.path().into(),
+        profile: Arc::new(crate::management::Scratch::profile().unwrap()),
         engine_update: Arc::default(),
         terminals: Arc::default(),
         terminal_records: Arc::default(),
@@ -222,6 +327,52 @@ async fn registered_resource_route_requires_auth_and_confirmation() {
     let router = api()
         .route_layer(middleware::from_fn_with_state(app.clone(), local_auth))
         .with_state(app);
+    for (token, scope, kind, confirmed, expected) in [
+        (
+            "Bearer wrong",
+            "user",
+            "setting",
+            true,
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            "Bearer fixture",
+            "project",
+            "setting",
+            true,
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "Bearer fixture",
+            "user",
+            "mcp",
+            true,
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "Bearer fixture",
+            "user",
+            "setting",
+            false,
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let request = Request::post("/v1/management/global")
+            .header("host", "127.0.0.1:41000")
+            .header("authorization", token)
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({
+                    "scope":scope,"kind":kind,"key":"autoResume","value":true,"confirmed":confirmed
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        assert_eq!(
+            router.clone().oneshot(request).await.unwrap().status(),
+            expected
+        );
+    }
     let edit = |token: &str, confirmed, query: &str| {
         Request::post(format!("{uri}/resource{query}"))
             .header("host", "127.0.0.1:41000")

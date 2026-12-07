@@ -249,6 +249,22 @@ fn command_output_is_bounded_and_independent_of_the_omp_transcript() {
 }
 
 #[test]
+fn clear_context_keeps_the_conversation_until_omp_confirms() {
+    let mut transcript = Transcript::default();
+    transcript.replace_messages(vec![Message::from_wire(&json!({
+        "role":"user","content":"Existing conversation"
+    }))]);
+    transcript.queued[1].push("Queued input".into());
+    transcript.apply(1,json!({"type":"response","command":"clear_context","success":false,"error":"Session is busy"}));
+    assert_eq!(transcript.messages.len(), 1);
+    assert_eq!(transcript.queued[1].len(), 1);
+    transcript.apply(2,json!({"type":"response","command":"clear_context","success":true,"data":{"droppedCount":1}}));
+    assert!(transcript.messages.is_empty());
+    assert!(transcript.queued[1].is_empty());
+    assert!(transcript.snapshot_ready);
+}
+
+#[test]
 fn mcp_result_replaces_previous_reauthorization_action() {
     use super::transcript::Transcript;
     let mut transcript = Transcript::default();

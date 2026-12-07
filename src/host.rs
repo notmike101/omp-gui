@@ -127,6 +127,7 @@ struct App {
     authority: String,
     epoch: Uuid,
     root: PathBuf,
+    profile: Arc<crate::management::Scratch>,
     engine_update: Arc<tokio::sync::Mutex<()>>,
     terminals: Arc<crate::terminal::TerminalManager>,
     terminal_records: Arc<tokio::sync::Mutex<HashMap<Uuid, terminals::Terminal>>>,
@@ -206,12 +207,38 @@ struct Live {
     environment: String,
     fork: Option<session::Fork>,
     mcp_check: Option<session::McpCheck>,
+    supports_mcp_lifecycle: bool,
+    mcp_lifecycle: Option<String>,
+    supports_mcp_oauth: bool,
+    supports_goal_editing: bool,
+    supports_guided_goal: bool,
+    supports_loop: bool,
+    supports_plan_mode: bool,
+    supports_vibe_mode: bool,
+    supports_session_delete: bool,
+    saved_session_id: Option<String>,
+    supports_session_diagnostics: bool,
+    supports_mcp_unauth: bool,
+    supports_resource_reload: bool,
+    resources_stale: bool,
+    reloading_resources: bool,
+    mcp_auth: Option<session::McpAuth>,
+    extension_presentation: crate::extension_presentation::ExtensionPresentation,
     view_history: Option<(String, std::time::Instant)>,
+}
+
+pub fn is_session_delete_command(text: &str) -> bool {
+    let text = text.trim();
+    let (name, args) = text
+        .split_once(|character: char| character == ':' || character.is_whitespace())
+        .unwrap_or((text, ""));
+    (name == "/delete" && args.trim().is_empty())
+        || (name == "/session" && args.trim().eq_ignore_ascii_case("delete"))
 }
 
 impl Live {
     fn is_settled(&self) -> bool {
-        self.settled && self.pending_resume.is_none()
+        self.settled && self.pending_resume.is_none() && self.mcp_lifecycle.is_none()
     }
 }
 
@@ -234,6 +261,10 @@ fn api() -> Router<App> {
             get(history::discover),
         )
         .route(
+            "/v1/workspaces/{workspace}/roots/{root}/foreign-sessions/{source}",
+            get(history::discover_foreign).post(history::import_foreign),
+        )
+        .route(
             "/v1/workspaces/{workspace}/roots/{root}/search",
             get(operations::search),
         )
@@ -242,8 +273,16 @@ fn api() -> Router<App> {
             get(operations::review_file),
         )
         .route(
+            "/v1/management/global",
+            get(management::inspect_global).post(management::edit_global),
+        )
+        .route(
             "/v1/workspaces/{workspace}/roots/{root}/management",
             get(management::inspect),
+        )
+        .route(
+            "/v1/workspaces/{workspace}/roots/{root}/management/skills",
+            get(management::skills),
         )
         .route(
             "/v1/workspaces/{workspace}/roots/{root}/management/config",
@@ -424,6 +463,7 @@ pub async fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         authority: authority.clone(),
         epoch: Uuid::new_v4(),
         root: root.clone(),
+        profile: Arc::new(crate::management::Scratch::profile()?),
         engine_update: Arc::default(),
         terminals: Arc::default(),
         terminal_records: Arc::default(),
@@ -475,7 +515,7 @@ async fn hello(State(app): State<App>) -> Result<Json<Value>> {
             "terminals","providers","manage-engine","environments","detach","workspace-edit",
             "session-history","view-history","saved-history","shared-draft","image-attachments","queue-actions","file-search",
             "file-review","management","provider-check","provider-accounts","provider-discovery","provider-discovery-only","engine-release-check","terminal-resume","provider-login",
-            "terminal-terminate","terminal-model","provider-login-target","mcp-check","engine-change-status"]
+            "terminal-terminate","terminal-model","provider-login-target","provider-profile","mcp-check","clear-context","model-picker","session-goals","engine-change-status","extension-terminal"]
     })))
 }
 

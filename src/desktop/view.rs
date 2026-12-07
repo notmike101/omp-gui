@@ -1,8 +1,10 @@
 use std::path::Path;
 
 use eframe::egui::{
-    self, Align, Button, Key, Label, Layout, Panel, RichText, ScrollArea, TextEdit, Ui,
+    self, Align, Button, Key, Label, Layout, Panel, RichText, ScrollArea, TextBuffer as _,
+    TextEdit, Ui,
 };
+use regress::Regex;
 use serde_json::{Value, json};
 
 use super::{
@@ -12,8 +14,113 @@ use super::{
     transcript::{field, model_name},
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SettingsPage {
+    Omp,
+    Appearance,
+    Host,
+}
+
 impl Desktop {
     pub(super) fn draw(&mut self, ui: &mut Ui) {
+        self.validate_management_target();
+        let extension_overlay = self.prepare_custom_dialog(ui);
+        if extension_overlay && self.custom_fullscreen() {
+            return;
+        }
+        if let Some(page) = self.settings {
+            self.settings_area(ui, page);
+        } else {
+            self.workbench(ui);
+        }
+        if extension_overlay {
+            return;
+        }
+        if let Some(id) = self.local.view.session.clone() {
+            self.extension_dialog(ui.ctx(), &id);
+        }
+        self.forms(ui.ctx());
+        self.host_windows(ui.ctx());
+        self.provider_window(ui.ctx());
+        self.goal_window(ui.ctx());
+        self.session_usage_window(ui.ctx());
+        self.model_picker_window(ui.ctx());
+        self.hotkeys_window(ui.ctx());
+        self.agents_window(ui.ctx());
+        self.terminal_stop_confirmation(ui.ctx());
+        self.terminals.show_screen_text(ui.ctx());
+    }
+
+    fn settings_button(&mut self, ui: &mut Ui) {
+        if ui
+            .add(
+                Button::new((glyph_atom(render::WorkbenchIcon::Sliders), "Settings"))
+                    .frame_when_inactive(false),
+            )
+            .clicked()
+        {
+            self.settings = Some(SettingsPage::Omp);
+        }
+    }
+
+    fn settings_area(&mut self, ui: &mut Ui, page: SettingsPage) {
+        Panel::left("settings-navigation")
+            .exact_size(180.0)
+            .resizable(false)
+            .frame(render::frame(ui, SIDEBAR, 12))
+            .show(ui, |ui| {
+                if ui
+                    .add(Button::new("Back to workbench").frame_when_inactive(false))
+                    .clicked()
+                {
+                    self.settings = None;
+                    self.focus_composer = true;
+                }
+                ui.add_space(20.0);
+                ui.label(render::heading(ui, "Settings", 20.0));
+                ui.add_space(10.0);
+                self.settings_navigation(ui);
+                ui.separator();
+                for (section, name) in [
+                    (SettingsPage::Appearance, "Appearance"),
+                    (SettingsPage::Host, "Host"),
+                ] {
+                    if flat_row(ui, page == section, name).clicked() {
+                        self.settings = Some(section);
+                    }
+                }
+            });
+        let Some(page) = self.settings else { return };
+        egui::CentralPanel::default()
+            .frame(render::frame(ui, BASE, 20))
+            .show(ui, |ui| {
+                ui.set_max_width(ui.available_width().min(900.0));
+                if let Some(error) = &self.error {
+                    ui.colored_label(ui.visuals().error_fg_color, error);
+                    if ui.small_button("Dismiss").clicked() {
+                        self.error = None;
+                    }
+                }
+                let title = match page {
+                    SettingsPage::Omp => self.management_title(),
+                    SettingsPage::Appearance => "Appearance",
+                    SettingsPage::Host => "Host",
+                };
+                ui.label(render::heading(ui, title, 24.0));
+                ui.add_space(12.0);
+                match page {
+                    SettingsPage::Omp => self.management_page(ui),
+                    SettingsPage::Appearance => {
+                        self.appearance_menu(ui);
+                    }
+                    SettingsPage::Host => {
+                        egui::ScrollArea::vertical().show(ui, |ui| self.host_menu(ui));
+                    }
+                }
+            });
+    }
+
+    fn workbench(&mut self, ui: &mut Ui) {
         self.palette_shortcuts(ui.ctx());
         let compact = ui.available_width() < 980.0;
         let navigator_visible = self.local.view.navigator_open && !self.tool_fills_window();
@@ -55,7 +162,12 @@ impl Desktop {
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if !navigator_visible {
-                            self.application_overflow(ui, true);
+                            let commands =
+                                named_icon(ui.add(icon_button(Icon::Search)), "Commands… Ctrl+K");
+                            if commands.clicked() {
+                                self.open_palette();
+                            }
+                            self.settings_button(ui);
                         }
                         for (tab, label, icon) in [
                             (SideTab::Terminal, "Terminal", Icon::Terminal),
@@ -237,34 +349,30 @@ impl Desktop {
                     self.conversation(ui);
                 }
             });
-        if let Some(id) = self.local.view.session.clone() {
-            self.extension_dialog(ui.ctx(), &id);
-        }
-        self.forms(ui.ctx());
-        self.host_windows(ui.ctx());
-        self.provider_window(ui.ctx());
-        self.terminal_stop_confirmation(ui.ctx());
-        self.terminals.show_screen_text(ui.ctx());
     }
 
     fn appearance_menu(&mut self, ui: &mut Ui) {
-        for (label, theme) in [
-            ("System", super::state::Theme::System),
-            ("Light", super::state::Theme::Light),
-            ("Dark", super::state::Theme::Dark),
-        ] {
-            if ui
-                .selectable_label(self.local.view.theme == theme, label)
-                .clicked()
-            {
-                self.local.view.theme = theme;
-                ui.ctx().set_theme(theme.preference());
-                ui.close();
+        ui.label(render::heading(ui, "Theme", 16.0));
+        ui.horizontal_wrapped(|ui| {
+            for (label, theme) in [
+                ("System", super::state::Theme::System),
+                ("Light", super::state::Theme::Light),
+                ("Dark", super::state::Theme::Dark),
+            ] {
+                if ui
+                    .selectable_label(self.local.view.theme == theme, label)
+                    .clicked()
+                {
+                    self.local.view.theme = theme;
+                    ui.ctx().set_theme(theme.preference());
+                }
             }
-        }
-        ui.separator();
-        egui::gui_zoom::zoom_menu_buttons(ui);
-        ui.separator();
+        });
+        ui.add_space(12.0);
+        ui.label(render::heading(ui, "Zoom", 16.0));
+        ui.horizontal_wrapped(egui::gui_zoom::zoom_menu_buttons);
+        ui.add_space(12.0);
+        ui.label(render::heading(ui, "Accessibility", 16.0));
         let system = self.system_accessibility;
         let preference = &mut self.local.view.accessibility;
         let system_contrast = system.contrast.is_some();
@@ -310,58 +418,18 @@ impl Desktop {
     fn host_menu(&mut self, ui: &mut Ui) {
         if ui.button("Reconnect").clicked() {
             self.connect();
-            ui.close();
         }
         if ui
             .add_enabled(self.hello.is_some(), Button::new("Pair a device"))
             .clicked()
         {
             self.pairing.open = true;
-            ui.close();
         }
         if ui
-            .add_enabled(
-                self.hello.is_some() && !self.local.view.selected.root.is_empty(),
-                Button::new("Providers"),
-            )
-            .clicked()
-        {
-            self.open_providers();
-            ui.close();
-        }
-        if let Some(root) = self.selected_root() {
-            let details = format!(
-                "{} · {}\nOMP loads this environment’s provider extensions and may open the workstation browser.",
-                root.environment, root.path
-            );
-            if ui
-                .add_enabled(
-                    self.hello.is_some() && !self.connecting,
-                    Button::new("Provider sign-in…"),
-                )
-                .on_hover_text(details)
-                .clicked()
-            {
-                self.provider_login();
-                ui.close();
-            }
-        }
-        if ui
-            .add_enabled(
-                self.hello.is_some() && !self.local.view.selected.root.is_empty(),
-                Button::new("OMP configuration…"),
-            )
-            .clicked()
-        {
-            self.open_management();
-            ui.close();
-        }
-        if ui
-            .add_enabled(self.hello.is_some(), Button::new("Manage OMP"))
+            .add_enabled(self.hello.is_some(), Button::new("OMP installation…"))
             .clicked()
         {
             self.open_engine();
-            ui.close();
         }
         if ui
             .add_enabled(
@@ -371,7 +439,6 @@ impl Desktop {
             .clicked()
         {
             self.open_worktrees();
-            ui.close();
         }
         if ui
             .add_enabled(self.hello.is_some(), Button::new("Shut down host…"))
@@ -383,7 +450,6 @@ impl Desktop {
                 None,
                 Some(json!({"confirmed": false})),
             );
-            ui.close();
         }
         if let Some(hello) = &self.hello {
             let healthy = hello.engine.error.is_none();
@@ -512,27 +578,68 @@ impl Desktop {
                 self.action(&session.id, "resume", json!({}));
                 ui.close();
             }
+            if attached && self.supports_session_goals() && ui.button("Goal...").clicked() {
+                self.open_goal_dialog(&session.id);
+                ui.close();
+            }
+            if attached && ui.button("Session usage…").clicked() {
+                self.open_session_usage(&session.id);
+                ui.close();
+            }
             if ui.button("Subagents…").clicked() {
                 self.open_subagents(session);
                 ui.close();
             }
-            if self
-                .hello
-                .as_ref()
-                .is_some_and(|hello| hello.capabilities.iter().any(|item| item == "mcp-check"))
-                && ui
-                    .add_enabled(
-                        attached && !busy(&session.status),
-                        Button::new("Test MCP connection…"),
-                    )
+            ui.menu_button("MCP connections", |ui| {
+                let enabled = attached && !busy(&session.status);
+                if ui
+                    .add_enabled(enabled, Button::new("List configured servers"))
                     .clicked()
-            {
-                self.open_form(Form::McpCheck {
-                    session: session.id.clone(),
-                    server: String::new(),
-                });
-                ui.close();
-            }
+                {
+                    self.action(&session.id, "prompt", json!({"message":"/mcp list"}));
+                    ui.close();
+                }
+                let supports_check = self
+                    .hello
+                    .as_ref()
+                    .is_some_and(|hello| hello.capabilities.iter().any(|item| item == "mcp-check"));
+                let lifecycle = self
+                    .transcripts
+                    .get(&session.id)
+                    .is_some_and(|t| t.mcp_lifecycle);
+                let unauth = self
+                    .transcripts
+                    .get(&session.id)
+                    .is_some_and(|t| t.mcp_unauth);
+                if lifecycle
+                    && ui
+                        .add_enabled(enabled, Button::new("Reload MCP configuration"))
+                        .clicked()
+                {
+                    self.action(&session.id, "mcp_reload", json!({}));
+                    ui.close();
+                }
+                for (label, operation, available) in [
+                    ("Test connection...", "mcp_check", enabled && supports_check),
+                    ("Reauthorize in browser...", "reauthorize", enabled),
+                    ("Reconnect server...", "mcp_reconnect", enabled && lifecycle),
+                    ("Clear stored OAuth...", "mcp_unauth", enabled && unauth),
+                ] {
+                    if (operation == "mcp_reconnect" && !lifecycle)
+                        || (operation == "mcp_unauth" && !unauth)
+                    {
+                        continue;
+                    }
+                    if ui.add_enabled(available, Button::new(label)).clicked() {
+                        self.open_form(Form::McpConnection {
+                            session: session.id.clone(),
+                            server: String::new(),
+                            operation,
+                        });
+                        ui.close();
+                    }
+                }
+            });
             if ui.button("Session tree…").clicked() {
                 self.open_entries(session, true);
                 ui.close();
@@ -559,11 +666,42 @@ impl Desktop {
             self.export_session(&session.id);
             ui.close();
         }
+        if self.hello.as_ref().is_some_and(|hello| {
+            hello
+                .capabilities
+                .iter()
+                .any(|item| item == "clear-context")
+        }) && ui
+            .add_enabled(
+                attached && !held && !busy(&session.status),
+                Button::new("Clear conversation..."),
+            )
+            .clicked()
+        {
+            self.open_form(Form::ClearContext {
+                session: session.id.clone(),
+            });
+            ui.close();
+        }
         if ui
             .add_enabled(attached && !held, Button::new("Compact context"))
             .clicked()
         {
             self.action(&session.id, "compact", json!({}));
+            ui.close();
+        }
+        if self
+            .transcripts
+            .get(&session.id)
+            .is_some_and(|transcript| transcript.deletable_session_id.is_some())
+            && ui
+                .add_enabled(
+                    attached && !held && !busy(&session.status),
+                    Button::new("Delete saved session…"),
+                )
+                .clicked()
+        {
+            self.open_delete_session(&session.id, None);
             ui.close();
         }
         if ui
@@ -583,35 +721,28 @@ impl Desktop {
         }
     }
 
-    fn application_overflow(&mut self, ui: &mut Ui, include_commands: bool) {
-        icon_menu(ui, render::WorkbenchIcon::More, "Application", |ui| {
-            if include_commands && ui.button("Commands… Ctrl+K").clicked() {
-                self.open_palette();
-                ui.close();
-            }
-            ui.menu_button("Appearance", |ui| self.appearance_menu(ui));
-            ui.menu_button("Host", |ui| self.host_menu(ui));
-        });
-    }
-
     fn navigator(&mut self, ui: &mut Ui) {
         use render::WorkbenchIcon as Icon;
         Panel::bottom("navigator-footer")
             .show_separator_line(false)
-            .exact_size(32.0)
-            .frame(egui::Frame::NONE)
+            .exact_size(72.0)
+            .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(2, 4)))
             .show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    let commands = Button::new((glyph_atom(Icon::Search), "Commands"))
-                        .frame_when_inactive(false);
-                    let response = ui.add(commands);
-                    if named_icon(response, "Commands… Ctrl+K").clicked() {
-                        self.open_palette();
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        self.application_overflow(ui, false)
-                    });
-                });
+                ui.spacing_mut().item_spacing.y = 4.0;
+                let row = |ui: &mut Ui, icon, label: &'static str| {
+                    ui.add(
+                        Button::new((glyph_atom(icon), label, egui::Atom::grow()))
+                            .frame_when_inactive(false)
+                            .min_size(egui::vec2(ui.available_width(), 30.0)),
+                    )
+                };
+                if row(ui, Icon::Sliders, "Settings").clicked() {
+                    self.settings = Some(SettingsPage::Omp);
+                }
+                let commands = row(ui, Icon::Search, "Commands");
+                if named_icon(commands, "Commands… Ctrl+K").clicked() {
+                    self.open_palette();
+                }
             });
         let create = Button::new((
             glyph_atom(Icon::Plus),
@@ -638,7 +769,7 @@ impl Desktop {
         ui.horizontal(|ui| {
             ui.label(render::heading(ui, "Projects", 14.0));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                icon_menu(ui, Icon::Sliders, "Manage", |ui| {
+                icon_menu(ui, Icon::More, "Project actions", |ui| {
                     if ui
                         .add_enabled(self.hello.is_some(), Button::new("Add workspace…"))
                         .clicked()
@@ -1035,7 +1166,9 @@ impl Desktop {
             .show_separator_line(false)
             .frame(render::frame(ui, BASE, 0).inner_margin(egui::Margin::symmetric(0, 5)))
             .show(ui, |ui| {
-                self.composer(ui, &session, attached);
+                if !self.inline_custom_view(ui, &session.id) {
+                    self.composer(ui, &session, attached);
+                }
             });
         render::frame(ui, BASE, 0)
             .inner_margin(egui::Margin::symmetric(0, 8))
@@ -1052,9 +1185,14 @@ impl Desktop {
         let mut attachment = None;
         let mut abort = false;
         let mut action = None;
+        let mut switch_model = false;
+        let native_model_picker = self.supports_model_picker();
         let pending = self.pending.values().any(|(id, _)| id == session);
         let connected = self.hello.is_some() && !self.connecting;
         let transcript = self.transcripts.get(session);
+        if let Some(transcript) = transcript.filter(|_| connected && attached) {
+            extension_widgets(ui, transcript, false);
+        }
         let selected_model = transcript
             .and_then(|item| item.model.as_ref())
             .or(model)
@@ -1284,6 +1422,12 @@ impl Desktop {
                                     ui.small(format!("Context {tokens} / {window}"));
                                 }
                                 ui.separator();
+                                if native_model_picker {
+                                    if ui.button("Switch model...").clicked() {
+                                        switch_model = true;
+                                        ui.close();
+                                    }
+                                } else {
                                 if ui.button("Fetch models").clicked() {
                                     action = Some(("get_available_models", json!({})));
                                     ui.close();
@@ -1308,6 +1452,7 @@ impl Desktop {
                                             ui.close();
                                         }
                                     }
+                                }
                                 }
                             })
                             .response
@@ -1346,6 +1491,25 @@ impl Desktop {
                     },
                 );
             });
+        if let Some(transcript) = self
+            .transcripts
+            .get(session)
+            .filter(|_| connected && attached)
+        {
+            extension_widgets(ui, transcript, true);
+            if !transcript.extension_presentation.statuses.is_empty() {
+                ScrollArea::vertical()
+                    .id_salt("extension-statuses")
+                    .max_height(40.0)
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            for status in transcript.extension_presentation.statuses.values() {
+                                ui.weak(status);
+                            }
+                        });
+                    });
+            }
+        }
         if editor_focused {
             ui.painter().rect_stroke(
                 tray.response.rect,
@@ -1362,6 +1526,9 @@ impl Desktop {
         }
         if abort {
             self.action(session, "abort", json!({}));
+        }
+        if switch_model {
+            self.open_model_picker(false);
         }
         if let Some((name, data)) = action {
             self.action(session, name, data);
@@ -1466,7 +1633,7 @@ impl Desktop {
                     .color(super::render::tint(ui, MUTED)),
             );
         }
-        if self.local.view.selected.root.is_empty() {
+        if self.local.view.selected.root.is_empty() && tab != SideTab::Terminal {
             ui.label(
                 RichText::new("Select a root to inspect its files and changes.")
                     .color(super::render::tint(ui, MUTED)),
@@ -1914,6 +2081,28 @@ impl Desktop {
         self.form_focus = true;
     }
 
+    pub(super) fn open_delete_session(
+        &mut self,
+        session: &str,
+        submitted: Option<super::state::Draft>,
+    ) {
+        if let Some(session_id) = self
+            .transcripts
+            .get(session)
+            .and_then(|transcript| transcript.deletable_session_id.clone())
+        {
+            self.open_form(Form::DeleteSession {
+                session: session.into(),
+                session_id,
+                submitted,
+            });
+        } else {
+            self.error = Some(
+                "Open a saved session with the companion OMP engine before deleting it.".into(),
+            );
+        }
+    }
+
     fn forms(&mut self, ctx: &egui::Context) {
         let Some(mut form) = self.form.take() else {
             return;
@@ -1921,13 +2110,29 @@ impl Desktop {
         let mut open = true;
         let mut submission = None;
         let mut rename = None;
-        let mut mcp_check = None;
+        let mut mcp_connection = None;
+        let mut clear_context = None;
+        let mut delete_session = None;
         let mut edit = None;
         let title = match form {
             Form::Workspace { .. } => "Add workspace",
             Form::Session { .. } => "New session",
             Form::Rename { .. } => "Rename session",
-            Form::McpCheck { .. } => "Test MCP connection",
+            Form::ClearContext { .. } => "Clear conversation",
+            Form::DeleteSession { .. } => "Delete saved session",
+            Form::McpConnection {
+                operation: "reauthorize",
+                ..
+            } => "Reauthorize MCP server",
+            Form::McpConnection {
+                operation: "mcp_reconnect",
+                ..
+            } => "Reconnect MCP server",
+            Form::McpConnection {
+                operation: "mcp_unauth",
+                ..
+            } => "Clear stored MCP OAuth",
+            Form::McpConnection { .. } => "Test MCP connection",
             Form::EditWorkspace(_) => "Edit workspace",
         };
         egui::Window::new(title).open(&mut open).collapsible(false).resizable(false)
@@ -1954,7 +2159,7 @@ impl Desktop {
                         if let Some(root) = selected {
                             ui.label(format!("{} · {}", root.environment, root.path));
                             if self.sessions.iter().any(|session| session.uses_directory(&root.environment, &root.path)) {
-                                ui.label("Other sessions use this working directory. Use Application → Host → Worktrees to isolate a Git checkout.");
+                                ui.label("Other sessions use this working directory. Use Settings → Host → Worktrees to isolate a Git checkout.");
                             }
                             ui.label("Starting OMP can load executable extensions, hooks, and project configuration. Use a root you trust.");
                         }
@@ -1989,14 +2194,48 @@ impl Desktop {
                             rename = Some((session.clone(), name.trim().to_owned()));
                         }
                     }
-                    Form::McpCheck { session, server } => {
+                    Form::ClearContext { session } => {
+                        if let Some(row) = self.sessions.iter().find(|row| row.id == *session) {
+                            ui.strong(&row.name);
+                        }
+                        ui.label("Start with empty context in this session. Earlier messages remain in saved history.");
+                        if ui.button("Clear conversation").clicked() {
+                            clear_context = Some(session.clone());
+                        }
+                    }
+                    Form::DeleteSession { session, session_id, submitted } => {
+                        if let Some(row) = self.sessions.iter().find(|row| row.id == *session) {
+                            ui.strong(&row.name);
+                        }
+                        ui.label("Delete this saved OMP conversation and start a new one in the current chat.");
+                        ui.monospace(session_id.as_str());
+                        if ui.button("Delete history").clicked() {
+                            delete_session = Some((session.clone(), session_id.clone(), submitted.clone()));
+                        }
+                    }
+                    Form::McpConnection { session, server, operation } => {
                         if let Some(row) = self.sessions.iter().find(|row| row.id == *session) {
                             ui.label(format!("{} · {} · {}", row.name, row.environment, row.cwd));
                         }
-                        ui.label("OMP opens a temporary connection and lists the available tools.");
+                        let label = match *operation {
+                            "reauthorize" => {
+                                ui.label("Authorize this MCP server in the workstation browser.");
+                                "Start authorization"
+                            }
+                            "mcp_reconnect" => "Reconnect",
+                            "mcp_unauth" => {
+                                ui.label("Remove the selected server's stored OAuth credentials from this OMP profile.");
+                                "Clear stored OAuth"
+                            }
+                            _ => {
+                                ui.label("OMP opens a temporary connection and lists the available tools.");
+                                "Test connection"
+                            }
+                        };
                         focus_first(input(ui, "Configured MCP server name", server));
-                        if ui.add_enabled(!server.trim().is_empty(), Button::new("Test connection")).clicked() {
-                            mcp_check = Some((session.clone(), server.trim().to_owned()));
+                        if ui.add_enabled(omp_gui::valid_mcp_server_name(server.trim())
+                            && (*operation != "mcp_check" || !server.trim().contains(' ')), Button::new(label)).clicked() {
+                            mcp_connection = Some((session.clone(), server.trim().to_owned(), *operation));
                         }
                     }
                     Form::EditWorkspace(workspace) => {
@@ -2064,18 +2303,51 @@ impl Desktop {
                 Some(json!({"name": name})),
             );
         }
-        if let Some((session, server)) = mcp_check
-            && self
-                .action(&session, "mcp_check", json!({"server":server}))
-                .is_some()
+        if let Some(session) = clear_context {
+            open &= self.action(&session, "clear_context", json!({})).is_none();
+        }
+        if let Some((session, session_id, submitted)) = delete_session
+            && let Some(id) = self.action(
+                &session,
+                "delete_session",
+                json!({"sessionId":session_id, "confirmed":true}),
+            )
         {
+            if let Some(draft) = submitted {
+                self.pending.insert(id, (session, draft));
+            }
             open = false;
+        }
+        if let Some((session, server, operation)) = mcp_connection {
+            let sent = if operation == "reauthorize"
+                && self
+                    .transcripts
+                    .get(&session)
+                    .is_some_and(|transcript| transcript.mcp_oauth)
+            {
+                self.action(&session, "mcp_reauth", json!({"server":server}))
+            } else if operation == "reauthorize" {
+                self.action(
+                    &session,
+                    "prompt",
+                    json!({"message":format!("/mcp reauth {server}")}),
+                )
+            } else {
+                self.action(&session, operation, json!({"server":server}))
+            };
+            open &= sent.is_none();
         }
         if open || self.form_pending {
             self.form = Some(form);
         }
     }
 
+    fn tier_label(tier: &Value) -> &str {
+        tier["name"]
+            .as_str()
+            .or_else(|| tier["model"].as_str())
+            .unwrap_or("?")
+    }
     fn extension_dialog(&mut self, ctx: &egui::Context, session: &str) {
         let Some(request) = self
             .transcripts
@@ -2087,12 +2359,20 @@ impl Desktop {
         };
         let id = field(&request, "id");
         let kind = field(&request, "method");
+        if kind == "custom" {
+            return;
+        }
         let structured = matches!(kind, "form" | "ask");
         if structured {
             self.dialog_form.prepare(&request);
         }
         if self.dialog_value.0 != id {
-            self.dialog_value = (id.to_owned(), field(&request, "prefill").to_owned());
+            let prefill = if request["planReview"] == true {
+                field(&request["planOptions"], "feedback")
+            } else {
+                field(&request, "prefill")
+            };
+            self.dialog_value = (id.to_owned(), prefill.to_owned());
         }
         let title = request["title"].as_str().unwrap_or("OMP extension");
         let mut response = None;
@@ -2102,12 +2382,269 @@ impl Desktop {
             .default_width(360.0)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                render::text(ui, field(&request, "message"));
+                let message = field(&request, "message");
+                let editable_plan = kind == "confirm" && request["planOptions"].is_object();
+                if !editable_plan {
+                    if kind == "confirm" && (message.len() > 240 || message.lines().count() > 4) {
+                        ScrollArea::vertical()
+                            .max_height(250.0)
+                            .show(ui, |ui| render::text(ui, message));
+                    } else {
+                        render::text(ui, message);
+                    }
+                }
                 match kind {
                     "form" | "ask" => response = self.dialog_form.render(ui),
+                    "confirm" if request["planOptions"].is_object() => {
+                        let options = &request["planOptions"];
+                        if let Some(notice) = options["notice"].as_str() {
+                            ui.label(notice);
+                        }
+                        let save_path = field(options, "savePath");
+                        if self.plan_text.0 != id {
+                            // A refine lands as a new dialog for the same plan: keep the
+                            // retained notes and re-anchor them against the refined text
+                            // (the TUI review's #restore). Section removals do not survive
+                            // the review (the TUI's annotation state excludes them).
+                            let reanchor =
+                                self.plan_notes.0 == save_path && !self.plan_notes.1.is_empty();
+                            self.plan_text = (id.to_owned(), message.to_owned(), message.to_owned());
+                            if reanchor {
+                                reanchor_plan_notes(&mut self.plan_notes.1, &self.plan_text.2);
+                                self.plan_deleted.clear();
+                            }
+                        }
+                        if self.plan_notes.0 != save_path {
+                            self.plan_notes = (save_path.to_owned(), Vec::new());
+                            self.plan_note_draft = String::new();
+                            self.plan_target = None;
+                            self.plan_deleted.clear();
+                        }
+                        let tiers = options["tiers"].as_array();
+                        let tier_count = tiers.map_or(0, Vec::len);
+                        if self.plan_tier.0 != id {
+                            let start = options["tierIndex"].as_u64().unwrap_or(0) as usize;
+                            self.plan_tier = (id.to_owned(), start.min(tier_count.saturating_sub(1)));
+                        }
+                        if ui.button("Copy plan").clicked() {
+                            ui.ctx().copy_text(self.plan_text.2.clone());
+                        }
+                        let mut selected_tier = self.plan_tier.1;
+                        if tier_count > 1 {
+                            ui.horizontal(|ui| {
+                                ui.label("Execution model:");
+                                egui::ComboBox::from_id_salt("omp-plan-tier")
+                                    .selected_text(
+                                        tiers.and_then(|list| list.get(selected_tier)).map_or("", Self::tier_label),
+                                    )
+                                    .show_ui(ui, |ui| {
+                                        for (index, tier) in tiers.into_iter().flatten().enumerate() {
+                                            ui.selectable_value(&mut selected_tier, index, Self::tier_label(tier));
+                                        }
+                                    });
+                            });
+                        }
+                        self.plan_tier.1 = selected_tier;
+                        let selected_role = tiers
+                            .and_then(|list| list.get(selected_tier))
+                            .and_then(|tier| tier["role"].as_str())
+                            .map(str::to_owned);
+                        // TUI keep-context gate: unavailable above 95% of the selected tier's window.
+                        let usage = &options["contextUsage"];
+                        let window = tiers
+                            .and_then(|list| list.get(selected_tier))
+                            .and_then(|tier| tier["contextWindow"].as_u64())
+                            .or_else(|| usage["contextWindow"].as_u64());
+                        let over_context = usage["tokens"]
+                            .as_u64()
+                            .zip(window)
+                            .is_some_and(|(tokens, window)| {
+                                window > 0 && tokens.saturating_mul(100) > window.saturating_mul(95)
+                            });
+                        let plan_out = ScrollArea::vertical()
+                            .max_height(240.0)
+                            .show(ui, |ui| {
+                                TextEdit::multiline(&mut self.plan_text.2)
+                                    .desired_rows(8)
+                                    .hint_text("Plan (editable)")
+                                    .show(ui)
+                            });
+                        // The editor reports its cursor range only while focused; keep the
+                        // last anchor so the note controls survive the click onto them.
+                        // A collapsed cursor anchors a note to its line, the TUI review's
+                        // line annotations.
+                        if let Some(range) = plan_out.inner.cursor_range {
+                            let chars = range.as_sorted_char_range();
+                            if chars.start < chars.end {
+                                self.plan_target = Some(PlanNoteTarget::Quote(
+                                    self.plan_text.2.char_range(chars).to_owned(),
+                                ));
+                            } else {
+                                let text = self.plan_text.2.as_str();
+                                let byte = text
+                                    .char_indices()
+                                    .nth(chars.start.0.min(text.chars().count()))
+                                    .map_or(text.len(), |(offset, _)| offset);
+                                self.plan_target = Some(PlanNoteTarget::Line(
+                                    line_at(text, byte).trim_end().to_owned(),
+                                ));
+                            }
+                        }
+                        // The TUI review deletes sections outright; the desktop marks them
+                        // for removal and the refine feedback names them.
+                        let sections = plan_sections(&self.plan_text.2);
+                        if sections.iter().any(|section| !section.title.is_empty()) {
+                            ui.collapsing("Remove sections", |ui| {
+                                for section in &sections {
+                                    if section.title.is_empty() {
+                                        continue;
+                                    }
+                                    let mut checked = self.plan_deleted.contains(&section.title);
+                                    if ui.checkbox(&mut checked, section.title.as_str()).changed() {
+                                        if checked {
+                                            self.plan_deleted.push(section.title.clone());
+                                        } else {
+                                            self.plan_deleted.retain(|title| title != &section.title);
+                                        }
+                                    }
+                                }
+                            });
+                        }
+                        // Plan notes (the TUI review's annotations): select plan text or
+                        // park the cursor on a line, type a note, attach it; Refine merges
+                        // notes into feedback.
+                        if let Some(target) = self.plan_target.clone() {
+                            ui.horizontal(|ui| {
+                                let anchor = target_anchor(&target);
+                                let preview: String = anchor.chars().take(40).collect();
+                                let ellipsis = if anchor.chars().count() > 40 { "\u{2026}" } else { "" };
+                                ui.add(
+                                    TextEdit::singleline(&mut self.plan_note_draft)
+                                        .hint_text(format!("Note on \u{201C}{preview}{ellipsis}\u{201D}"))
+                                        .char_limit(512),
+                                );
+                                if ui
+                                    .add_enabled(!self.plan_note_draft.trim().is_empty(), Button::new("Add note"))
+                                    .clicked()
+                                {
+                                    self.plan_notes.1
+                                        .push((target, self.plan_note_draft.trim().to_owned()));
+                                    self.plan_note_draft.clear();
+                                    self.plan_target = None;
+                                }
+                            });
+                        }
+                        if !self.plan_notes.1.is_empty() {
+                            ui.horizontal_wrapped(|ui| {
+                                for (target, note) in &self.plan_notes.1 {
+                                    let anchor = target_anchor(target);
+                                    let preview: String = anchor.chars().take(32).collect();
+                                    let ellipsis = if anchor.chars().count() > 32 { "\u{2026}" } else { "" };
+                                    ui.label(
+                                        RichText::new(format!("\u{201C}{preview}{ellipsis}\u{201D} \u{2014} {note}"))
+                                            .small()
+                                            .color(MUTED),
+                                    );
+                                }
+                                if ui.small_button("Clear notes").clicked() {
+                                    self.plan_notes.1.clear();
+                                    self.plan_target = None;
+                                }
+                            });
+                        }
+                        let edited = (self.plan_text.2 != self.plan_text.1).then(|| self.plan_text.2.clone());
+                        let decision = |action: &str| {
+                            let mut data = json!({"action": action});
+                            if let Some(role) = &selected_role {
+                                data["role"] = json!(role);
+                            }
+                            if let Some(content) = &edited {
+                                data["content"] = json!(content);
+                            }
+                            json!({"data": data})
+                        };
+                        ui.add(
+                            TextEdit::multiline(&mut self.dialog_value.1)
+                                .desired_rows(2)
+                                .hint_text("Refinement feedback")
+                                .char_limit(2048),
+                        );
+                        // The TUI review carries annotations as structured feedback; merge
+                        // plan notes and section removals into the same format. Without
+                        // either, the plain free-text box stays the feedback.
+                        let refine_feedback =
+                            if self.plan_notes.1.is_empty() && self.plan_deleted.is_empty() {
+                                self.dialog_value.1.clone()
+                            } else {
+                                build_refinement_feedback(
+                                    &self.plan_text.2,
+                                    &self.plan_deleted,
+                                    &self.plan_notes.1,
+                                    &self.dialog_value.1,
+                                )
+                            };
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .add_enabled(!over_context, egui::Button::new("Approve and keep context"))
+                                .clicked()
+                            {
+                                response = Some(decision("approve"));
+                                self.clear_plan_annotations();
+                            }
+                            if options["contextChoices"] == true {
+                                if ui.button("Approve and execute").clicked() {
+                                    response = Some(decision("execute"));
+                                    self.clear_plan_annotations();
+                                }
+                                if ui.button("Approve and compact context").clicked() {
+                                    response = Some(decision("compact"));
+                                    self.clear_plan_annotations();
+                                }
+                            }
+                            if ui
+                                .add_enabled(
+                                    !self.dialog_value.1.trim().is_empty()
+                                        || !self.plan_notes.1.is_empty()
+                                        || !self.plan_deleted.is_empty(),
+                                    egui::Button::new("Refine plan"),
+                                )
+                                .clicked()
+                            {
+                                let mut refine =
+                                    json!({"action":"refine","feedback":refine_feedback.clone()});
+                                if let Some(content) = &edited {
+                                    refine["content"] = json!(content);
+                                }
+                                response = Some(json!({"data": refine}));
+                            }
+                            if ui.button("Decline").clicked() {
+                                response = Some(json!({"confirmed":false}));
+                            }
+                        });
+                        ui.collapsing("Save plan", |ui| {
+                            let key = ui.scope_id().with(id);
+                            let mut path: String = ui.data(|data| data.get_temp(key))
+                                .unwrap_or_else(|| field(options, "savePath").to_owned());
+                            ui.add(TextEdit::singleline(&mut path).hint_text("Save path").char_limit(512));
+                            if ui.add_enabled(!path.trim().is_empty(), egui::Button::new("Save")).clicked() {
+                                let mut save =
+                                    json!({"action":"save","path":path,"feedback":refine_feedback.clone()});
+                                if let Some(content) = &edited {
+                                    save["content"] = json!(content);
+                                }
+                                response = Some(json!({"data": save}));
+                            }
+                            ui.data_mut(|data| data.insert_temp(key, path));
+                        });
+                    }
                     "confirm" => {
                         ui.horizontal(|ui| {
-                            if ui.button("Confirm").clicked() {
+                            let accept = if request["planReview"] == true {
+                                "Approve and keep context"
+                            } else {
+                                "Confirm"
+                            };
+                            if ui.button(accept).clicked() {
                                 response = Some(json!({"confirmed": true}));
                             }
                             if ui.button("Decline").clicked() {
@@ -2144,7 +2681,7 @@ impl Desktop {
                         ui.label("This extension request can be cancelled here.");
                     }
                 }
-                if !structured && ui.button("Cancel").clicked() {
+                if !structured && request["planReview"] != true && ui.button("Cancel").clicked() {
                     response = Some(json!({"cancelled": true}));
                 }
             });
@@ -2228,7 +2765,7 @@ impl Desktop {
         if let Some(data) = &self.engine {
             let mut open = true;
             let mut check_release = false;
-            egui::Window::new("Manage OMP")
+            egui::Window::new("OMP installation")
                 .open(&mut open)
                 .collapsible(false)
                 .default_width(440.0)
@@ -2563,7 +3100,12 @@ fn glyph_atom(icon: render::WorkbenchIcon) -> egui::Atom<'static> {
     })
 }
 
-fn inline_tab(ui: &mut Ui, button: Button<'_>, label: &str, selected: bool) -> egui::Response {
+pub(super) fn inline_tab(
+    ui: &mut Ui,
+    button: Button<'_>,
+    label: &str,
+    selected: bool,
+) -> egui::Response {
     let response = ui.add(button.frame_when_inactive(false));
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::Button, response.enabled(), selected, label)
@@ -2606,7 +3148,11 @@ fn icon_menu(ui: &mut Ui, icon: render::WorkbenchIcon, name: &str, contents: imp
     named_icon(response, name);
 }
 
-fn flat_row(ui: &mut Ui, selected: bool, label: impl Into<egui::WidgetText>) -> egui::Response {
+pub(super) fn flat_row(
+    ui: &mut Ui,
+    selected: bool,
+    label: impl Into<egui::WidgetText>,
+) -> egui::Response {
     let button = Button::new((label.into(), egui::Atom::grow()))
         .selected(selected)
         .frame_when_inactive(selected)
@@ -2620,6 +3166,28 @@ fn flat_row(ui: &mut Ui, selected: bool, label: impl Into<egui::WidgetText>) -> 
         button
     };
     ui.add(button)
+}
+
+fn extension_widgets(ui: &mut Ui, transcript: &super::transcript::Transcript, below: bool) {
+    let widgets = || {
+        transcript
+            .extension_presentation
+            .widgets
+            .values()
+            .filter(|widget| widget.below_editor == below)
+    };
+    if widgets().next().is_some() {
+        ScrollArea::vertical()
+            .id_salt(("extension-widgets", below))
+            .max_height(80.0)
+            .show(ui, |ui| {
+                for widget in widgets() {
+                    for line in &widget.lines {
+                        ui.monospace(line);
+                    }
+                }
+            });
+    }
 }
 
 pub(super) fn busy(status: &str) -> bool {
@@ -2642,5 +3210,342 @@ fn mode_name(mode: &str) -> &str {
         "steer" => "Steer",
         "follow_up" => "Follow up",
         _ => "Prompt",
+    }
+}
+
+/// Whitespace-normalized one-line quote, rendered the way the TUI's `quoteLine` does.
+fn quote_line(quote: &str) -> String {
+    quote.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A plan note's anchor: selected text (a quote), or the line under a
+/// collapsed cursor (the TUI review's line annotations).
+#[derive(Clone)]
+pub(super) enum PlanNoteTarget {
+    Quote(String),
+    Line(String),
+}
+
+/// The one-line anchor shown beside a note: the normalized quote, or the
+/// line text the collapsed cursor anchored the note to.
+fn target_anchor(target: &PlanNoteTarget) -> String {
+    match target {
+        PlanNoteTarget::Quote(quote) => quote_line(quote),
+        PlanNoteTarget::Line(context) => context.clone(),
+    }
+}
+
+/// The text of the line containing `byte`.
+fn line_at(text: &str, byte: usize) -> &str {
+    let start = text[..byte].rfind('\n').map_or(0, |index| index + 1);
+    let end = text[byte..]
+        .find('\n')
+        .map_or(text.len(), |index| byte + index);
+    &text[start..end]
+}
+
+/// Re-anchor retained notes against a refined plan (the TUI review's
+/// `#restore`): a quote survives when the refined plan still contains it and
+/// a line note when a line still matches its context (equality or either
+/// containing the other); the rest are dropped.
+fn reanchor_plan_notes(notes: &mut Vec<(PlanNoteTarget, String)>, plan: &str) {
+    notes.retain(|(target, _)| match target {
+        PlanNoteTarget::Quote(quote) => plan.contains(quote.as_str()),
+        PlanNoteTarget::Line(context) => {
+            let want = quote_line(context);
+            !want.is_empty()
+                && plan.lines().any(|line| {
+                    let text = quote_line(line);
+                    !text.is_empty()
+                        && (text == want || text.contains(&want) || want.contains(&text))
+                })
+        }
+    });
+}
+
+impl Desktop {
+    /// Annotations are consumed when an approve/execute/compact decision
+    /// leaves the dialog; Refine re-anchors them against the refined plan
+    /// instead (the TUI review's `#restore`).
+    fn clear_plan_annotations(&mut self) {
+        self.plan_notes.1.clear();
+        self.plan_target = None;
+        self.plan_deleted.clear();
+    }
+}
+
+/// One section of a plan's markdown: its title with inline markdown
+/// stripped, and its source range in the plan text.
+struct PlanSectionInfo {
+    title: String,
+    start: usize,
+    end: usize,
+}
+
+/// Split `text` into sections the way the TUI's `parsePlanSections` does: the
+/// preamble before the first heading, then one section per ATX heading that is
+/// not inside a code fence.
+fn plan_sections(text: &str) -> Vec<PlanSectionInfo> {
+    let heading_re = Regex::new(r"^(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$").expect("static pattern");
+    let fence_re = Regex::new(r"^ {0,3}(`{3,}|~{3,})(.*)$").expect("static pattern");
+    let mut heads: Vec<(usize, String)> = Vec::new();
+    let mut fence: Option<(char, usize)> = None;
+    let mut offset = 0usize;
+    for line in text.split('\n') {
+        let start = offset;
+        offset += line.len() + 1;
+        let run = fence_re.find(line);
+        if let Some((fchar, flen)) = fence {
+            if let Some(m) = run {
+                let marker = &line[m.group(1).unwrap()];
+                let rest = &line[m.group(2).unwrap()];
+                if marker.starts_with(fchar)
+                    && marker.chars().count() >= flen
+                    && rest.trim().is_empty()
+                {
+                    fence = None;
+                }
+            }
+            continue;
+        }
+        if let Some(m) = run {
+            let marker = &line[m.group(1).unwrap()];
+            fence = Some((
+                marker.chars().next().expect("non-empty marker"),
+                marker.chars().count(),
+            ));
+            continue;
+        }
+        if let Some(m) = heading_re.find(line) {
+            let title = &line[m.group(2).unwrap()];
+            heads.push((start, strip_inline_markdown(title)));
+        }
+    }
+    let mut sections = Vec::new();
+    let first = heads.first().map_or(text.len(), |(start, _)| *start);
+    if first > 0 {
+        sections.push(PlanSectionInfo {
+            title: String::new(),
+            start: 0,
+            end: first,
+        });
+    }
+    for (index, (start, title)) in heads.iter().enumerate() {
+        let end = heads.get(index + 1).map_or(text.len(), |(next, _)| *next);
+        sections.push(PlanSectionInfo {
+            title: title.clone(),
+            start: *start,
+            end,
+        });
+    }
+    sections
+}
+
+/// Collapse inline markdown emphasis, links and code syntax into readable
+/// text: a port of the TUI's `stripInlineMarkdown` with default options.
+fn strip_inline_markdown(text: &str) -> String {
+    let mut out = text.to_owned();
+    // Images first, so the link pass below cannot eat their `(url)` part.
+    for (pattern, replacement) in [
+        (r"!\[([^\]]*)\]\([^)]*\)", "$1"),
+        (r"\[([^\]]*)\]\([^)]*\)", "$1"),
+        (r"\[([^\]]*)\]\[[^\]]*\]", "$1"),
+        (r"<([^>\s]+)>", "$1"),
+        (r"`([^`]+)`", "$1"),
+        (r"(\*\*|__)(.+?)\1", "$2"),
+        (r"(\*|_)(.+?)\2", "$2"),
+        (r"~~(.+?)~~", "$1"),
+    ] {
+        out = Regex::new(pattern)
+            .expect("static pattern")
+            .replace_all(&out, replacement);
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Merge plan notes and section removals into refinement feedback in the
+/// TUI's review format: a header, removed-section titles, then each annotated
+/// section's heading with its quoted target and note. Unanchored free-form
+/// feedback rides along as a preamble bullet.
+fn build_refinement_feedback(
+    plan: &str,
+    deleted: &[String],
+    notes: &[(PlanNoteTarget, String)],
+    feedback: &str,
+) -> String {
+    let mut out = String::from("Refinement feedback on the plan:\n");
+    if !feedback.trim().is_empty() {
+        out.push_str(&format!("- {}\n", feedback.trim()));
+    }
+    if !deleted.is_empty() {
+        out.push_str("\nRemove these sections:\n");
+        for title in deleted {
+            out.push_str(&format!("- {title}\n"));
+        }
+    }
+    if notes.is_empty() {
+        return out;
+    }
+    let sections = plan_sections(plan);
+    // Attribute each note to the section containing its anchor (plan order);
+    // an anchor no longer found in the plan falls back to the first section.
+    let mut attributed: Vec<Vec<&(PlanNoteTarget, String)>> = vec![Vec::new(); sections.len()];
+    for note in notes {
+        let anchor = match &note.0 {
+            PlanNoteTarget::Quote(quote) => quote.as_str(),
+            PlanNoteTarget::Line(context) => context.as_str(),
+        };
+        let at = plan.find(anchor).unwrap_or(0);
+        let index = sections
+            .iter()
+            .position(|s| s.start <= at && at < s.end)
+            .unwrap_or(0);
+        attributed[index].push(note);
+    }
+    for (group, section) in attributed.into_iter().zip(&sections) {
+        if group.is_empty() {
+            continue;
+        }
+        let title = if section.title.is_empty() {
+            "Plan preamble"
+        } else {
+            section.title.as_str()
+        };
+        out.push_str(&format!("\n## {title}\n"));
+        for (target, note) in group {
+            match target {
+                PlanNoteTarget::Quote(quote) => {
+                    out.push_str(&format!("> \"{}\"\n", quote_line(quote)));
+                }
+                PlanNoteTarget::Line(context) => {
+                    out.push_str(&format!("> Line: {context}\n"));
+                }
+            }
+            if !note.contains('\n') {
+                out.push_str(&format!("- {note}\n"));
+            } else {
+                let mut fence = String::from("```");
+                while note.contains(&fence) {
+                    fence.push('`');
+                }
+                out.push_str(&format!("{fence}md\n{note}\n{fence}\n"));
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refinement_feedback_merges_notes_in_tui_format() {
+        let plan = "# Goal\nDo the thing.\n\n## Steps\n1. First\n";
+        let notes = vec![
+            (
+                PlanNoteTarget::Quote("Do the thing.".to_owned()),
+                "Be explicit".to_owned(),
+            ),
+            (
+                PlanNoteTarget::Quote("Steps".to_owned()),
+                "Add a rollback".to_owned(),
+            ),
+        ];
+        assert_eq!(
+            build_refinement_feedback(plan, &[], &notes, "tighten wording"),
+            "Refinement feedback on the plan:\n- tighten wording\n\n## Goal\n> \"Do the thing.\"\n- Be explicit\n\n## Steps\n> \"Steps\"\n- Add a rollback\n",
+        );
+    }
+
+    #[test]
+    fn notes_without_free_text_and_unfound_quote() {
+        assert_eq!(
+            build_refinement_feedback(
+                "preamble text\n",
+                &[],
+                &[(
+                    PlanNoteTarget::Quote("missing".to_owned()),
+                    "note".to_owned()
+                )],
+                "",
+            ),
+            "Refinement feedback on the plan:\n\n## Plan preamble\n> \"missing\"\n- note\n",
+        );
+    }
+
+    #[test]
+    fn deleted_sections_line_targets_and_fenced_notes() {
+        let plan = "# Goal\nDo the thing.\n\n## Steps\n1. First\n";
+        let notes = vec![(
+            PlanNoteTarget::Line("Do the thing.".to_owned()),
+            "Reorder\nwith fences".to_owned(),
+        )];
+        assert_eq!(
+            build_refinement_feedback(plan, &["Steps".to_owned()], &notes, ""),
+            "Refinement feedback on the plan:\n\nRemove these sections:\n- Steps\n\n## Goal\n> Line: Do the thing.\n```md\nReorder\nwith fences\n```\n",
+        );
+    }
+
+    #[test]
+    fn line_at_extracts_the_containing_line() {
+        let text = "alpha\nbeta\ngamma";
+        assert_eq!(line_at(text, 0), "alpha");
+        assert_eq!(line_at(text, text.find('\n').unwrap() + 1), "beta");
+        assert_eq!(line_at(text, text.len()), "gamma");
+    }
+
+    #[test]
+    fn reanchor_keeps_surviving_targets_and_drops_stale_ones() {
+        let mut notes = vec![
+            (
+                PlanNoteTarget::Quote("Do the thing.".to_owned()),
+                "keep me".to_owned(),
+            ),
+            (
+                PlanNoteTarget::Quote("gone now".to_owned()),
+                "drop me".to_owned(),
+            ),
+            (
+                PlanNoteTarget::Line("1. First".to_owned()),
+                "line keep".to_owned(),
+            ),
+            (
+                PlanNoteTarget::Line("old line".to_owned()),
+                "line drop".to_owned(),
+            ),
+        ];
+        reanchor_plan_notes(
+            &mut notes,
+            "# Goal\nDo the thing.\n\n## Steps\n1. First, then\n",
+        );
+        let kept: Vec<(String, String)> = notes
+            .iter()
+            .map(|(target, note)| (target_anchor(target), note.clone()))
+            .collect();
+        assert_eq!(
+            kept,
+            vec![
+                ("Do the thing.".to_owned(), "keep me".to_owned()),
+                ("1. First".to_owned(), "line keep".to_owned())
+            ],
+        );
+    }
+
+    #[test]
+    fn fenced_headings_do_not_split_sections() {
+        let sections = plan_sections("# A\n```md\n## B\n```\nafter\n");
+        assert_eq!(sections.len(), 1);
+        assert_eq!(sections[0].title, "A");
+    }
+
+    #[test]
+    fn strip_inline_markdown_matches_tui_defaults() {
+        assert_eq!(
+            strip_inline_markdown("**Bold** and `code`"),
+            "Bold and code"
+        );
+        assert_eq!(strip_inline_markdown("[link](https://x)"), "link");
+        assert_eq!(strip_inline_markdown("  multi   space  "), "multi space");
     }
 }

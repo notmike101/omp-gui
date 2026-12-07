@@ -1,7 +1,9 @@
 pub mod engine;
+pub mod extension_presentation;
 pub mod host;
 pub mod install;
 mod management;
+pub use management::{SkillScriptReview, local_profile_settings, valid_mcp_server_name};
 pub mod providers;
 pub mod remote;
 pub mod terminal;

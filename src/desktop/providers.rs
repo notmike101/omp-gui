@@ -142,18 +142,35 @@ impl ProviderWindow {
 }
 
 impl Desktop {
+    pub(super) fn profile_provider_scope(&self, target: &Selection) -> bool {
+        target.workspace.is_empty()
+            && target.root.is_empty()
+            && self.hello.as_ref().is_some_and(|hello| {
+                hello
+                    .capabilities
+                    .iter()
+                    .any(|cap| cap == "provider-profile")
+            })
+            && !self.connecting
+    }
+
     pub(super) fn open_providers(&mut self) {
         if self.providers.as_ref().is_some_and(|item| item.loading) {
             return;
         }
         let target = self.local.view.selected.clone();
+        let query = if self.profile_provider_scope(&target) {
+            vec![("scope", "profile".into())]
+        } else {
+            vec![
+                ("workspace_id", target.workspace.clone()),
+                ("root_id", target.root.clone()),
+            ]
+        };
         let loading = self.enqueue(Request::Http {
             reply: Reply::Providers,
             path: "/v1/providers".into(),
-            query: vec![
-                ("workspace_id", target.workspace.clone()),
-                ("root_id", target.root.clone()),
-            ],
+            query,
             body: None,
         });
         self.providers = Some(ProviderWindow {
@@ -199,7 +216,9 @@ impl Desktop {
             });
         let mut open = true;
         let mut request = None;
-        let mut sign_in = None;
+        let mut sign_in = false;
+        let profile = self.profile_provider_scope(&view.target);
+        let available = target.is_some() || profile;
         let can_discover = self.hello.as_ref().is_some_and(|hello| {
             hello
                 .capabilities
@@ -229,6 +248,8 @@ impl Desktop {
             .collapsible(false).anchor(egui::Align2::CENTER_CENTER, [4.0, 0.0]).show(ctx, |ui| {
                 if let Some(root) = target {
                     render::text(ui, &format!("{} · {}", root.environment, root.path));
+                } else if profile {
+                    ui.label("Windows OMP profile");
                 } else {
                     ui.label("The provider root is no longer registered.");
                 }
@@ -249,7 +270,7 @@ impl Desktop {
                 }
                 if let Some(status) = &view.check_status { ui.label(status); }
                 if view.catalog.as_ref().is_some_and(|catalog| catalog.models.iter().any(|model| model.selector == view.check_model)) {
-                    ui.add_enabled_ui(!view.loading && target.is_some(), |ui| {
+                    ui.add_enabled_ui(!view.loading && available, |ui| {
                         ui.checkbox(&mut view.check_confirmed, "Send a small model request, which may incur charges");
                         if ui.add_enabled(view.check_confirmed, Button::new("Check selected model")).clicked() {
                             request = Some((Reply::ProviderChecked, json!({
@@ -260,7 +281,7 @@ impl Desktop {
                     });
                 }
                 ui.separator();
-                ui.add_enabled_ui(!view.loading && target.is_some(), |ui| {
+                ui.add_enabled_ui(!view.loading && available, |ui| {
                     ui.toggle_value(&mut view.accounts_open, "Stored OMP accounts");
                     if view.accounts_open {
                         let mut action = None;
@@ -282,7 +303,7 @@ impl Desktop {
                         if before != view.account_provider { view.accounts.clear(); view.account_selection = None; }
                         if can_sign_in && view.login_providers.iter().any(|provider| provider.available && provider.id == view.account_provider)
                             && ui.button("Sign in to selected provider").clicked() {
-                            sign_in = account_root.clone();
+                            sign_in = true;
                         }
                         if ui.add_enabled(!view.account_provider.trim().is_empty(), Button::new("List stored accounts")).clicked() {
                             action = Some(json!({"action":"list","provider":view.account_provider.trim()}));
@@ -296,8 +317,12 @@ impl Desktop {
                             && let Some(revision) = &account.revision {
                             ui.checkbox(&mut view.confirm_account, "Remove this credential and disconnect the provider where supported");
                             if ui.add_enabled(view.confirm_account, Button::new("Remove selected credential")).clicked() {
-                                action = target.map(|root| json!({"action":"remove","provider":view.account_provider.trim(),"credential_id":account.id,"revision":revision,"confirmed":true,
-                                    "expected_path":root.path,"expected_environment":root.environment}));
+                                let mut remove = json!({"action":"remove","provider":view.account_provider.trim(),"credential_id":account.id,"revision":revision,"confirmed":true});
+                                if let Some(root) = target {
+                                    remove["expected_path"] = json!(root.path);
+                                    remove["expected_environment"] = json!(root.environment);
+                                }
+                                action = Some(remove);
                             }
                         }
                         if let Some(mut body) = action {
@@ -317,7 +342,7 @@ impl Desktop {
                 if let Some(catalog) = &view.catalog {
                     ui.label(RichText::new(&catalog.custom_provider_id).small().color(super::render::tint(ui, MUTED)));
                 }
-                ui.add_enabled_ui(!view.loading && target.is_some() && view.catalog.is_some(), |ui| {
+                ui.add_enabled_ui(!view.loading && available && view.catalog.is_some(), |ui| {
                     field(ui, "Base URL", &mut view.url, false);
                     field(ui, "Fallback model ID", &mut view.model, false);
                     if can_discover {
@@ -357,7 +382,10 @@ impl Desktop {
                     });
                 });
             });
-        if let Some((reply, payload)) = request {
+        if let Some((reply, mut payload)) = request {
+            if profile {
+                payload["scope"] = json!("profile");
+            }
             let path = match reply {
                 Reply::ProviderChecked => "/v1/providers/check",
                 Reply::ProviderAccounts => "/v1/providers/accounts",
@@ -369,10 +397,11 @@ impl Desktop {
             view.error = None;
             view.loading = self.http(reply, path, None, Some(payload));
         }
-        if let Some((path, environment)) = sign_in
+        if sign_in
             && self.open_provider_terminal(
                 &view.target,
-                Some((&view.account_provider, &environment, &path)),
+                Some(&view.account_provider),
+                account_root.as_ref(),
             )
         {
             open = false;

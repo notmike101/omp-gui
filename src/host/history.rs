@@ -92,12 +92,12 @@ pub(super) fn selected_program(host: &Host, root: &Root) -> Result<Command> {
         .path
         .as_ref()
         .ok_or_else(|| ApiError::conflict("Configure the OMP executable first"))?;
-    native_program(exe, root)
+    native_program(exe, &root.path)
 }
 
-pub(super) fn native_program(exe: &FsPath, root: &Root) -> Result<Command> {
+pub(super) fn native_program(exe: &FsPath, cwd: &FsPath) -> Result<Command> {
     let mut command = Command::new(exe);
-    command.current_dir(workspace::canonical_dir(&root.path)?);
+    command.current_dir(workspace::canonical_dir(cwd)?);
     Ok(command)
 }
 
@@ -141,6 +141,134 @@ pub(super) async fn discover(
     tokio::task::spawn_blocking(move || discover_in_scope(root, program, known, &find.q))
         .await
         .map_err(|_| ApiError::internal("Session discovery worker stopped"))?
+}
+
+fn foreign_program(app: &App, workspace: &str, root: &str, source: &str) -> Result<Command> {
+    if !matches!(source, "claude" | "codex") {
+        return Err(ApiError::bad("Choose Claude Code or Codex history"));
+    }
+    let host = app.lock()?;
+    if host.stopping {
+        return Err(ApiError::conflict("Host is shutting down"));
+    }
+    let root = store::root(&host.db, workspace, root)?;
+    if root.environment != "windows" {
+        return Err(ApiError::conflict(
+            "Foreign history requires a Windows checkout",
+        ));
+    }
+    selected_program(&host, &root)
+}
+
+fn workstation_history(
+    remote: Option<axum::Extension<crate::remote::RemoteTerminalAccess>>,
+) -> Result<()> {
+    if remote.is_some() {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Import foreign history on the workstation".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(super) async fn discover_foreign(
+    State(app): State<App>,
+    Path((workspace, root, source)): Path<(String, String, String)>,
+    Query(find): Query<Find>,
+    remote: Option<axum::Extension<crate::remote::RemoteTerminalAccess>>,
+) -> Result<Json<Value>> {
+    workstation_history(remote)?;
+    if find.q.len() > 256 {
+        return Err(ApiError::bad("Search text is too long"));
+    }
+    let program = foreign_program(&app, &workspace, &root, &source)?;
+    tokio::task::spawn_blocking(move || {
+        let query = format!("--query={}", find.q);
+        let mut args = vec!["foreign-history", &source];
+        if !find.q.is_empty() {
+            args.push(&query);
+        }
+        let result = probe(program, &args)?;
+        let listing: Value = serde_json::from_slice(&result)
+            .map_err(|_| ApiError::conflict("OMP did not return a foreign history list"))?;
+        if !listing["sessions"].is_array() {
+            return Err(ApiError::conflict(
+                "OMP did not return a foreign history list",
+            ));
+        }
+        Ok(Json(listing))
+    })
+    .await
+    .map_err(|_| ApiError::internal("Foreign history discovery did not finish"))?
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ForeignImport {
+    id: String,
+    path: String,
+}
+
+pub(super) async fn import_foreign(
+    State(app): State<App>,
+    Path((workspace_id, root_id, source)): Path<(String, String, String)>,
+    remote: Option<axum::Extension<crate::remote::RemoteTerminalAccess>>,
+    Json(selection): Json<ForeignImport>,
+) -> Result<Json<store::Session>> {
+    workstation_history(remote)?;
+    if selection.id.is_empty()
+        || selection.id.len() > 256
+        || selection.path.is_empty()
+        || selection.path.len() > 32_768
+        || selection.id.chars().any(char::is_control)
+        || selection.path.chars().any(char::is_control)
+    {
+        return Err(ApiError::bad("Choose a listed foreign session"));
+    }
+    let program = foreign_program(&app, &workspace_id, &root_id, &source)?;
+    #[derive(Deserialize)]
+    struct Imported {
+        path: String,
+        name: String,
+    }
+    let imported = tokio::task::spawn_blocking(move || {
+        let output = probe(
+            program,
+            &[
+                "foreign-history",
+                &source,
+                &format!("--id={}", selection.id),
+                &format!("--path={}", selection.path),
+            ],
+        )?;
+        serde_json::from_slice::<Imported>(&output)
+            .map_err(|_| ApiError::conflict("OMP did not return an imported history file"))
+    })
+    .await
+    .map_err(|_| ApiError::internal("Foreign history import did not finish"))??;
+    let name: String = imported
+        .name
+        .chars()
+        .filter(|character| !character.is_control())
+        .take(120)
+        .collect();
+    add_session(
+        State(app),
+        Json(NewSession {
+            workspace_id,
+            root_id,
+            name: if name.trim().is_empty() {
+                "Imported conversation".into()
+            } else {
+                name
+            },
+            resume: Some(imported.path),
+            model: None,
+            context_root_ids: Vec::new(),
+        }),
+    )
+    .await
 }
 
 fn key(path: &str, environment: &str) -> String {

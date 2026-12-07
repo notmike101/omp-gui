@@ -105,6 +105,7 @@ impl Engine {
         }
         command
             .args(["--mode", "rpc-ui"])
+            .env("OMP_GUI_EXTENSION_CUSTOM", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

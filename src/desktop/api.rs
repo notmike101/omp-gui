@@ -254,6 +254,25 @@ pub(super) struct EventPage {
     pub epoch: String,
     pub pending: Vec<Value>,
     pub attached: bool,
+    #[serde(default)]
+    pub mcp_lifecycle: bool,
+    #[serde(default)]
+    pub mcp_oauth: bool,
+    #[serde(default)]
+    pub goal_editing: bool,
+    #[serde(default)]
+    pub guided_goal: bool,
+    #[serde(default)]
+    pub loop_supported: bool,
+    #[serde(default)]
+    pub plan_supported: bool,
+    #[serde(default)]
+    pub vibe_supported: bool,
+    pub deletable_session_id: Option<String>,
+    #[serde(default)]
+    pub mcp_unauth: bool,
+    pub mcp_auth_url: Option<String>,
+    pub extension_presentation: Option<omp_gui::extension_presentation::ExtensionPresentation>,
     pub root_registered: Option<bool>,
     pub execution_block: Option<ExecutionBlock>,
 }
@@ -370,6 +389,12 @@ pub(super) enum Reply {
 
 pub(super) enum Request {
     Connect,
+    ProfileSettings {
+        id: uuid::Uuid,
+        executable: Option<std::path::PathBuf>,
+        route: &'static str,
+        edit: Option<Value>,
+    },
     Http {
         reply: Reply,
         path: String,
@@ -414,6 +439,30 @@ impl Worker {
                             host = None;
                         }
                         (Reply::Connect, result)
+                    }
+                    Request::ProfileSettings {
+                        id,
+                        executable,
+                        route,
+                        edit,
+                    } => {
+                        let results = results.clone();
+                        let ctx = ctx.clone();
+                        thread::spawn(move || {
+                            let result = (|| {
+                                let exe = match executable {
+                                    Some(exe) => exe,
+                                    None => omp_gui::install::discover_candidates(&super::state::data_dir().ok_or("Cannot locate the OMP GUI data directory")?, None)
+                                        .into_iter().find(|exe| omp_gui::install::probe_engine(exe).is_ok())
+                                        .ok_or_else(|| "Could not find the supported OMP executable for profile settings.".to_owned())?,
+                                };
+                                omp_gui::local_profile_settings(exe, route, edit)
+                                    .map_err(|e| e.to_string())
+                            })();
+                            let _ = results.send((Reply::Management(id), result));
+                            ctx.request_repaint();
+                        });
+                        continue;
                     }
                     Request::Http {
                         reply,

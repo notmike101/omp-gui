@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 import http.server
 import json
 import os
+import socket
 import sqlite3
 from pathlib import Path
 import subprocess
@@ -14,11 +15,19 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 import uuid
 
 sys.path.insert(0, str(Path(__file__).parent / "fixtures" / "omp"))
 from probe import SyntheticModel
+from fixtures.mcp_oauth import CALLBACK, Handler as OAuthHandler
+
+
+class ProfileModel(SyntheticModel):
+    def do_POST(self):
+        if (self.headers.get("Authorization") or "").startswith("Bearer fixture-access-"):
+            self.server.profile_authenticated = True
+        super().do_POST()
 
 
 def wait_for(predicate, label, timeout=35):
@@ -129,6 +138,137 @@ def round_trip_cli(host, omp, env, directory, workspace, root):
     print("PASS: existing CLI history discovered, continued through the GUI host, and written again by the CLI", flush=True)
 
 
+def verify_profile_providers(host, omp, env, root, model, terminal):
+    profile = {"scope": "profile"}
+    assert host.request("/v1/workspaces") == []
+    assert "provider-profile" in host.request("/v1/hello")["capabilities"]
+    rejects(400, lambda: host.request("/v1/providers?scope=profile&workspace_id=wrong"))
+    catalog = host.request("/v1/providers?scope=profile")
+    assert "fixture/fixture-model" in {item["selector"] for item in catalog["models"]}
+    assert host.request("/v1/providers/check", {**profile, "model": "fixture/fixture-model", "confirmed": True})["ok"]
+    route = "/v1/providers/custom"
+    saved = host.request(route, {**profile, "confirmed": True, "no_auth": True,
+                                 "base_url": f"http://127.0.0.1:{model.server_port}/fixture-catalog",
+                                 "model_id": "fixture-model", "context_window": 8192, "max_tokens": 1024})
+    assert "omp-gui-custom/fixture-model" in {item["selector"] for item in saved["models"]}
+    assert host.request(route, {**profile, "confirmed": True}, method="DELETE")["custom"] is None
+
+    fixture = root / "profile credentials.json"
+    fixture.write_text(json.dumps({"version": 1, "credentials": [
+        {"provider": "fixture-profile", "credential": {"type": "api_key", "key": "synthetic-profile-secret"}},
+    ]}), encoding="utf-8")
+    subprocess.run([omp, "auth", "import", fixture], cwd=root, env=env,
+                   check=True, capture_output=True, timeout=15)
+    accounts = "/v1/providers/accounts"
+    assert host.request(accounts, {**profile, "action": "providers"})["providers"]
+    query = {**profile, "action": "list", "provider": "fixture-profile"}
+    account, = host.request(accounts, query)["accounts"]
+    assert account["type"] == "api_key" and "synthetic-profile-secret" not in json.dumps(account)
+    remove = {**query, "action": "remove", "credential_id": account["credentialId"],
+              "revision": account["revision"], "confirmed": True}
+    rejects(409, lambda: host.request(accounts, remove | {"revision": "0" * 64}))
+    rejects(409, lambda: host.request(accounts, remove | {"expected_path": str(root)}))
+    assert host.request(accounts, remove)["removed"]
+    assert host.request(accounts, query)["accounts"] == []
+
+    if terminal:
+        login = {**profile, "id": str(uuid.uuid4()), "rows": 26, "cols": 100}
+        entry = host.request("/v1/terminals/provider-login", login)
+        assert host.request("/v1/terminals/provider-login", login) == entry
+        assert entry["shell"] == "omp-login" and entry["environment"] == "windows"
+        assert entry["session_id"] is None and entry["workspace_id"] == entry["root_id"] == ""
+        base = "/v1/terminals/" + entry["id"]
+        cursor, transcript, answered = 0, bytearray(), False
+
+        def read():
+            nonlocal cursor, answered
+            page = host.request(f"{base}?after={cursor}")
+            cursor = page["cursor"]
+            transcript.extend(page["bytes"])
+            if not answered and b"\x1b[6n" in transcript:
+                host.request(base + "/input", {"text": "\x1b[1;1R"})
+                answered = True
+            return page
+
+        wait_for(lambda: read() and b"Select a provider:" in transcript and b"Enter number" in transcript,
+                 "Windows profile sign-in chooser")
+        host.request(base + "/input", {"text": "0\r"})
+        wait_for(lambda: read()["exit_code"] == 1, "profile sign-in exits after invalid selection")
+        assert b"Invalid selection" in transcript
+        assert host.request(base, method="DELETE")["closed"]
+        verify_profile_oauth(host, omp, env, root, model)
+    assert host.request("/v1/workspaces") == [] and host.request("/v1/sessions") == []
+    print("PASS: verified provider catalog, model test, account removal, and requested sign-in controls without creating a workspace", flush=True)
+
+
+def verify_profile_oauth(host, omp, env, root, model):
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), OAuthHandler) as issuer:
+        with socket.socket() as port:
+            port.bind(("127.0.0.1", 0))
+            issuer.callback_port = port.getsockname()[1]
+        issuer.codes, issuer.access, issuer.grants, issuer.lists = {}, None, 0, 0
+        authorization_url = root / "fixture-authorize.txt"
+        source = Path(__file__).parent / "fixtures/omp/provider-oauth.ts"
+        extension = source.read_text(encoding="utf-8").replace(
+            "__ISSUER_ORIGIN__", f"http://127.0.0.1:{issuer.server_port}"
+        ).replace("__MODEL_ORIGIN__", f"http://127.0.0.1:{model.server_port}").replace(
+            "__CALLBACK_PORT__", str(issuer.callback_port)
+        )
+        browser = "onAuth({ url: `${issuer}/authorize?${authorization}` });"
+        assert browser in extension
+        extension = extension.replace(browser, f'await Bun.write({json.dumps(str(authorization_url))}, `${{issuer}}/authorize?${{authorization}}`);')
+        extension_file = Path(env["PI_CODING_AGENT_DIR"]) / "extensions/profile-oauth.ts"
+        extension_file.write_text(extension, encoding="utf-8")
+        worker = threading.Thread(target=issuer.serve_forever, daemon=True)
+        worker.start()
+        try:
+            spec = {"scope": "profile", "id": str(uuid.uuid4()), "rows": 26, "cols": 100, "provider": "fixture-oauth"}
+            login = host.request("/v1/terminals/provider-login", spec)
+            assert login["provider"] == "fixture-oauth" and login["root_id"] == ""
+            route = f"/v1/terminals/{login['id']}"
+            answered = False
+
+            def read_authorization():
+                nonlocal answered
+                page = host.request(route)
+                screen = bytes(page["bytes"])
+                if not answered and not page["closed"] and b"\x1b[6n" in screen:
+                    host.request(route + "/input", {"text": "\x1b[1;1R"})
+                    answered = True
+                assert not page["closed"], screen
+                return authorization_url.read_text(encoding="utf-8") if authorization_url.is_file() else None
+
+            url = wait_for(read_authorization, "synthetic OAuth authorization URL", timeout=15)
+            parts = urlsplit(url)
+            assert (parts.scheme, parts.netloc, parts.path) == ("http", f"127.0.0.1:{issuer.server_port}", "/authorize")
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with opener.open(url, timeout=8) as response:
+                assert urlsplit(response.url).path == CALLBACK and response.status == 200
+            result = wait_for(lambda: (page := host.request(route))["closed"] and page, "profile OAuth terminal exits")
+            screen = bytes(result["bytes"])
+            assert result["exit_code"] == 0 and b"Credentials saved to" in screen, screen
+            assert b"Select a provider:" not in screen and b"fixture-access-" not in screen
+            assert host.request(route, method="DELETE")["closed"]
+            assert issuer.grants == 1
+            result = subprocess.run([omp, "--print", "--no-session", "--tools", "read", "--model=fixture-oauth/fixture-model",
+                                     "Synthetic check after targeted sign-in"], cwd=login["cwd"], env=env,
+                                    capture_output=True, encoding="utf-8", timeout=20)
+            assert result.returncode == 0 and "Synthetic answer received." in result.stdout, result.stderr
+            assert model.profile_authenticated
+            accounts = "/v1/providers/accounts"
+            query = {"scope": "profile", "action": "list", "provider": "fixture-oauth"}
+            account, = host.request(accounts, query)["accounts"]
+            assert account["type"] == "oauth" and "fixture-access-" not in json.dumps(account)
+            assert host.request(accounts, query | {"action": "remove", "credential_id": account["credentialId"],
+                                                    "revision": account["revision"], "confirmed": True})["removed"]
+            assert host.request(accounts, query)["accounts"] == []
+            print("PASS: targeted Windows profile login exchanged a loopback OAuth code, tested the credential, and removed it", flush=True)
+        finally:
+            extension_file.unlink()
+            issuer.shutdown()
+            worker.join()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("host", type=Path)
@@ -138,7 +278,7 @@ def main():
     executable = args.host.resolve(strict=True)
     omp = args.omp.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="omp-gui-host-e2e-", ignore_cleanup_errors=True) as scratch, \
-            http.server.ThreadingHTTPServer(("127.0.0.1", 0), SyntheticModel) as model:
+            http.server.ThreadingHTTPServer(("127.0.0.1", 0), ProfileModel) as model:
         root = Path(scratch)
         home = root / "home"
         agent = home / "agent"
@@ -179,6 +319,7 @@ def main():
         host = None
         try:
             host = Host(executable, env, root)
+            verify_profile_providers(host, omp, env, root, model, args.terminal)
             workspace = host.request("/v1/workspaces", {
                 "project": "Synthetic", "name": "Unicode", "paths": [str(primary), str(extra), str(loose)],
             })

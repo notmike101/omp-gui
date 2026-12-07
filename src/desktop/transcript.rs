@@ -2,11 +2,23 @@ use std::collections::{BTreeMap, VecDeque};
 
 use serde_json::Value;
 
+pub(super) fn empties_context(event: &Value) -> bool {
+    event["type"] == "response"
+        && event["success"] == true
+        && matches!(field(event, "command"), "clear_context" | "new_session")
+        && event["data"]["cancelled"] != true
+}
+
 #[derive(Default)]
 pub(super) struct Transcript {
     pub cursor: u64,
     pub epoch: String,
     pub attached: bool,
+    pub mcp_lifecycle: bool,
+    pub mcp_oauth: bool,
+    pub mcp_unauth: bool,
+    pub mcp_auth_url: Option<String>,
+    pub extension_presentation: omp_gui::extension_presentation::ExtensionPresentation,
     pub detached: bool,
     pub messages: Vec<Message>,
     pub events: VecDeque<(u64, Value)>,
@@ -15,6 +27,17 @@ pub(super) struct Transcript {
     pub commands: Vec<Value>,
     pub model: Option<Value>,
     pub context_usage: Option<(u64, u64)>,
+    pub goal: Option<super::goals::Goal>,
+    pub goal_editing: bool,
+    pub guided_goal: bool,
+    pub loop_supported: bool,
+    pub plan_supported: bool,
+    pub plan_enabled: bool,
+    pub plan_paused: bool,
+    pub vibe_supported: bool,
+    pub vibe_enabled: bool,
+    pub deletable_session_id: Option<String>,
+    pub repeat_loop: Option<(String, Option<String>)>,
     pub effort: Option<String>,
     pub queued: [Vec<String>; 2],
     pub editor_text: Option<String>,
@@ -47,6 +70,8 @@ impl Transcript {
         self.queued.iter_mut().for_each(Vec::clear);
         self.snapshot_ready = false;
         self.context_usage = None;
+        self.goal = None;
+        self.repeat_loop = None;
         self.mcp_result = None;
         self.mcp_reauth_command = None;
         self.command_output.clear();
@@ -65,6 +90,16 @@ impl Transcript {
             }
             "response" if event["command"] != "get_messages_page" => self.response(&event),
             "available_commands_update" => self.load_commands(&event),
+            "goal_updated" => self.goal = super::goals::Goal::from_value(&event["goal"]),
+            "notice" if event["source"] == "plan-mode" => {
+                self.notice = event["message"].as_str().map(str::to_owned);
+            }
+            "loop_update" => {
+                self.apply_loop_state(&event);
+                if let Some(message) = event["message"].as_str() {
+                    self.notice = Some(message.into());
+                }
+            }
             "command_output"
                 if let Some(text) = event["text"].as_str().filter(|text| !text.is_empty()) =>
             {
@@ -217,6 +252,19 @@ impl Transcript {
         self.generation += 1;
     }
 
+    fn apply_loop_state(&mut self, data: &Value) {
+        let status = match data["status"].as_str() {
+            Some("waiting") => "Loop waiting for a prompt",
+            Some("running") => "Loop running",
+            Some("paused") => "Loop paused",
+            _ => {
+                self.repeat_loop = None;
+                return;
+            }
+        };
+        self.repeat_loop = Some((status.into(), data["limit"].as_str().map(str::to_owned)));
+    }
+
     fn response(&mut self, event: &Value) {
         if event["success"] == false {
             if field(event, "command") == "get_messages" {
@@ -231,6 +279,61 @@ impl Transcript {
         }
         let data = &event["data"];
         match field(event, "command") {
+            "clear_context" | "new_session" if empties_context(event) => {
+                self.replace_messages(Vec::new());
+                self.queued.iter_mut().for_each(Vec::clear);
+                self.context_usage = None;
+                self.command_output.clear();
+                self.notice = Some(if let Some(error) = data["deletionError"].as_str() {
+                    format!(
+                        "New OMP session started. Could not delete the previous saved history: {error}"
+                    )
+                } else if data["deleted"] == true {
+                    "Saved OMP session deleted. New session started.".into()
+                } else if event["command"] == "new_session" {
+                    "New OMP session started.".into()
+                } else {
+                    "Conversation cleared.".into()
+                });
+            }
+            "mcp_reload" => {
+                let count = |key: &str| data[key].as_array().map_or(0, Vec::len);
+                self.mcp_result = Some(format!(
+                    "MCP reload complete. Connected: {}. Connecting: {}. Failed: {}.",
+                    count("connected"),
+                    count("connecting"),
+                    count("failed")
+                ));
+                self.mcp_reauth_command = None;
+            }
+            "mcp_reconnect" => {
+                let tools = data["tools"].as_array().map_or(0, Vec::len);
+                self.mcp_result = Some(format!(
+                    "Reconnected to {}. Tools: {tools}.",
+                    field(data, "server")
+                ));
+                self.mcp_reauth_command = None;
+            }
+            "mcp_unauth" => {
+                let server = field(data, "server");
+                self.mcp_result = Some(if data["removed"] == true {
+                    format!("Cleared stored OAuth for {server}.")
+                } else {
+                    format!("No stored OAuth to clear for {server}.")
+                });
+                self.mcp_reauth_command = None;
+                self.notice = None;
+            }
+            "mcp_reauth" => {
+                let server = field(data, "server");
+                self.mcp_result = Some(if data["connected"] == true {
+                    format!("Reauthorized and reconnected to {server}.")
+                } else {
+                    format!("Reauthorized {server}. The server is still disconnected.")
+                });
+                self.mcp_reauth_command = None;
+                self.notice = None;
+            }
             "mcp_check" => {
                 let mut summary = field(data, "message").to_owned();
                 if let Some(tools) = data["tools"].as_array() {
@@ -247,7 +350,23 @@ impl Transcript {
                     self.replace_messages(messages.iter().map(Message::from_wire).collect());
                 }
             }
+            "goal" => self.goal = super::goals::Goal::from_value(&data["goal"]),
+            "loop" => self.apply_loop_state(data),
+            "set_plan_mode" => {
+                let enable = data["enabled"] == true;
+                // Toggling off an active plan pauses it; a second toggle discards.
+                self.plan_paused = !enable && self.plan_enabled;
+                self.plan_enabled = enable;
+            }
+            "set_vibe_mode" => {
+                self.vibe_enabled = data["enabled"] == true;
+            }
             "get_state" => {
+                self.plan_enabled = data["planMode"] == true;
+                self.plan_paused = data["planPaused"] == true;
+                self.vibe_enabled = data["vibeMode"] == true;
+                self.goal = super::goals::Goal::from_value(&data["goal"]["goal"]);
+                self.apply_loop_state(&data["loop"]);
                 self.model = data.get("model").filter(|value| !value.is_null()).cloned();
                 self.effort = data["thinkingLevel"].as_str().map(str::to_owned);
                 let usage = &data["contextUsage"];

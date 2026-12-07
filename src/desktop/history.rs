@@ -139,17 +139,20 @@ pub(super) struct ListingResult {
     truncated: bool,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Candidate {
     id: String,
     path: String,
     name: String,
     imported_id: Option<String>,
+    cwd: Option<String>,
 }
 
 struct Listing {
     target: Selection,
     request: String,
+    query: String,
+    source: Option<&'static str>,
     result: Option<Result<ListingResult, String>>,
 }
 
@@ -177,18 +180,48 @@ impl Desktop {
     }
 
     pub(super) fn browse_history(&mut self) {
+        self.browse_history_matching("");
+    }
+
+    pub(super) fn browse_history_matching(&mut self, query: &str) -> bool {
+        self.request_history_listing(self.local.view.selected.clone(), None, query)
+    }
+
+    pub(super) fn browse_foreign_history(&mut self, source: &'static str) -> bool {
+        self.request_history_listing(self.local.view.selected.clone(), Some(source), "")
+    }
+
+    fn request_history_listing(
+        &mut self,
+        target: Selection,
+        source: Option<&'static str>,
+        query: &str,
+    ) -> bool {
         let request = uuid::Uuid::new_v4().to_string();
+        let endpoint = source.map_or_else(
+            || "sessions".into(),
+            |source| format!("foreign-sessions/{source}"),
+        );
         if self.http(
             Reply::HistoryList(request.clone()),
-            self.root_route("sessions"),
-            None,
+            format!(
+                "/v1/workspaces/{}/roots/{}/{endpoint}",
+                api::segment(&target.workspace),
+                api::segment(&target.root)
+            ),
+            (!query.is_empty()).then(|| ("q", query.to_owned())),
             None,
         ) {
             self.history.listing = Some(Listing {
-                target: self.local.view.selected.clone(),
+                target,
                 request,
+                query: query.into(),
+                source,
                 result: None,
             });
+            true
+        } else {
+            false
         }
     }
 
@@ -199,8 +232,67 @@ impl Desktop {
             .as_mut()
             .filter(|listing| listing.request == id)
         {
-            listing.result = Some(Self::decode(result));
+            let result = Self::decode::<ListingResult>(result);
+            let exact = result
+                .as_ref()
+                .ok()
+                .filter(|_| listing.source.is_none())
+                .and_then(|result| {
+                    result
+                        .sessions
+                        .iter()
+                        .find(|candidate| candidate.id.eq_ignore_ascii_case(&listing.query))
+                        .cloned()
+                });
+            let target = listing.target.clone();
+            listing.result = Some(result);
+            if let Some(candidate) = exact
+                && self.select_history_candidate(target, None, candidate)
+            {
+                self.history.listing = None;
+            }
         }
+    }
+
+    fn select_history_candidate(
+        &mut self,
+        target: Selection,
+        source: Option<&str>,
+        candidate: Candidate,
+    ) -> bool {
+        if let Some(source) = source {
+            if self.form_pending {
+                return false;
+            }
+            self.form_pending = self.http(
+                Reply::SessionCreated,
+                format!(
+                    "/v1/workspaces/{}/roots/{}/foreign-sessions/{source}",
+                    api::segment(&target.workspace),
+                    api::segment(&target.root)
+                ),
+                None,
+                Some(json!({"id":candidate.id,"path":candidate.path})),
+            );
+            return self.form_pending;
+        }
+        if let Some(id) = candidate.imported_id {
+            if let Some(session) = self.sessions.iter().find(|row| row.id == id).cloned() {
+                self.choose_session(&session);
+            } else {
+                self.choose_root(target);
+                self.set_session(Some(id));
+                self.refresh();
+            }
+            return true;
+        }
+        if self.form_pending {
+            return false;
+        }
+        self.form_pending = self.http(Reply::SessionCreated, "/v1/sessions", None, Some(json!({
+            "workspace_id":target.workspace,"root_id":target.root,"name":candidate.name,"resume":candidate.path
+        })));
+        self.form_pending
     }
 
     pub(super) fn begin_history(&mut self, session: &str) {
@@ -266,6 +358,22 @@ impl Desktop {
             }
             "response" => {
                 let command = field(event, "command");
+                if super::transcript::empties_context(event) {
+                    self.history.waiting.remove(session);
+                    self.history.drains.remove(session);
+                    if self
+                        .history
+                        .entries
+                        .as_ref()
+                        .is_some_and(|view| view.session == session)
+                    {
+                        self.history.entries = None;
+                    }
+                    self.local.view.scroll.remove(session);
+                    if self.local.view.session.as_deref() == Some(session) {
+                        self.transcript_view.reset_scroll();
+                    }
+                }
                 if command == "fork"
                     && (event["success"] != true || event["data"]["cancelled"] == true)
                 {
@@ -554,68 +662,93 @@ impl Desktop {
 
     pub(super) fn history_windows(&mut self, ctx: &egui::Context) {
         self.saved_history_window(ctx);
-        if let Some(listing) = &self.history.listing {
+        if let Some(listing) = &mut self.history.listing {
             let mut open = true;
             let mut selected = None;
-            egui::Window::new("Import OMP history")
+            let mut search = false;
+            let title = match listing.source {
+                Some("claude") => "Import Claude Code history",
+                Some("codex") => "Import Codex history",
+                _ => "Import OMP history",
+            };
+            let destination = self
+                .workspaces
+                .iter()
+                .find(|workspace| workspace.id == listing.target.workspace)
+                .and_then(|workspace| {
+                    workspace
+                        .roots
+                        .iter()
+                        .find(|root| root.id == listing.target.root)
+                });
+            egui::Window::new(title)
                 .open(&mut open)
                 .default_width(620.0)
-                .show(ctx, |ui| match &listing.result {
-                    None => {
-                        ui.label("Finding OMP sessions…");
-                    }
-                    Some(Err(error)) => {
-                        ui.label(error);
-                    }
-                    Some(Ok(result)) => {
-                        if result.truncated {
-                            ui.label("Showing the most recent matches.");
+                .show(ctx, |ui| {
+                    if listing.source.is_some() {
+                        if let Some(root) = destination {
+                            ui.weak(format!("Import into {}", root.path));
                         }
-                        if result.sessions.is_empty() {
-                            ui.label("No OMP history found for this root.");
-                        }
-                        ScrollArea::vertical().max_height(430.0).show(ui, |ui| {
-                            for candidate in &result.sessions {
-                                ui.push_id(&candidate.id, |ui| {
-                                    ui.horizontal(|ui| {
-                                        let label = if candidate.imported_id.is_some() {
-                                            "Open"
-                                        } else {
-                                            "Import"
-                                        };
-                                        if ui.button(label).clicked() {
-                                            selected = Some((
-                                                listing.target.clone(),
-                                                candidate.path.clone(),
-                                                candidate.name.clone(),
-                                                candidate.imported_id.clone(),
-                                            ));
-                                        }
-                                        ui.label(&candidate.name).on_hover_text(&candidate.path);
-                                    });
-                                });
-                            }
+                        ui.horizontal(|ui| {
+                            let query = ui.add(
+                                egui::TextEdit::singleline(&mut listing.query)
+                                    .hint_text("Find a saved conversation"),
+                            );
+                            search = ui.button("Search").clicked()
+                                || (query.lost_focus()
+                                    && ui.input(|input| input.key_pressed(egui::Key::Enter)));
                         });
                     }
-                });
-            if let Some((target, path, name, imported)) = selected {
-                if let Some(id) = imported {
-                    if let Some(session) = self.sessions.iter().find(|row| row.id == id).cloned() {
-                        self.choose_session(&session);
-                    } else {
-                        self.choose_root(target);
-                        self.set_session(Some(id));
-                        self.refresh();
+                    match &listing.result {
+                        None => {
+                            ui.label("Finding OMP sessions…");
+                        }
+                        Some(Err(error)) => {
+                            ui.label(error);
+                        }
+                        Some(Ok(result)) => {
+                            if result.truncated {
+                                ui.label("Showing the most recent matches.");
+                            }
+                            if result.sessions.is_empty() {
+                                ui.label("No matching conversations found.");
+                            }
+                            ScrollArea::vertical().max_height(430.0).show(ui, |ui| {
+                                for candidate in &result.sessions {
+                                    ui.push_id((&candidate.id, &candidate.path), |ui| {
+                                        ui.horizontal(|ui| {
+                                            let label = if candidate.imported_id.is_some() {
+                                                "Open"
+                                            } else {
+                                                "Import"
+                                            };
+                                            if ui.button(label).clicked() {
+                                                selected = Some((
+                                                    listing.target.clone(),
+                                                    candidate.clone(),
+                                                ));
+                                            }
+                                            ui.label(&candidate.name)
+                                                .on_hover_text(&candidate.path);
+                                        });
+                                        if let Some(cwd) = &candidate.cwd {
+                                            ui.weak(cwd);
+                                        }
+                                    });
+                                }
+                            });
+                        }
                     }
-                } else if !self.form_pending {
-                    self.form_pending = self.http(Reply::SessionCreated, "/v1/sessions", None, Some(json!({
-                        "workspace_id":target.workspace,"root_id":target.root,"name":name,"resume":path
-                    })));
-                }
-                open = false;
+                });
+            let source = listing.source;
+            let next_search = search.then(|| (listing.target.clone(), listing.query.clone()));
+            if let Some((target, candidate)) = selected {
+                open &= !self.select_history_candidate(target, source, candidate);
             }
             if !open {
                 self.history.listing = None;
+            } else if let Some((target, query)) = next_search {
+                self.request_history_listing(target, source, &query);
             }
         }
         if let Some(entries) = &self.history.entries {

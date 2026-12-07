@@ -35,6 +35,10 @@ In the mobile **OMP management** view, choose an inventory category and search b
 
 Use `GET ?scope=project&kind=template&name=review.md` for editable resource text. URL-encode each parameter. The response is `{"content":"…","revision":"<sha256>"}`. MCP inventory shows server names, configured transports, and enablement flags. Server connection details stay on disk.
 
+The inventory retains the provider ID list in `providers`. The optional `provider_details` map includes endpoint origins, protocol and authentication options, key presence, discovery type, and model IDs. Endpoint userinfo, paths, queries, and fragments, key values, headers, and nested model configuration stay on disk.
+
+Use `GET ?plugin=package&option=key` to read a declared option through OMP at the selected checkout. With the companion engine, the plugin can be a qualified marketplace ID and `scope=user` or `scope=project` selects the installation. The response reports `source` as `configured`, `default`, or `unset`, plus a `secret` flag. A secret option always returns a null `value`. The plugin inventory also omits secret defaults. For marketplace option writes, the same scope selects the installed manifest, and writes go to the global settings of the resolved runtime package.
+
 For each management write, the bundled clients show the workspace, execution environment, and root path in the confirmation, then send the reviewed path and environment as the `root_path` and `root_environment` query parameters. If the registered root changed, the host returns HTTP 409 before selecting an engine or invoking the management operation. Protocol v1 clients can omit both parameters for compatibility.
 
 For runtime MCP details, select the same environment and workspace root, then open **Terminal → OMP CLI**. This starts a separate OMP session. Use `/mcp list` for source and runtime state, `/mcp test NAME` for connection diagnostics, `/mcp reconnect NAME`, `/mcp reload` or `/mcp reauth NAME` for the native workflows. Detach and reopen a settled workbench engine to apply external MCP configuration edits to that engine. [OMP 19.3.0 MCP management commands](https://github.com/can1357/oh-my-pi/blob/v19.3.0/docs/mcp-config.md)
@@ -84,7 +88,9 @@ The scope values are `user` and `project`. Agent and skill documents require YAM
 
 Actions are `install`, `uninstall`, `upgrade`, `enable`, `disable`, `link`, `marketplace_add`, `marketplace_remove`, and `marketplace_update`. Each call delegates a single target to OMP. Project scope requires a qualified `name@marketplace`. Remaining package sources, local links, and marketplace registry operations use user scope.
 
-All mutations return `{"ok":true}`. Invalid input returns 400, a stale resource revision or missing project-scope installation returns 409, and a timed-out OMP command returns 504. Refresh after a lifecycle operation or a timeout because OMP owns its registry and may make partial progress.
+Skill actions are `skill_install`, `skill_update`, `skill_uninstall`, and `skill_forget`. For install and update, send `approval: null` on the initial request. The companion may reply with `script_review` containing `id`, `version`, `files`, and `approval` before downloading the package. After showing the package and files and getting confirmation, resend the same request with the returned `approval`. A changed script-bearing selection returns a new review. The approval is bound to the operation, scope, destination manifest, registry, and package content.
+
+Successful mutations return `{"ok":true}`. Invalid input returns 400, a stale resource revision or missing project-scope installation returns 409, and a timed-out OMP command returns 504. Refresh after a lifecycle operation or a timeout because OMP owns its registry and may make partial progress.
 
 ## Discovery coverage
 

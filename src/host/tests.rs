@@ -45,6 +45,7 @@ fn test_app(path: &std::path::Path) -> App {
         token: "synthetic".into(),
         epoch: Uuid::new_v4(),
         root: path.into(),
+        profile: Arc::new(crate::management::Scratch::profile().unwrap()),
         engine_update: Arc::default(),
         terminals: Arc::default(),
         terminal_records: Arc::default(),
@@ -100,6 +101,50 @@ async fn local_router_checks_token_host_and_browser_origin() {
                 1
             );
         }
+    }
+}
+
+#[tokio::test]
+async fn session_diagnostics_remain_local_during_event_replay() {
+    let path = tempfile::tempdir().unwrap();
+    let app = test_app(path.path());
+    {
+        let mut host = app.lock().unwrap();
+        host.db.execute_batch(
+            "INSERT INTO project (id,name) VALUES ('p','Project');
+             INSERT INTO workspace (id,project_id,name) VALUES ('w','p','Workspace');
+             INSERT INTO root (id,workspace_id,path,position,environment) VALUES ('r','w','C:/fixture',0,'windows');
+             INSERT INTO session (id,workspace_id,root_id,name,status,context_ids)
+             VALUES ('s','w','r','Fixture','detached','[]');"
+        ).unwrap();
+        host.journal.entry("s".into()).or_default().push(json!({
+            "type":"response","command":"get_session_stats","id":"stats","success":true,
+            "data":{"sessionId":"omp-fixture","diagnostics":[{"title":"Private provider detail"}]}
+        }));
+    }
+    for remote in [
+        None,
+        Some(axum::Extension(crate::remote::RemoteTerminalAccess {
+            admin: true,
+        })),
+        None,
+    ] {
+        let expected_local = remote.is_none();
+        let result = session::events(
+            State(app.clone()),
+            Path("s".into()),
+            Query(serde_json::from_value(json!({})).unwrap()),
+            remote,
+        )
+        .await
+        .unwrap()
+        .0;
+        let response = &result["events"][0]["event"];
+        assert_eq!(response["data"]["sessionId"], "omp-fixture");
+        assert_eq!(
+            response["data"].get("diagnostics").is_some(),
+            expected_local
+        );
     }
 }
 

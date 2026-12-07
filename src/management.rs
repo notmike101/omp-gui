@@ -116,6 +116,7 @@ pub enum ConfigKind {
     Setting,
     Role,
     Mcp,
+    Provider,
     McpDisabled,
     McpEnabled,
 }
@@ -153,6 +154,14 @@ pub enum PluginAction {
     MarketplaceAdd,
     MarketplaceRemove,
     MarketplaceUpdate,
+    ConfigSet,
+    ConfigDelete,
+    FeatureEnable,
+    FeatureDisable,
+    SkillInstall,
+    SkillUpdate,
+    SkillUninstall,
+    SkillForget,
 }
 
 #[derive(Deserialize)]
@@ -161,7 +170,27 @@ pub struct PluginEdit {
     pub scope: Scope,
     pub action: PluginAction,
     pub target: String,
+    #[serde(default)]
+    pub option: String,
+    #[serde(default)]
+    pub value: String,
     pub confirmed: bool,
+    #[serde(default)]
+    pub approval: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct SkillScriptFile {
+    pub path: String,
+    pub executable: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct SkillScriptReview {
+    pub id: String,
+    pub version: String,
+    pub files: Vec<SkillScriptFile>,
+    pub approval: String,
 }
 
 #[derive(Serialize)]
@@ -187,7 +216,75 @@ pub struct Management {
     fixture: Option<PathBuf>,
 }
 
+/// Read or update the native user's OMP profile without a host or project cwd.
+pub fn local_profile_settings(omp: PathBuf, route: &str, edit: Option<Value>) -> io::Result<Value> {
+    let cwd = Scratch::profile()?;
+    let management = Management::new(omp, cwd.path().to_owned())?;
+    profile_settings(&management, route, edit)
+}
+
+fn profile_settings(
+    management: &Management,
+    route: &str,
+    edit: Option<Value>,
+) -> io::Result<Value> {
+    if let Some(body) = edit {
+        if body["scope"] != "user" {
+            return Err(invalid("A local profile operation requires global scope"));
+        }
+        let bad_request = |_| invalid("Invalid local profile operation");
+        match route {
+            "config" => {
+                management.edit_config(serde_json::from_value(body).map_err(bad_request)?)?
+            }
+            "resource" => {
+                management.edit_resource(serde_json::from_value(body).map_err(bad_request)?)?
+            }
+            "plugin" => {
+                if let Some(review) =
+                    management.edit_plugin(serde_json::from_value(body).map_err(bad_request)?)?
+                {
+                    return Ok(json!({"script_review":review}));
+                }
+            }
+            "skills" => return management.skills(body["q"].as_str()),
+            "plugin_option" => {
+                let name = body["name"]
+                    .as_str()
+                    .ok_or_else(|| invalid("Missing plugin name"))?;
+                let option = body["option"]
+                    .as_str()
+                    .ok_or_else(|| invalid("Missing plugin option"))?;
+                return management.plugin_option(Scope::User, name, option);
+            }
+            "read" => {
+                let kind = serde_json::from_value(body["kind"].clone()).map_err(bad_request)?;
+                return serde_json::to_value(
+                    management.read_resource(
+                        Scope::User,
+                        kind,
+                        body["name"]
+                            .as_str()
+                            .ok_or_else(|| invalid("Missing resource name"))?,
+                    )?,
+                )
+                .map_err(io::Error::other);
+            }
+            _ => return Err(invalid("Unknown profile operation")),
+        }
+        return Ok(json!({"ok":true}));
+    }
+    let mut inventory = management.inspect()?;
+    let dir = management.directory(Scope::User)?;
+    inventory["config_path"] = json!(settings_path(&dir, Scope::User, false)?);
+    Ok(inventory)
+}
+
 impl Management {
+    pub(crate) fn windows_cwd(&self) -> Option<&Path> {
+        self.linux.is_none().then_some(&self.cwd)
+    }
+
     pub fn new(omp: PathBuf, cwd: PathBuf) -> io::Result<Self> {
         if !omp.is_absolute() || !omp.is_file() {
             return Err(invalid("Select the pinned native OMP executable"));
@@ -281,6 +378,25 @@ impl Management {
         Ok(path)
     }
 
+    pub fn global_settings(&self) -> io::Result<Value> {
+        let effective = self.json(&["config", "list", "--json"])?;
+        let global = self.json(&["config", "list", "--scope", "global", "--json"])?;
+        Ok(json!({"settings":{"effective":effective,"user":global}}))
+    }
+
+    pub fn skills(&self, query: Option<&str>) -> io::Result<Value> {
+        if let Some(query) = query {
+            let query = query.trim();
+            if query.is_empty() || query.len() > 256 || query.chars().any(char::is_control) {
+                return Err(invalid("Enter a skill registry search up to 256 bytes"));
+            }
+            self.json(&["skill", "search", "--json", "--", query])
+        } else {
+            self.json(&["skill", "learned", "--json"])
+                .map_err(|_| invalid("Learned skills require the OMP companion engine"))
+        }
+    }
+
     pub fn inspect(&self) -> io::Result<Value> {
         let mut warnings = Vec::new();
         let mut query = |label: &str, args: &[&str], fallback: Value| {
@@ -304,17 +420,84 @@ impl Management {
             &["config", "list", "--scope", "project", "--json"],
             json!({}),
         );
+        let unconfigured_global: Vec<_> = project
+            .as_object()
+            .into_iter()
+            .flat_map(Map::keys)
+            .filter(|key| user.get(*key).is_none())
+            .collect();
         let skills = query(
             "effective skills",
             &["skill", "list", "--json"],
             json!({"skills":[],"warnings":[]}),
         );
-        let plugins = query(
+        let mut plugins = query(
             "installed plugins",
             &["plugin", "list", "--json"],
             json!({"npm":[],"marketplace":[]}),
         );
+        if let Some(installed) = plugins.get_mut("npm").and_then(Value::as_array_mut) {
+            for plugin in installed {
+                if let Some(settings) = plugin
+                    .get_mut("manifest")
+                    .and_then(|manifest| manifest.get_mut("settings"))
+                    .and_then(Value::as_object_mut)
+                {
+                    for schema in settings.values_mut().filter_map(Value::as_object_mut) {
+                        if schema.get("secret").is_some_and(|secret| secret == true) {
+                            schema.remove("default");
+                        }
+                    }
+                }
+            }
+        }
+        // Stock 19.3.0 prints human-readable discovery output even with --json.
+        let marketplace_catalogs = self
+            .json(&["plugin", "discover", "--json"])
+            .ok()
+            .filter(Value::is_array);
+        let mut global_effective = Map::new();
+        if self.linux.is_none() && !unconfigured_global.is_empty() {
+            let read_global = || -> io::Result<Value> {
+                let cwd = Scratch(
+                    std::env::temp_dir().join(format!("omp-gui-profile-{}", Uuid::new_v4())),
+                );
+                fs::create_dir(&cwd.0)?;
+                let mut command = self.command()?;
+                command.current_dir(&cwd.0);
+                let bytes = run(
+                    command,
+                    &["config", "list", "--json"],
+                    Duration::from_secs(20),
+                )?;
+                serde_json::from_slice(&bytes).map_err(io::Error::other)
+            };
+            match read_global() {
+                Ok(values) => global_effective.extend(
+                    unconfigured_global
+                        .into_iter()
+                        .filter_map(|key| Some((key.clone(), values.get(key)?.clone()))),
+                ),
+                Err(_) => {
+                    warnings.push("Could not read global values for project overrides".into())
+                }
+            }
+        }
         let agent_dir = self.directory(Scope::User)?;
+        let provider_details = match provider_document(&agent_dir, self.linux.as_ref()) {
+            Ok((_, _, doc)) => doc["providers"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(name, definition)| (name.clone(), provider_details(definition)))
+                .collect::<Map<_, _>>(),
+            Err(_) => {
+                warnings
+                    .push("Could not read provider definitions from models configuration".into());
+                Map::new()
+            }
+        };
+        let providers: Vec<_> = provider_details.keys().collect();
         let project_dir = self.directory(Scope::Project)?;
         let mut resources = Vec::new();
         let mut mcp = Vec::new();
@@ -355,8 +538,10 @@ impl Management {
         resources.sort_by(|left, right| left.path.cmp(&right.path));
         Ok(json!({
             "agent_dir": agent_dir, "project_dir": project_dir,
-            "settings": {"effective":effective,"user":user,"project":project},
-            "skills": skills, "plugins": plugins, "resources": resources, "mcp": mcp, "warnings": warnings
+            "settings": {"effective":effective,"user":user,"project":project,"global_effective":global_effective},
+            "skills": skills, "plugins": plugins, "marketplace_catalogs":marketplace_catalogs,
+            "providers":providers, "provider_details":provider_details,
+            "resources": resources, "mcp": mcp, "warnings": warnings
         }))
     }
 
@@ -375,6 +560,41 @@ impl Management {
         let content =
             String::from_utf8(bytes).map_err(|_| invalid("Resource must be UTF-8 text"))?;
         Ok(ResourceContent { content, revision })
+    }
+
+    pub fn plugin_option(&self, scope: Scope, name: &str, option: &str) -> io::Result<Value> {
+        let package_segment = |segment: &str| {
+            segment
+                .bytes()
+                .next()
+                .is_some_and(|byte| byte.is_ascii_alphanumeric() || b"-~".contains(&byte))
+                && segment
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"-._~".contains(&byte))
+        };
+        let package_name = if let Some(scoped) = name.strip_prefix('@') {
+            scoped
+                .split_once('/')
+                .is_some_and(|(scope, package)| package_segment(scope) && package_segment(package))
+        } else {
+            package_segment(name)
+        };
+        let marketplace = marketplace_plugin_id(name);
+        if !(marketplace || package_name && scope == Scope::User)
+            || name.len() > 256
+            || option.is_empty()
+            || option.len() > 256
+            || option.chars().any(char::is_control)
+        {
+            return Err(invalid("Invalid plugin name or option"));
+        }
+        let mut args = vec!["plugin", "config", "list", "--json"];
+        if marketplace {
+            args.extend(["--scope", plugin_scope(scope)]);
+        }
+        args.extend(["--", name]);
+        let config = self.json(&args)?;
+        plugin_option_value(&config, option)
     }
 
     pub fn edit_resource(&self, edit: ResourceEdit) -> io::Result<()> {
@@ -428,6 +648,65 @@ impl Management {
             return Err(invalid("Invalid OMP entry name"));
         }
         match edit.kind {
+            ConfigKind::Provider => {
+                if edit.scope != Scope::User {
+                    return Err(invalid("Provider definitions belong to the OMP profile"));
+                }
+                ensure_dir(&dir, true)?;
+                let _lock = if self.linux.is_none() {
+                    Some(crate::providers::lock_models(&dir)?)
+                } else {
+                    None
+                };
+                let (path, previous, mut doc) = provider_document(&dir, self.linux.as_ref())?;
+                let providers = doc
+                    .as_object_mut()
+                    .expect("validated document")
+                    .entry("providers")
+                    .or_insert_with(|| json!({}))
+                    .as_object_mut()
+                    .ok_or_else(|| invalid("Invalid providers mapping"))?;
+                if let Some(value) = edit.value {
+                    let patch = value
+                        .as_object()
+                        .filter(|map| !map.is_empty())
+                        .ok_or_else(|| invalid("Enter provider fields as a JSON object"))?;
+                    let provider = providers
+                        .entry(edit.key)
+                        .or_insert_with(|| json!({}))
+                        .as_object_mut()
+                        .ok_or_else(|| invalid("Invalid existing provider definition"))?;
+                    for (field, value) in patch {
+                        if value.is_null() {
+                            provider.remove(field);
+                        } else {
+                            provider.insert(field.clone(), value.clone());
+                        }
+                    }
+                } else {
+                    providers.remove(&edit.key);
+                }
+                let yaml = serde_yaml_ng::to_string(&doc)
+                    .map_err(|_| invalid("Could not serialize models configuration"))?;
+                let next = yaml.as_bytes();
+                replace(&path, previous.as_deref(), next, self.linux.as_ref())?;
+                if let Err(error) = crate::providers::list_models(&|| self.command()) {
+                    if read_file(&path)?.as_deref() != Some(next) {
+                        return Err(conflict(
+                            "The provider file changed during validation. Review the current document.",
+                        ));
+                    }
+                    if let Some(old) = previous {
+                        replace(&path, Some(next), &old, self.linux.as_ref())?;
+                    } else if let Some(linux) = &self.linux {
+                        linux.replace(&path, Some(next), None)?;
+                    } else {
+                        fs::remove_file(&path)?;
+                    }
+                    return Err(error);
+                }
+                Ok(())
+            }
             ConfigKind::Mcp => edit_mcp(&dir, &edit.key, edit.value, self.linux.as_ref()),
             ConfigKind::McpDisabled | ConfigKind::McpEnabled => {
                 if edit.scope != Scope::User {
@@ -537,11 +816,60 @@ impl Management {
         Ok(())
     }
 
-    pub fn edit_plugin(&self, edit: PluginEdit) -> io::Result<()> {
+    pub fn edit_plugin(&self, edit: PluginEdit) -> io::Result<Option<SkillScriptReview>> {
         let _guard = write_guard(edit.confirmed)?;
         use PluginAction::*;
         let target = edit.target.as_str();
         let project = edit.scope == Scope::Project;
+        let skill_action = match edit.action {
+            SkillInstall => Some("install"),
+            SkillUpdate => Some("update"),
+            SkillUninstall => Some("uninstall"),
+            _ => None,
+        };
+        if matches!(edit.action, SkillForget) {
+            if project || !valid_learned_skill_name(target) {
+                return Err(invalid("Choose a learned skill from the global profile"));
+            }
+            self.cli(&["skill", "forget", "--yes", "--", target])?;
+            return Ok(None);
+        }
+        if let Some(action) = skill_action {
+            if target.is_empty()
+                || target.len() > 256
+                || target.starts_with('-')
+                || target.chars().any(|c| c.is_whitespace() || c.is_control())
+            {
+                return Err(invalid("Enter a skill package name or versioned spec"));
+            }
+            let mut args = vec!["skill", action];
+            if !project {
+                args.push("--global");
+            }
+            if action != "uninstall" {
+                args.push("--json");
+                if let Some(approval) = &edit.approval {
+                    if approval.len() != 64
+                        || !approval.bytes().all(|byte| byte.is_ascii_hexdigit())
+                    {
+                        return Err(invalid("Invalid skill script approval"));
+                    }
+                    args.extend(["--script-approval", approval]);
+                }
+            }
+            args.extend(["--", target]);
+            let output = run(self.command()?, &args, Duration::from_secs(120))?;
+            if action == "uninstall" || (!output.starts_with(b"{") && edit.approval.is_none()) {
+                return Ok(None);
+            }
+            let result: Value = serde_json::from_slice(&output).map_err(io::Error::other)?;
+            if result["ok"] == true {
+                return Ok(None);
+            }
+            let review = serde_json::from_value(result["script_review"].clone())
+                .map_err(|_| invalid("OMP returned an invalid skill script review"))?;
+            return Ok(Some(review));
+        }
         let marketplace = matches!(
             edit.action,
             MarketplaceAdd | MarketplaceRemove | MarketplaceUpdate
@@ -555,11 +883,48 @@ impl Management {
         {
             return Err(invalid("Invalid plugin target or scope"));
         }
-        if project {
-            if !target
-                .split_once('@')
-                .is_some_and(|(name, catalog)| identifier(name) && identifier(catalog))
+        if matches!(
+            edit.action,
+            ConfigSet | ConfigDelete | FeatureEnable | FeatureDisable
+        ) {
+            let config = matches!(edit.action, ConfigSet | ConfigDelete);
+            let marketplace_option = config && marketplace_plugin_id(target);
+            if (project && !marketplace_option)
+                || edit.option.is_empty()
+                || edit.option.starts_with('-')
+                || edit.option.chars().any(char::is_control)
             {
+                return Err(invalid("Enter a plugin option or feature in global scope"));
+            }
+            let args = match edit.action {
+                ConfigSet | ConfigDelete => {
+                    let set = matches!(edit.action, ConfigSet);
+                    let mut args = vec!["plugin", "config", if set { "set" } else { "delete" }];
+                    if marketplace_option {
+                        args.extend(["--scope", plugin_scope(edit.scope)]);
+                    }
+                    args.extend(["--", target, &edit.option]);
+                    if set {
+                        args.push(&edit.value);
+                    }
+                    args
+                }
+                FeatureEnable => vec!["plugin", "features", "--enable", &edit.option, "--", target],
+                FeatureDisable => vec![
+                    "plugin",
+                    "features",
+                    "--disable",
+                    &edit.option,
+                    "--",
+                    target,
+                ],
+                _ => unreachable!(),
+            };
+            self.cli(&args)?;
+            return Ok(None);
+        }
+        if project {
+            if !marketplace_plugin_id(target) {
                 return Err(invalid(
                     "Project plugins require an explicit name@marketplace",
                 ));
@@ -595,17 +960,37 @@ impl Management {
             MarketplaceAdd => "add",
             MarketplaceRemove => "remove",
             MarketplaceUpdate => "update",
+            SkillInstall | SkillUpdate | SkillUninstall | SkillForget | ConfigSet
+            | ConfigDelete | FeatureEnable | FeatureDisable => unreachable!(),
         };
         let args = if marketplace {
             vec!["plugin", "marketplace", action, target]
         } else if matches!(edit.action, Link) {
             vec!["plugin", action, target]
         } else {
-            let scope = if project { "project" } else { "user" };
-            vec!["plugin", action, "--scope", scope, target]
+            vec![
+                "plugin",
+                action,
+                "--scope",
+                plugin_scope(edit.scope),
+                target,
+            ]
         };
         run(self.command()?, &args, Duration::from_secs(120))?;
-        Ok(())
+        Ok(None)
+    }
+}
+
+fn marketplace_plugin_id(target: &str) -> bool {
+    target
+        .split_once('@')
+        .is_some_and(|(name, catalog)| identifier(name) && identifier(catalog))
+}
+
+fn plugin_scope(scope: Scope) -> &'static str {
+    match scope {
+        Scope::Project => "project",
+        Scope::User => "user",
     }
 }
 
@@ -618,7 +1003,7 @@ fn identifier(text: &str) -> bool {
 }
 
 // OMP's config writer accepts colon-delimited namespaces and single spaces in names.
-pub(crate) fn valid_mcp_server_name(text: &str) -> bool {
+pub fn valid_mcp_server_name(text: &str) -> bool {
     text.len() <= 100
         && text.split(' ').all(|part| {
             !part.is_empty()
@@ -763,6 +1148,86 @@ fn replace(
     });
     let _ = fs::remove_file(staged);
     result
+}
+
+fn plugin_option_value(config: &Value, option: &str) -> io::Result<Value> {
+    let schema = config["schema"]
+        .get(option)
+        .filter(|entry| entry.is_object())
+        .ok_or_else(|| invalid("This plugin no longer declares the option"))?;
+    let declared_type = schema["type"].as_str();
+    let valid_value = |value: &&Value| match declared_type {
+        Some("string" | "enum") => value.is_string(),
+        Some("number") => value.is_number(),
+        Some("boolean") => value.is_boolean(),
+        _ => false,
+    };
+    let configured = config["settings"]
+        .get(option)
+        .filter(|value| !value.is_null());
+    let default = schema.get("default").filter(|value| !value.is_null());
+    let (value, source) = if let Some(value) = configured {
+        (Some(value), "configured")
+    } else if let Some(value) = default {
+        (Some(value), "default")
+    } else {
+        (None, "unset")
+    };
+    let secret = schema["secret"] == true;
+    Ok(json!({
+        "source": source,
+        "secret": secret,
+        "value": if secret { None } else { value.filter(valid_value) },
+    }))
+}
+
+fn provider_details(definition: &Value) -> Value {
+    let endpoint = definition["baseUrl"]
+        .as_str()
+        .filter(|value| !value.is_empty());
+    let origin = endpoint
+        .and_then(|value| url::Url::parse(value).ok())
+        .filter(|url| matches!(url.scheme(), "http" | "https"))
+        .map(|url| url.origin().ascii_serialization());
+    let model_ids: Vec<_> = definition["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|model| model["id"].as_str())
+        .collect();
+    json!({
+        "endpoint_origin": origin,
+        "endpoint_configured": endpoint.is_some(),
+        "api": definition["api"].as_str(),
+        "auth": definition["auth"].as_str(),
+        "api_key_configured": definition["apiKey"].as_str().is_some_and(|value| !value.is_empty()),
+        "auth_header": definition["authHeader"].as_bool(),
+        "disable_strict_tools": definition["disableStrictTools"].as_bool(),
+        "discovery": definition["discovery"]["type"].as_str(),
+        "model_ids": model_ids,
+    })
+}
+
+fn provider_document(
+    dir: &Path,
+    linux: Option<&WslOmp>,
+) -> io::Result<(PathBuf, Option<Vec<u8>>, Value)> {
+    ensure_dir(dir, false)?;
+    if let Some(linux) = linux {
+        linux.check_model_files(dir)?;
+    }
+    let path = crate::providers::models_path(dir)?;
+    let previous = read_file(&path)?;
+    let doc: Value = match &previous {
+        Some(bytes) => {
+            serde_yaml_ng::from_slice(bytes).map_err(|_| invalid("Invalid models YAML"))?
+        }
+        None => json!({}),
+    };
+    if !doc.is_object() || doc.get("providers").is_some_and(|v| !v.is_object()) {
+        return Err(invalid("Invalid models configuration"));
+    }
+    Ok((path, previous, doc))
 }
 
 fn settings_path(dir: &Path, scope: Scope, create: bool) -> io::Result<PathBuf> {
@@ -1075,7 +1540,25 @@ fn inventory(dir: &Path, scope: Scope, result: &mut Vec<Resource>) -> io::Result
     Ok(())
 }
 
-struct Scratch(PathBuf);
+fn valid_learned_skill_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    let word = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
+    name.len() <= 64 && bytes.next().is_some_and(word) && bytes.all(|b| word(b) || b == b'-')
+}
+
+pub(crate) struct Scratch(PathBuf);
+
+impl Scratch {
+    pub(crate) fn profile() -> io::Result<Self> {
+        let path = std::env::temp_dir().join(format!("omp-gui-profile-{}", Uuid::new_v4()));
+        fs::create_dir(&path)?;
+        Ok(Self(path))
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+}
 
 impl Drop for Scratch {
     fn drop(&mut self) {
@@ -1250,6 +1733,21 @@ fn real_omp_management_fixture() {
         Some(json!("fixture/model")),
     )
     .unwrap();
+    let global_loop_mode =
+        management.global_settings().unwrap()["settings"]["effective"]["loop.mode"]["value"]
+            .clone();
+    let project_loop_mode = if global_loop_mode == "reset" {
+        "compact"
+    } else {
+        "reset"
+    };
+    config(
+        Scope::Project,
+        ConfigKind::Setting,
+        "loop.mode",
+        Some(json!(project_loop_mode)),
+    )
+    .unwrap();
     config(Scope::Project, ConfigKind::Mcp, "fixture", Some(json!({
         "type":"stdio", "command":"fixture-never-launched", "env":{"SECRET":"fixture-redaction-marker"}
     }))).unwrap();
@@ -1355,7 +1853,10 @@ fn real_omp_management_fixture() {
     fs::write(
         marketplace.join("package/package.json"),
         json!({
-            "name":"fixture-plugin","version":"1.0.0","omp":{"extensions":["./index.ts"]}
+            "name":"fixture-plugin","version":"1.0.0","omp":{"extensions":["./index.ts"],"settings":{
+                "mode":{"type":"enum","values":["project-a","project-b"],"default":"project-a"},
+                "token":{"type":"string","secret":true,"default":"fixture-marketplace-secret"}
+            }}
         })
         .to_string(),
     )
@@ -1370,10 +1871,34 @@ fn real_omp_management_fixture() {
             scope,
             action,
             target: target.into(),
+            option: String::new(),
+            value: String::new(),
             confirmed: true,
+            approval: None,
         })
     };
     plugin(Scope::User, PluginAction::MarketplaceAdd, "./marketplace").unwrap();
+    if std::env::var_os("OMP_GUI_EXPECT_MARKETPLACE_DISCOVERY").is_some() {
+        let catalogs = management.inspect().unwrap()["marketplace_catalogs"].clone();
+        assert_eq!(
+            catalogs,
+            json!([{
+                "name":"fixture-market", "sourceType":"local", "plugins":[{"name":"fixture-plugin","version":"1.0.0"}]
+            }])
+        );
+        let catalog = home.join(".omp/plugins/cache/marketplaces/fixture-market/marketplace.json");
+        let backup = catalog.with_extension("backup");
+        fs::rename(&catalog, &backup).unwrap();
+        let unavailable = management.inspect().unwrap()["marketplace_catalogs"].clone();
+        assert_eq!(unavailable[0]["name"], "fixture-market");
+        assert!(
+            unavailable[0]["error"]
+                .as_str()
+                .unwrap()
+                .contains("Catalog unavailable")
+        );
+        fs::rename(&backup, &catalog).unwrap();
+    }
     assert!(plugin(Scope::Project, PluginAction::Install, "fixture-package").is_err());
     plugin(
         Scope::Project,
@@ -1389,6 +1914,14 @@ fn real_omp_management_fixture() {
         true
     );
     assert_eq!(snapshot["settings"]["user"]["autoResume"]["value"], false);
+    assert_eq!(
+        snapshot["settings"]["effective"]["loop.mode"]["value"],
+        project_loop_mode
+    );
+    assert_eq!(
+        snapshot["settings"]["global_effective"]["loop.mode"]["value"],
+        global_loop_mode
+    );
     assert_eq!(
         snapshot["settings"]["project"]["modelRoles"]["value"]["fixture-role"],
         "fixture/model"
@@ -1406,6 +1939,74 @@ fn real_omp_management_fixture() {
     assert_eq!(snapshot["mcp"][0]["servers"][0]["name"], "fixture");
     assert!(!snapshot.to_string().contains("fixture-redaction-marker"));
     assert_eq!(snapshot["plugins"]["marketplace"][0]["scope"], "project");
+
+    let linked = cwd.join("local-options");
+    fs::create_dir(&linked).unwrap();
+    fs::write(
+        linked.join("package.json"),
+        json!({
+            "name":"fixture-local-options","version":"1.0.0","omp":{"settings":{
+                "mode":{"type":"enum","values":["safe","fast"],"default":"safe"},
+                "token":{"type":"string","secret":true,"default":"fixture-secret-default"},
+                "unused":{"type":"boolean"}
+            }}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    plugin(Scope::User, PluginAction::Link, "./local-options").unwrap();
+    let read = |option| {
+        management
+            .plugin_option(Scope::User, "fixture-local-options", option)
+            .unwrap()
+    };
+    assert_eq!(
+        read("mode"),
+        json!({"source":"default","secret":false,"value":"safe"})
+    );
+    assert_eq!(
+        read("token"),
+        json!({"source":"default","secret":true,"value":null})
+    );
+    assert_eq!(
+        read("unused"),
+        json!({"source":"unset","secret":false,"value":null})
+    );
+    let visible = management.inspect().unwrap().to_string();
+    assert!(visible.contains("fixture-local-options"));
+    assert!(!visible.contains("fixture-secret-default"));
+    management
+        .edit_plugin(PluginEdit {
+            scope: Scope::User,
+            action: PluginAction::ConfigSet,
+            target: "fixture-local-options".into(),
+            option: "token".into(),
+            value: "fixture-secret-override".into(),
+            confirmed: true,
+            approval: None,
+        })
+        .unwrap();
+    assert_eq!(
+        read("token"),
+        json!({"source":"configured","secret":true,"value":null})
+    );
+    fs::write(
+        cwd.join(".omp/plugin-overrides.json"),
+        json!({
+            "settings":{"fixture-local-options":{"mode":"fast","unlisted":"fixture-secret-misc"}}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        read("mode"),
+        json!({"source":"configured","secret":false,"value":"fast"})
+    );
+    assert!(
+        management
+            .plugin_option(Scope::User, "fixture-local-options", "unlisted")
+            .is_err()
+    );
 
     let mcp_path = cwd.join(".omp/mcp.json");
     let original_mcp = fs::read(&mcp_path).unwrap();
@@ -1441,6 +2042,85 @@ fn real_omp_management_fixture() {
         "fixture-plugin@fixture-market",
     )
     .unwrap();
+    if std::env::var_os("OMP_GUI_EXPECT_MARKETPLACE_DISCOVERY").is_some() {
+        let id = "fixture-plugin@fixture-market";
+        let settings = &management.inspect().unwrap()["plugins"]["marketplace"][0]["settings"];
+        assert_eq!(
+            settings["mode"]["values"],
+            json!(["project-a", "project-b"])
+        );
+        assert!(!settings.to_string().contains("fixture-marketplace-secret"));
+        assert_eq!(
+            management
+                .plugin_option(Scope::Project, id, "token")
+                .unwrap(),
+            json!({"source":"default","secret":true,"value":null})
+        );
+        assert!(management.plugin_option(Scope::User, id, "mode").is_err());
+        fs::write(
+            marketplace.join(".omp-plugin/marketplace.json"),
+            json!({
+                "name":"fixture-market","owner":{"name":"Fixture"},
+                "plugins":[{"name":"fixture-plugin","source":"./package","version":"2.0.0"}]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(marketplace.join("package/package.json"), json!({
+            "name":"fixture-global-runtime","version":"2.0.0","omp":{"extensions":["./index.ts"],"settings":{
+                "mode":{"type":"enum","values":["global-a","global-b"],"default":"global-a"}
+            }}
+        }).to_string()).unwrap();
+        plugin(
+            Scope::User,
+            PluginAction::MarketplaceUpdate,
+            "fixture-market",
+        )
+        .unwrap();
+        plugin(Scope::User, PluginAction::Install, id).unwrap();
+        assert_eq!(
+            management.plugin_option(Scope::User, id, "mode").unwrap()["value"],
+            "global-a"
+        );
+        assert_eq!(
+            management
+                .plugin_option(Scope::Project, id, "mode")
+                .unwrap()["value"],
+            "project-a"
+        );
+        let edit = |scope, action, value: &str| {
+            management.edit_plugin(PluginEdit {
+                scope,
+                action,
+                target: id.into(),
+                option: "mode".into(),
+                value: value.into(),
+                confirmed: true,
+                approval: None,
+            })
+        };
+        assert!(edit(Scope::Project, PluginAction::ConfigSet, "global-b").is_err());
+        edit(Scope::Project, PluginAction::ConfigSet, "project-b").unwrap();
+        edit(Scope::User, PluginAction::ConfigSet, "global-b").unwrap();
+        assert_eq!(
+            management
+                .plugin_option(Scope::Project, id, "mode")
+                .unwrap()["value"],
+            "project-b"
+        );
+        assert_eq!(
+            management.plugin_option(Scope::User, id, "mode").unwrap()["value"],
+            "global-b"
+        );
+        edit(Scope::Project, PluginAction::ConfigDelete, "").unwrap();
+        assert_eq!(
+            management
+                .plugin_option(Scope::Project, id, "mode")
+                .unwrap()["value"],
+            "project-a"
+        );
+        plugin(Scope::User, PluginAction::Uninstall, id).unwrap();
+    }
     plugin(
         Scope::Project,
         PluginAction::Uninstall,
@@ -1472,4 +2152,93 @@ fn real_omp_management_fixture() {
             .unwrap()["value"],
         false
     );
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires the installed OMP executable; all configuration is isolated in a temporary profile"]
+fn native_profile_edits_without_workspace_or_host() {
+    let temp = tempfile::tempdir().unwrap();
+    let profile = temp.path().join("home");
+    fs::create_dir_all(profile.join("agent")).unwrap();
+    let config = profile.join("agent/config.yml");
+    fs::write(&config, "autoResume: false\n").unwrap();
+    let exe = std::env::var_os("OMP_GUI_MANAGEMENT_ENGINE").unwrap();
+    let mut management = Management::new(exe.into(), temp.path().into()).unwrap();
+    management.fixture = Some(profile);
+    let snapshot = profile_settings(&management, "inspect", None).unwrap();
+    assert_eq!(
+        PathBuf::from(snapshot["config_path"].as_str().unwrap())
+            .canonicalize()
+            .unwrap(),
+        config.canonicalize().unwrap()
+    );
+    let write =
+        json!({"scope":"user","kind":"setting","key":"autoResume","value":true,"confirmed":true});
+    profile_settings(&management, "config", Some(write)).unwrap();
+    assert_eq!(
+        profile_settings(&management, "inspect", None).unwrap()["settings"]["user"]["autoResume"]["value"],
+        true
+    );
+    let skill = json!({"kind":"skill","name":"demo","scope":"user","revision":null,
+        "content":"---\nname: demo\ndescription: Synthetic skill\n---\nUse the fixture.","confirmed":true});
+    profile_settings(&management, "resource", Some(skill)).unwrap();
+    let read = json!({"kind":"skill","name":"demo","scope":"user"});
+    assert!(
+        profile_settings(&management, "read", Some(read)).unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .contains("Synthetic skill")
+    );
+    let provider = |value| json!({"kind":"provider","key":"demo","scope":"user","confirmed":true,"value":value});
+    profile_settings(&management,"config",Some(provider(json!({"baseUrl":"http://127.0.0.1:1/v1","api":"openai-completions","apiKey":"synthetic-only","models":[{"id":"fixture","name":"Fixture"}]})))).unwrap();
+    let snapshot = profile_settings(&management, "inspect", None).unwrap();
+    assert_eq!(snapshot["providers"], json!(["demo"]));
+    assert_eq!(
+        snapshot["provider_details"]["demo"],
+        json!({
+            "endpoint_origin":"http://127.0.0.1:1","endpoint_configured":true,
+            "api":"openai-completions","api_key_configured":true,"auth":null,
+            "auth_header":null,"disable_strict_tools":null,"discovery":null,
+            "model_ids":["fixture"]
+        })
+    );
+    assert!(!snapshot.to_string().contains("synthetic-only"));
+    let models = config.with_file_name("models.yml");
+    profile_settings(
+        &management,
+        "config",
+        Some(provider(json!({"auth":"none","disableStrictTools":true}))),
+    )
+    .unwrap();
+    let updated = profile_settings(&management, "inspect", None).unwrap();
+    assert_eq!(updated["provider_details"]["demo"]["auth"], "none");
+    assert_eq!(
+        updated["provider_details"]["demo"]["disable_strict_tools"],
+        true
+    );
+    let on_disk: Value = serde_yaml_ng::from_slice(&fs::read(&models).unwrap()).unwrap();
+    assert_eq!(on_disk["providers"]["demo"]["apiKey"], "synthetic-only");
+    assert_eq!(on_disk["providers"]["demo"]["models"][0]["id"], "fixture");
+    let before = fs::read(&models).unwrap();
+    assert!(profile_settings(&management, "config", Some(provider(json!({"models":42})))).is_err());
+    assert_eq!(fs::read(&models).unwrap(), before);
+    profile_settings(&management, "config", Some(provider(Value::Null))).unwrap();
+    assert!(profile_settings(&management, "resource", Some(json!({"scope":"project"}))).is_err());
+    assert!(!temp.path().join(".omp").exists());
+}
+
+#[test]
+fn provider_details_exclude_secret_fields_and_endpoint_components() {
+    let summary = provider_details(&json!({
+        "baseUrl":"https://fixture-user:fixture-password@example.test:8443/fixture-path?key=fixture-query#fixture-fragment",
+        "apiKey":"!fixture-command", "headers":{"Authorization":"fixture-header"},
+        "api":"openai-completions", "auth":"oauth", "disableStrictTools":false,
+        "models":[{"id":"demo","headers":{"Authorization":"fixture-model-secret"}}]
+    }));
+    assert_eq!(summary["endpoint_origin"], "https://example.test:8443");
+    assert_eq!(summary["api_key_configured"], true);
+    assert_eq!(summary["auth"], "oauth");
+    assert_eq!(summary["model_ids"], json!(["demo"]));
+    assert!(!summary.to_string().contains("fixture-"));
 }

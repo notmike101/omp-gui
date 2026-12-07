@@ -69,7 +69,7 @@ impl Default for Screen {
 }
 
 #[derive(Default)]
-struct TerminalQueries(Vec<u8>);
+pub(super) struct TerminalQueries(pub(super) Vec<u8>);
 
 impl vt100::Callbacks for TerminalQueries {
     fn unhandled_csi(
@@ -88,7 +88,7 @@ impl vt100::Callbacks for TerminalQueries {
     }
 }
 
-fn terminal_parser(rows: u16, cols: u16) -> Parser<TerminalQueries> {
+pub(super) fn terminal_parser(rows: u16, cols: u16) -> Parser<TerminalQueries> {
     Parser::new_with_callbacks(rows, cols, 1000, TerminalQueries::default())
 }
 
@@ -221,23 +221,30 @@ impl Desktop {
     }
 
     pub(super) fn provider_login(&mut self) {
-        self.open_provider_terminal(&self.local.view.selected.clone(), None);
+        self.open_provider_terminal(&self.local.view.selected.clone(), None, None);
     }
 
     pub(super) fn open_provider_terminal(
         &mut self,
         selected: &Selection,
-        login: Option<(&str, &str, &str)>,
+        provider: Option<&str>,
+        expected_root: Option<&(String, String)>,
     ) -> bool {
+        let profile = self.profile_provider_scope(selected);
         if self.hello.is_some()
             && !self.connecting
             && !self.terminals.starting
-            && !selected.root.is_empty()
+            && (profile || !selected.root.is_empty())
         {
             let mut payload = json!({"id": Uuid::new_v4(), "workspace_id": selected.workspace, "root_id": selected.root,
                 "cols": 80, "rows": 24});
-            if let Some((provider, environment, path)) = login {
+            if profile {
+                payload["scope"] = json!("profile");
+            }
+            if let Some(provider) = provider {
                 payload["provider"] = json!(provider);
+            }
+            if let Some((path, environment)) = expected_root {
                 payload["expected_environment"] = json!(environment);
                 payload["expected_path"] = json!(path);
             }
@@ -335,6 +342,9 @@ impl Desktop {
                     self.loading_side = false;
                     self.request_number += 1;
                     self.terminals.next_poll = None;
+                    if terminal.shell == "omp-login" {
+                        self.settings = None;
+                    }
                 }
                 self.terminals.selected = Some(terminal.id.clone());
                 self.terminals
@@ -617,11 +627,15 @@ impl Desktop {
                 .environment
                 .as_deref()
                 .or_else(|| target.as_ref().map(|(env, _)| env.as_str()));
-            ui.small(format!(
-                "{} · {}",
-                environment.unwrap_or("Environment unavailable"),
-                entry.cwd
-            ));
+            if entry.shell == "omp-login" && entry.root_id.is_empty() {
+                ui.small("Windows OMP profile");
+            } else {
+                ui.small(format!(
+                    "{} · {}",
+                    environment.unwrap_or("Environment unavailable"),
+                    entry.cwd
+                ));
+            }
             if entry.session_id.is_some() {
                 ui.label("Same saved history. Exit OMP and remove this terminal before reattaching in the workbench.");
             } else if entry.shell == "omp-login" {
@@ -836,8 +850,12 @@ fn draw_screen(ui: &mut Ui, id: &str, state: &mut Screen) -> (Vec<u8>, (u16, u16
         .unwrap_or_default();
     ui.input(|input| {
         state.mouse.collect(
-            screen,
-            !state.ended && !state.stop_requested,
+            if !state.ended && !state.stop_requested {
+                screen.mouse_protocol_mode()
+            } else {
+                MouseProtocolMode::None
+            },
+            screen.mouse_protocol_encoding(),
             input,
             response.hovered(),
             |pos, captured| {
@@ -951,7 +969,7 @@ fn draw_screen(ui: &mut Ui, id: &str, state: &mut Screen) -> (Vec<u8>, (u16, u16
 }
 
 #[derive(Default)]
-struct MouseReports {
+pub(super) struct MouseReports {
     mode: MouseProtocolMode,
     buttons: [bool; 3],
     last_motion: Option<(u16, u16, u8)>,
@@ -959,20 +977,15 @@ struct MouseReports {
 }
 
 impl MouseReports {
-    fn collect(
+    pub(super) fn collect(
         &mut self,
-        screen: &vt100::Screen,
-        enabled: bool,
+        mode: MouseProtocolMode,
+        encoding: MouseProtocolEncoding,
         input: &egui::InputState,
         hovered: bool,
         locate: impl Fn(egui::Pos2, bool) -> Option<(u16, u16)>,
         bytes: &mut Vec<u8>,
     ) {
-        let mode = if enabled {
-            screen.mouse_protocol_mode()
-        } else {
-            MouseProtocolMode::None
-        };
         if self.mode != mode {
             *self = Self {
                 mode,
@@ -982,7 +995,6 @@ impl MouseReports {
         if mode == MouseProtocolMode::None {
             return;
         }
-        let encoding = screen.mouse_protocol_encoding();
         for event in &input.events {
             let mut report = |button, mods, cell, released| {
                 self.cell = Some(cell);
@@ -1111,7 +1123,7 @@ fn write_mouse_report(
     }
 }
 
-fn palette(color: Color, default: Color32) -> Color32 {
+pub(super) fn palette(color: Color, default: Color32) -> Color32 {
     const ANSI: [(u8, u8, u8); 16] = [
         (17, 17, 21),
         (220, 104, 117),
@@ -1151,7 +1163,7 @@ fn palette(color: Color, default: Color32) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
-fn terminal_bytes(
+pub(super) fn terminal_bytes(
     events: &[Event],
     preedit: &mut String,
     application_cursor: bool,
@@ -1378,8 +1390,8 @@ mod tests {
                 |ui| {
                     ui.input(|input| {
                         mouse.collect(
-                            screen,
-                            true,
+                            screen.mouse_protocol_mode(),
+                            screen.mouse_protocol_encoding(),
                             input,
                             hovered,
                             |pos, captured| {

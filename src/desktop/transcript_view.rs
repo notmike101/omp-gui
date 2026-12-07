@@ -87,6 +87,52 @@ impl Find {
 
 impl Desktop {
     pub(super) fn show_transcript(&mut self, ui: &mut Ui, session: &str) {
+        if self
+            .transcripts
+            .get(session)
+            .is_some_and(|t| t.plan_enabled)
+        {
+            ui.label("Plan mode");
+        }
+        let plan_paused = self.transcripts.get(session).is_some_and(|t| t.plan_paused);
+        if plan_paused {
+            ui.horizontal(|ui| {
+                ui.label("Plan paused");
+                if ui.small_button("Discard").clicked() {
+                    self.action(
+                        session,
+                        "set_plan_mode",
+                        serde_json::json!({"enabled": false}),
+                    );
+                }
+            });
+        }
+        if self
+            .transcripts
+            .get(session)
+            .is_some_and(|t| t.vibe_enabled)
+        {
+            ui.label("Vibe mode");
+        }
+        if let Some((status, limit)) = self
+            .transcripts
+            .get(session)
+            .filter(|t| t.loop_supported)
+            .and_then(|t| t.repeat_loop.clone())
+        {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(status);
+                if let Some(limit) = limit {
+                    ui.weak(limit);
+                }
+                if ui.button("Pause loop").clicked() {
+                    self.action(session, "loop", serde_json::json!({"op":"pause"}));
+                }
+                if ui.button("End loop").clicked() {
+                    self.action(session, "loop", serde_json::json!({"op":"disable"}));
+                }
+            });
+        }
         let Some(transcript) = self.transcripts.get_mut(session) else {
             return;
         };
@@ -96,6 +142,11 @@ impl Desktop {
                     .small()
                     .color(render::tint(ui, MUTED)),
             );
+        }
+        if let Some(goal) = &transcript.goal {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(goal.summary()).on_hover_text(&goal.objective);
+            });
         }
         if let Some(notice) = &transcript.notice {
             ui.label(RichText::new(notice).color(render::tint(ui, ACCENT)));
@@ -115,8 +166,19 @@ impl Desktop {
             };
             ui.label(format!("Running tools · {}{suffix}", names.join(", ")));
         }
+        if let Some(url) = transcript.mcp_auth_url.as_deref()
+            && let Ok(parsed) = url::Url::parse(url)
+            && let Some(host) = parsed.host_str()
+        {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!("MCP authorization at {host}"));
+                if ui.button("Open authorization in browser").clicked() {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                }
+            });
+        }
         if let Some(result) = &transcript.mcp_result {
-            egui::CollapsingHeader::new("MCP connection check")
+            egui::CollapsingHeader::new("MCP connection result")
                 .id_salt((session, "mcp-check"))
                 .default_open(true)
                 .show_accessible(ui, |ui| {

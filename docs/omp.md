@@ -18,6 +18,8 @@ Commands use a top-level `type` with command arguments as sibling fields. The ho
 
 Map the HTTP `get_commands` action to wire `get_available_commands`. OMP includes the wire name in the response `command` field. For `extension_ui_response`, send the OMP extension UI request ID as the wire `id`. A form answer goes in the wire `data` object. OMP sends no command response for an extension UI answer.
 
+The host forwards `clear_context` only to a settled attached engine. The live transcript resets after a successful response. When reconstructing the saved active branch, the host stops at OMP's `reset_boundary` entry. Older entries remain in the session file.
+
 ## Session identity and ownership
 
 In 19.3.0, `--session=<ref>` and `--resume=<ref>` call the same parser. The explicit value can be a native transcript path or a session ID or prefix. ID lookup searches the current project's sessions first and can fall back to global sessions. OMP can follow a continuation to another transcript and can adopt the resumed session's recorded working directory. Use `get_state.data.sessionId` and `sessionFile` to confirm the attachment.

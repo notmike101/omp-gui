@@ -83,8 +83,8 @@ try {
     if ($ReconnectOnly) {
         Find-Control 'Disconnected' Text | Out-Null
         Invoke-Button 'Reconnect'
-        Invoke-Button 'Application'
-        Invoke-Button 'Host'
+        Invoke-Button 'Settings'
+        Invoke-Button 'Host & providers'
         Find-Control '19.3.0' Text | Out-Null
         'PASS reconnected the native desktop to the restarted host' | Set-Content -Encoding UTF8 -LiteralPath $OutputFile
         exit 0
@@ -121,8 +121,8 @@ try {
     Enable-Check 'Staged'
     Invoke-Button 'Unstage file'
     Wait-Index $false
-    Invoke-Button 'Application'
-    Invoke-Button 'Host'
+    Invoke-Button 'Settings'
+    Invoke-Button 'Host & providers'
     Invoke-Button 'Providers'
     Write-Field 'Base URL' $BaseUrl
     Enable-Check 'Discover additional models from the API endpoint'

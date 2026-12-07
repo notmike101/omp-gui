@@ -66,6 +66,25 @@ fn fixture(
         "status":" M src/watcher.rs","diff":diff,"staged":"","token":"fixture","files":[file]}))
         .unwrap(),
     );
+    if scene == "settings" {
+        app.open_management();
+        let id = requests
+            .try_iter()
+            .find_map(|request| match request {
+                Request::Http {
+                    reply: Reply::Management(id),
+                    ..
+                } => Some(id),
+                _ => None,
+            })
+            .expect("in-memory configuration request");
+        app.apply_management(id, Ok(json!({"settings":{"effective":{
+            "autoResume":{"type":"boolean","description":"Resume the last session when opening OMP.","value":false},
+            "defaultThinkingLevel":{"type":"enum","description":"Default reasoning effort for new sessions.","value":"high"},
+            "temperature":{"type":"number","description":"Sampling temperature for new requests.","value":0.7},
+            "enabledModels":{"type":"array","description":"Model selectors available in the picker."}
+        },"user":{"autoResume":{"value":true}},"project":{"autoResume":{"value":false}}}})));
+    }
     if scene == "review" {
         app.local.view.side_open = true;
         app.load_review_file(Some(FILE.into()));
