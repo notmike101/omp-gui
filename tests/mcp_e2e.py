@@ -1,9 +1,11 @@
 """Exercise the Windows release host's project MCP lifecycle with disposable local fixtures."""
 import argparse
+import base64
 from contextlib import ExitStack
 import http.server
 import json
 import os
+import re
 import socket
 from pathlib import Path
 import subprocess
@@ -352,6 +354,8 @@ def run(host_exe, omp, root, model, live_lifecycle, oauth, goals):
     env.update(TEMP=str(root), TMP=str(root), OMP_GUI_OMP=str(omp),
                PI_CODING_AGENT_DIR=str(agent), OMP_GUI_DATA_DIR=str(root / "gui"),
                OMP_MCP_TIMEOUT_MS="8000", PI_NO_TITLE="1")
+    editor = Path(__file__).resolve().parent / "fixtures/omp/fixture-editor.ps1"
+    env["EDITOR"] = f'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "{editor}"'
     version = subprocess.check_output([omp, "--version"], cwd=project, env=env,
                                       text=True, timeout=10).strip()
     assert version == "omp/19.3.0", version
@@ -519,6 +523,45 @@ def run(host_exe, omp, root, model, live_lifecycle, oauth, goals):
                      "a click reaches the second button in the resized view")
             wait_for(lambda: not active_control() and host.request(base + "/events")["status"] == "idle",
                      "pointer-selected extension settles")
+            if "extension-terminal" in host.request("/v1/hello")["capabilities"]:
+                original = state()["sessionId"]
+                def open_editor():
+                    action("prompt", {"message": "/fixture-external-editor"})
+                    editor = wait_for(active_control, "extension asks to run the external editor")
+                    action("extension_ui_response", {"id": editor["id"], "data": {
+                        "columns": 80, "rows": 20, "terminalSupported": True,
+                    }})
+                    action("extension_ui_response", {"id": editor["id"], "data": {"input": "e"}})
+                    def editor_pty():
+                        terminal = (active_control() or {}).get("terminal") or {}
+                        output = base64.b64decode(terminal.get("data", ""))
+                        pid = re.search(rb"Fixture external terminal PID=(\d+)\r", output)
+                        if pid:
+                            return terminal, int(pid[1])
+                    terminal, pid = wait_for(editor_pty, "editor opens a real disposable PTY")
+                    return editor, terminal, pid
+
+                editor, terminal, _ = open_editor()
+                assert not find_event(lambda event: "terminal" in event and event.get("id") == editor["id"])
+                action("extension_ui_response", {"id": editor["id"], "data": {
+                    "input": "synthetic editor input\r", "terminalId": terminal["id"],
+                }})
+                wait_for(lambda: find_event(lambda event: event.get("message") ==
+                                           "Fixture external editor returned synthetic editor input"),
+                         "editor writes the buffer and returns to the extension")
+                wait_for(lambda: not active_control() and host.request(base + "/events")["status"] == "idle",
+                         "extension editor settles")
+                editor, _, pid = open_editor()
+                action("extension_ui_response", {"id": editor["id"], "cancelled": True})
+                wait_for(lambda: not active_control() and host.request(base + "/events")["status"] == "idle",
+                         "cancelled editor returns to the session")
+                def editor_exited():
+                    tasks = subprocess.check_output(["tasklist.exe", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+                                                    env=env, encoding="utf-8", timeout=5)
+                    return f'"{pid}"' not in tasks
+                wait_for(editor_exited, "cancellation closes the spawned editor", timeout=15)
+                assert state()["sessionId"] == original
+                print("External editor used a disposable terminal and returned its edited draft to the same session", flush=True)
             print("Native custom extension rendered, resized, received keys, and settled after completion and cancellation", flush=True)
 
         starts = methods(trace).count("started")

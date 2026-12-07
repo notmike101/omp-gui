@@ -177,6 +177,31 @@ fn guided_goal_returns_to_the_composer_without_consuming_the_draft() {
 }
 
 #[test]
+fn extension_terminal_renders_pty_output_and_routes_keys_by_terminal_id() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let (mut app, requests) = fixture(egui::Context::default(), "discussion", state::Theme::Light);
+    let draft = app.local.drafts[SESSION].text.clone();
+    app.hello
+        .as_mut()
+        .unwrap()
+        .capabilities
+        .push("extension-terminal".into());
+    app.transcripts.get_mut(SESSION).unwrap().dialogs.push_back(json!({
+        "type":"extension_ui_request","id":"fixture-editor","method":"custom",
+        "overlay":true,"fullscreen":true,"columns":80,"rows":24,"lines":[],
+        "terminal":{"id":"fixture-pty","offset":0,"data":STANDARD.encode(b"\x1b[2J\x1b[HFixture editor in PTY")}
+    }));
+    frame(&mut app, vec![]);
+    let output = frame(&mut app, vec![Event::Text("q".into())]);
+    assert!(label(&output, "Fixture editor in PTY").is_some());
+    assert!(requests.try_iter().any(|request| matches!(request,
+        Request::Http { body:Some(body), .. } if body["action"] == "extension_ui_response"
+        && body["data"]["data"] == json!({"input":"q","terminalId":"fixture-pty"})
+    )));
+    assert_eq!(app.local.drafts[SESSION].text, draft);
+}
+
+#[test]
 fn fullscreen_extension_uses_the_workbench_and_keeps_its_styled_grid() {
     let (mut app, requests) = fixture(egui::Context::default(), "discussion", state::Theme::Light);
     let draft = app.local.drafts[SESSION].text.clone();

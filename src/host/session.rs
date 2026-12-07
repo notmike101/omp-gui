@@ -572,6 +572,9 @@ fn receive(host: &mut Host, id: &str, generation: Uuid, event: EngineEvent) {
                         json!({"type":"host_protocol_error","message":"OMP exceeded the pending dialog limit"}),
                     );
                 }
+                if frame["terminal"].is_object() && outgoing.is_none() {
+                    return;
+                }
             }
             _ => {}
         },
@@ -679,7 +682,12 @@ pub(super) async fn events(
     let mut pending: Vec<_> = host
         .live
         .get(&id)
-        .map(|live| live.pending.values().collect())
+        .map(|live| {
+            live.pending
+                .values()
+                .filter(|frame| remote.is_none() || !frame["terminal"].is_object())
+                .collect()
+        })
         .unwrap_or_default();
     pending.sort_by_key(|frame| {
         (
@@ -1097,6 +1105,14 @@ pub(super) async fn action(
             .get(&id)
             .and_then(|live| live.pending.get(dialog))
             .ok_or_else(|| ApiError::conflict("This dialog has already closed"))?;
+        if remote.is_some()
+            && (pending["terminal"].is_object() || frame["data"]["terminalSupported"] == true)
+        {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "Use the extension terminal on the workstation".into(),
+            ));
+        }
         validate_dialog(pending, &input.data)?;
     }
     if matches!(
@@ -1311,6 +1327,23 @@ fn validate_dialog(pending: &Value, data: &Map<String, Value>) -> Result<()> {
             .get("data")
             .and_then(Value::as_object)
             .is_some_and(|value| {
+                let valid_size = (value.len() == 2
+                    || value.len() == 3
+                        && value.get("terminalSupported") == Some(&Value::Bool(true)))
+                    && matches!(value.get("columns").and_then(Value::as_u64), Some(20..=240))
+                    && matches!(value.get("rows").and_then(Value::as_u64), Some(4..=80));
+                if valid_size {
+                    return true;
+                }
+                let valid_input = value
+                    .get("input")
+                    .and_then(Value::as_str)
+                    .is_some_and(|text| !text.is_empty() && text.len() <= 8192);
+                if let Some(terminal) = pending["terminal"]["id"].as_str() {
+                    return valid_input
+                        && value.len() == 2
+                        && value.get("terminalId").and_then(Value::as_str) == Some(terminal);
+                }
                 let valid_paint = value.get("paint").is_some_and(|paint| {
                     matches!(pending["mouse"].as_str(), Some("click" | "drag" | "any"))
                         && paint
@@ -1318,14 +1351,7 @@ fn validate_dialog(pending: &Value, data: &Map<String, Value>) -> Result<()> {
                             .zip(pending["paint"].as_u64())
                             .is_some_and(|(paint, current)| (1..=current).contains(&paint))
                 });
-                ((value.len() == 1 || value.len() == 2 && valid_paint)
-                    && value
-                        .get("input")
-                        .and_then(Value::as_str)
-                        .is_some_and(|text| !text.is_empty() && text.len() <= 8192))
-                    || (value.len() == 2
-                        && matches!(value.get("columns").and_then(Value::as_u64), Some(20..=240))
-                        && matches!(value.get("rows").and_then(Value::as_u64), Some(4..=80)))
+                valid_input && (value.len() == 1 || value.len() == 2 && valid_paint)
             }),
         _ => false,
     };

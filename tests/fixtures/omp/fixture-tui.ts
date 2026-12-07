@@ -70,4 +70,20 @@ export default function (pi) {
       ctx.ui.notify(`Fixture pointer selected ${chosen}`, "info");
     },
   });
+  pi.registerCommand("fixture-external-editor", {
+    description: "Edit a disposable draft in the extension terminal",
+    async handler(_args, ctx) {
+      const { getEditorCommand, openInEditor } = await import("@oh-my-pi/pi-coding-agent/utils/external-editor");
+      const edited = await ctx.ui.custom((ui, _theme, _keys, done) => ({
+        render: () => ["Fixture extension ready to edit"],
+        handleInput: key => {
+          if (key === "e") {
+            void ui.suspend(() => openInEditor(getEditorCommand(), "initial fixture"))
+              .then(done, error => done(`error: ${error.message}`));
+          }
+        },
+      }));
+      ctx.ui.notify(`Fixture external editor returned ${edited}`, "info");
+    },
+  });
 }

@@ -1,3 +1,4 @@
+use base64::{Engine, engine::general_purpose::STANDARD};
 use eframe::egui::{
     self, Event, ScrollArea,
     scroll_area::{DragScroll, ScrollSource},
@@ -7,7 +8,7 @@ use vt100::{Color, MouseProtocolEncoding, MouseProtocolMode};
 
 use super::{
     Desktop, render,
-    terminal::{MouseReports, palette, terminal_bytes},
+    terminal::{MouseReports, TerminalQueries, palette, terminal_bytes, terminal_parser},
 };
 
 #[derive(Default)]
@@ -17,6 +18,50 @@ pub(super) struct CustomDialog {
     size: Option<(u16, u16)>,
     mouse: MouseReports,
     pointer_inside: bool,
+    terminal: Option<ExtensionTerminal>,
+}
+
+struct ExtensionTerminal {
+    id: String,
+    cursor: u64,
+    parser: vt100::Parser<TerminalQueries>,
+}
+
+impl ExtensionTerminal {
+    fn receive(slot: &mut Option<Self>, frame: &Value) {
+        let data = &frame["terminal"];
+        let Some(id) = data["id"].as_str() else {
+            *slot = None;
+            return;
+        };
+        let (Some(offset), Some(encoded)) = (data["offset"].as_u64(), data["data"].as_str()) else {
+            return;
+        };
+        let cols = frame["columns"].as_u64().unwrap_or(80).clamp(20, 240) as u16;
+        let rows = frame["rows"].as_u64().unwrap_or(24).clamp(4, 80) as u16;
+        if slot
+            .as_ref()
+            .is_none_or(|terminal| terminal.id != id || terminal.cursor < offset)
+        {
+            *slot = Some(Self {
+                id: id.into(),
+                cursor: offset,
+                parser: terminal_parser(rows, cols),
+            });
+        }
+        let Some(terminal) = slot else { return };
+        if terminal.parser.screen().size() != (rows, cols) {
+            terminal.parser.screen_mut().set_size(rows, cols);
+        }
+        if encoded.len() <= 90_000
+            && let Ok(bytes) = STANDARD.decode(encoded)
+            && let Ok(skip) = usize::try_from(terminal.cursor.saturating_sub(offset))
+            && let Some(new_bytes) = bytes.get(skip..)
+        {
+            terminal.parser.process(new_bytes);
+            terminal.cursor = offset.saturating_add(bytes.len() as u64);
+        }
+    }
 }
 
 struct ViewInput {
@@ -71,6 +116,7 @@ impl Desktop {
                 ..Default::default()
             };
         }
+        ExtensionTerminal::receive(&mut self.custom_dialog.terminal, &frame);
         if self.custom_input_active(&ctx) {
             let events: Vec<_> = ctx.input_mut(|input| {
                 input
@@ -87,15 +133,33 @@ impl Desktop {
                     })
                     .collect()
             });
-            let bytes = terminal_bytes(&events, &mut self.custom_dialog.preedit, false, true);
+            let mut bytes = Vec::new();
+            let mut application_cursor = false;
+            let mut bracketed_paste = true;
+            let terminal_id = self.custom_dialog.terminal.as_mut().map(|terminal| {
+                application_cursor = terminal.parser.screen().application_cursor();
+                bracketed_paste = terminal.parser.screen().bracketed_paste();
+                bytes = std::mem::take(&mut terminal.parser.callbacks_mut().0);
+                terminal.id.clone()
+            });
+            bytes.extend(terminal_bytes(
+                &events,
+                &mut self.custom_dialog.preedit,
+                application_cursor,
+                bracketed_paste,
+            ));
             if let Ok(input) = String::from_utf8(bytes)
                 && !input.is_empty()
             {
                 let end = input.floor_char_boundary(8192);
+                let mut data = json!({"input":&input[..end]});
+                if let Some(id) = terminal_id {
+                    data["terminalId"] = json!(id);
+                }
                 self.action(
                     &session,
                     "extension_ui_response",
-                    json!({"id":id,"data":{"input":&input[..end]}}),
+                    json!({"id":id,"data":data}),
                 );
             }
         }
@@ -165,12 +229,25 @@ impl Desktop {
             ((ui.available_width() / cell) as u16).clamp(20, 240),
             ((height / row_height) as u16).clamp(4, 80),
         );
-        let mouse_mode = match frame["mouse"].as_str().filter(|_| frame["paint"].is_u64()) {
-            Some("click") => MouseProtocolMode::PressRelease,
-            Some("drag") => MouseProtocolMode::ButtonMotion,
-            Some("any") => MouseProtocolMode::AnyMotion,
-            _ => MouseProtocolMode::None,
+        let screen = self
+            .custom_dialog
+            .terminal
+            .as_ref()
+            .map(|terminal| terminal.parser.screen());
+        let mouse_mode = if let Some(screen) = screen {
+            screen.mouse_protocol_mode()
+        } else {
+            match frame["mouse"].as_str().filter(|_| frame["paint"].is_u64()) {
+                Some("click") => MouseProtocolMode::PressRelease,
+                Some("drag") => MouseProtocolMode::ButtonMotion,
+                Some("any") => MouseProtocolMode::AnyMotion,
+                _ => MouseProtocolMode::None,
+            }
         };
+        let encoding = screen.map_or(
+            MouseProtocolEncoding::Sgr,
+            vt100::Screen::mouse_protocol_encoding,
+        );
         let mouse_enabled = mouse_mode != MouseProtocolMode::None;
         let columns = frame["columns"]
             .as_u64()
@@ -194,26 +271,42 @@ impl Desktop {
             .show(ui, |ui| {
                 let start = ui.next_widget_position();
                 ui.spacing_mut().item_spacing.y = 0.0;
-                let mut rows = 0_u16;
-                for line in frame["lines"]
+                let lines: Vec<_> = frame["lines"]
                     .as_array()
                     .into_iter()
                     .flatten()
                     .filter_map(Value::as_str)
                     .take(80)
-                {
+                    .collect();
+                let rows = screen.map_or(lines.len() as u16, |screen| screen.size().0);
+                for row in 0..rows {
                     ui.allocate_ui_with_layout(
                         row_size,
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
+                            let text = if let Some(screen) = screen {
+                                terminal_row(ui, screen, row, &font, row_size)
+                            } else {
+                                extension_row(ui, lines[usize::from(row)], &font, columns, row_size)
+                            };
                             ui.add(
-                                egui::Label::new(extension_row(ui, line, &font, columns, row_size))
+                                egui::Label::new(text)
                                     .selectable(!mouse_enabled)
                                     .wrap_mode(egui::TextWrapMode::Extend),
                             )
                         },
                     );
-                    rows += 1;
+                }
+                if let Some(screen) = screen
+                    && !screen.hide_cursor()
+                {
+                    let (row, col) = screen.cursor_position();
+                    let at = start + egui::vec2(f32::from(col) * cell, f32::from(row) * row_height);
+                    ui.painter().vline(
+                        at.x,
+                        at.y..=at.y + row_height,
+                        egui::Stroke::new(1.0, render::tint(ui, render::ACCENT)),
+                    );
                 }
                 let grid = egui::Rect::from_min_size(
                     start,
@@ -228,7 +321,7 @@ impl Desktop {
                 ui.input(|input| {
                     self.custom_dialog.mouse.collect(
                         mouse_mode,
-                        MouseProtocolEncoding::Sgr,
+                        encoding,
                         input,
                         inside,
                         |pos, captured| {
@@ -245,7 +338,8 @@ impl Desktop {
                         &mut pointer,
                     )
                 });
-                if mouse_enabled && !inside && self.custom_dialog.pointer_inside {
+                if screen.is_none() && mouse_enabled && !inside && self.custom_dialog.pointer_inside
+                {
                     pointer.extend_from_slice(b"\x1b[O");
                 }
                 self.custom_dialog.pointer_inside = inside;
@@ -285,22 +379,37 @@ impl Desktop {
             && !pointer.is_empty()
         {
             let end = pointer.len().min(8192);
+            let data = if let Some(terminal) = &self.custom_dialog.terminal {
+                json!({"input":&pointer[..end],"terminalId":terminal.id})
+            } else {
+                json!({"input":&pointer[..end],"paint":frame["paint"]})
+            };
             self.action(
                 session,
                 "extension_ui_response",
-                json!({"id":id,"data":{"input":&pointer[..end],"paint":frame["paint"]}}),
+                json!({"id":id,"data":data}),
             );
         }
-        if self.custom_dialog.size != Some(size)
-            && self
+        if self.custom_dialog.size != Some(size) {
+            let mut data = json!({"columns":size.0,"rows":size.1});
+            if self.hello.as_ref().is_some_and(|hello| {
+                hello
+                    .capabilities
+                    .iter()
+                    .any(|name| name == "extension-terminal")
+            }) {
+                data["terminalSupported"] = json!(true);
+            }
+            if self
                 .action(
                     session,
                     "extension_ui_response",
-                    json!({"id":id,"data":{"columns":size.0,"rows":size.1}}),
+                    json!({"id":id,"data":data}),
                 )
                 .is_some()
-        {
-            self.custom_dialog.size = Some(size);
+            {
+                self.custom_dialog.size = Some(size);
+            }
         }
     }
 }
@@ -318,7 +427,17 @@ fn extension_row(
     }
     let mut parser = vt100::Parser::new(1, columns, 0);
     parser.process(&line.as_bytes()[..line.floor_char_boundary(2048)]);
-    let screen = parser.screen();
+    terminal_row(ui, parser.screen(), 0, font, size)
+}
+
+fn terminal_row(
+    ui: &egui::Ui,
+    screen: &vt100::Screen,
+    row: u16,
+    font: &egui::FontId,
+    size: egui::Vec2,
+) -> egui::WidgetText {
+    let (_, columns) = screen.size();
     let theme_fg = render::tint(ui, render::TEXT);
     let theme_bg = render::tint(ui, render::BASE);
     let contrast = render::high_contrast(ui.ctx());
@@ -328,7 +447,7 @@ fn extension_row(
         .unwrap_or(false);
     let end = (0..columns)
         .rfind(|col| {
-            screen.cell(0, *col).is_some_and(|cell| {
+            screen.cell(row, *col).is_some_and(|cell| {
                 cell.has_contents()
                     || cell.is_wide_continuation()
                     || cell.inverse()
@@ -340,7 +459,7 @@ fn extension_row(
     let mut advance = 0.0;
     for col in 0..end {
         let Some(cell) = screen
-            .cell(0, col)
+            .cell(row, col)
             .filter(|cell| !cell.is_wide_continuation())
         else {
             continue;

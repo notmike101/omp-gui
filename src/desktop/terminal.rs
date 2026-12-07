@@ -69,7 +69,7 @@ impl Default for Screen {
 }
 
 #[derive(Default)]
-struct TerminalQueries(Vec<u8>);
+pub(super) struct TerminalQueries(pub(super) Vec<u8>);
 
 impl vt100::Callbacks for TerminalQueries {
     fn unhandled_csi(
@@ -88,7 +88,7 @@ impl vt100::Callbacks for TerminalQueries {
     }
 }
 
-fn terminal_parser(rows: u16, cols: u16) -> Parser<TerminalQueries> {
+pub(super) fn terminal_parser(rows: u16, cols: u16) -> Parser<TerminalQueries> {
     Parser::new_with_callbacks(rows, cols, 1000, TerminalQueries::default())
 }
 
