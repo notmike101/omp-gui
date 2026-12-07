@@ -205,8 +205,10 @@ impl Draft {
                 }
                 let mut body = json!({"action":self.kind,"target":key});
                 if self.kind.starts_with("feature_") || self.kind.starts_with("config_") {
-                    if self.scope != "user" || self.plugin_option.trim().is_empty() {
-                        return Err("Enter the option or feature name in global scope.");
+                    if (self.scope != "user" && self.kind.starts_with("feature_"))
+                        || self.plugin_option.trim().is_empty()
+                    {
+                        return Err("Enter the option or feature name. Features use global scope.");
                     }
                     body["option"] = json!(self.plugin_option.trim());
                     if self.kind == "config_set" {
@@ -298,7 +300,14 @@ impl Draft {
                 self.tab.route()
             },
             summary: if self.tab == Tab::Plugins && body.get("option").is_some() {
-                format!("{verb} · Global · {key} · {}", self.plugin_option.trim())
+                if self.scope == "project" {
+                    format!(
+                        "{verb} · Global settings · Project installation · {key} · {}",
+                        self.plugin_option.trim()
+                    )
+                } else {
+                    format!("{verb} · Global · {key} · {}", self.plugin_option.trim())
+                }
             } else {
                 format!("{verb} · {} · {kind} · {key}", label(SCOPES, &self.scope))
             },
@@ -384,6 +393,7 @@ impl ManagementWindow {
             Operation::Inspect => {}
             Operation::Read(draft) if draft.tab == Tab::Plugins => {
                 query.extend([
+                    ("scope", draft.scope.clone()),
                     ("plugin", draft.key.clone()),
                     ("option", draft.plugin_option.clone()),
                 ]);
@@ -834,7 +844,18 @@ fn edit(ui: &mut egui::Ui, draft: &mut Draft, has_project: bool) -> Option<Edit>
     ui.heading(draft.tab.label());
     let policy = matches!(draft.kind.as_str(), "mcp_enabled" | "mcp_disabled");
     ui.horizontal_wrapped(|ui| {
-        ui.label("Scope");
+        ui.label(
+            if declared_option
+                && draft
+                    .key
+                    .rsplit_once('@')
+                    .is_some_and(|(name, _)| !name.is_empty())
+            {
+                "Installation scope"
+            } else {
+                "Scope"
+            },
+        );
         if !has_project
             || draft.tab == Tab::Providers
             || existing_resource
@@ -1045,7 +1066,9 @@ fn edit(ui: &mut egui::Ui, draft: &mut Draft, has_project: bool) -> Option<Edit>
         }
         Tab::Plugins => {
             if draft.kind.starts_with("feature_") || draft.kind.starts_with("config_") {
-                draft.scope = "user".into();
+                if draft.kind.starts_with("feature_") {
+                    draft.scope = "user".into();
+                }
                 ui.label(if draft.kind.starts_with("feature_") {
                     "Feature"
                 } else {
@@ -1555,6 +1578,28 @@ fn inventory(
             }
         }
         Tab::Plugins => {
+            let option_rows = |row: &mut dyn FnMut(&str, &str, Option<Draft>),
+                               settings: &Value,
+                               target: &str,
+                               scope: &str,
+                               title: &str| {
+                for (option, schema) in entries(settings) {
+                    let mut draft = Draft::new(tab, scope, "config_set", target);
+                    draft.plugin_option = option.clone();
+                    draft.plugin_schema = json!({
+                        "type": schema["type"], "values": schema["values"], "secret": schema["secret"]
+                    });
+                    row(
+                        &format!("{title} · {option}"),
+                        &format!(
+                            "{} · {}",
+                            field(schema, "type"),
+                            field(schema, "description")
+                        ),
+                        Some(draft),
+                    );
+                }
+            };
             for plugin in items(&data["plugins"]["npm"]) {
                 let name = field(plugin, "name");
                 let detail = format!(
@@ -1599,22 +1644,13 @@ fn inventory(
                         Some(draft),
                     );
                 }
-                for (option, schema) in entries(&plugin["manifest"]["settings"]) {
-                    let mut draft = Draft::new(tab, "user", "config_set", name);
-                    draft.plugin_option = option.clone();
-                    draft.plugin_schema = json!({
-                        "type": schema["type"], "values": schema["values"], "secret": schema["secret"]
-                    });
-                    row(
-                        &format!("{name} · {option}"),
-                        &format!(
-                            "{} · {}",
-                            field(schema, "type"),
-                            field(schema, "description")
-                        ),
-                        Some(draft),
-                    );
-                }
+                option_rows(
+                    &mut row,
+                    &plugin["manifest"]["settings"],
+                    name,
+                    "user",
+                    name,
+                );
             }
             for plugin in items(&data["plugins"]["marketplace"]) {
                 let id = field(plugin, "id");
@@ -1636,6 +1672,13 @@ fn inventory(
                         if active { "disable" } else { "enable" },
                         id,
                     )),
+                );
+                option_rows(
+                    &mut row,
+                    &plugin["settings"],
+                    id,
+                    scope,
+                    &format!("{id} · {}", label(SCOPES, scope)),
                 );
             }
         }

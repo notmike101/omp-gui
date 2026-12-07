@@ -4480,7 +4480,15 @@
 +}
 --- a/packages/coding-agent/src/cli/plugin-cli.ts
 +++ b/packages/coding-agent/src/cli/plugin-cli.ts
-@@ -227,10 +227,28 @@
+@@ -15,6 +15,7 @@
+ 	getMarketplacesCacheDir,
+ 	getMarketplacesRegistryPath,
+ 	getPluginsCacheDir,
++	type InstalledPluginSummary,
+ 	MarketplaceManager,
+ 	parsePluginId,
+ } from "../extensibility/plugins/marketplace/index.js";
+@@ -227,10 +228,30 @@
  	}
  }
  
@@ -4490,7 +4498,9 @@
  	const manager = await makeMarketplaceManager();
  	try {
 +		if (flags.json) {
-+			const catalogs = (await manager.listMarketplaces()).filter(entry => !marketplace || entry.name === marketplace);
++			const catalogs = (await manager.listMarketplaces()).filter(
++				entry => !marketplace || entry.name === marketplace,
++			);
 +			const result = [];
 +			for (const { name, sourceType } of catalogs) {
 +				try {
@@ -4510,3 +4520,124 @@
  		const plugins = await manager.listAvailablePlugins(marketplace);
  
  		if (plugins.length === 0) {
+@@ -667,13 +688,45 @@
+ 	}
+ }
+ 
++async function resolveMarketplacePlugin(
++	manager: PluginManager,
++	summary: InstalledPluginSummary,
++): Promise<InstalledPlugin | undefined> {
++	const entry = summary.entries[0];
++	if (!entry) return undefined;
++	return manager.getPlugin(parsePluginId(summary.id)?.name ?? summary.id, { path: entry.installPath });
++}
++
+ async function handleList(manager: PluginManager, flags: { json?: boolean }): Promise<void> {
+ 	const npmPlugins = await manager.list();
+ 	const mktMgr = await makeMarketplaceManager();
+ 	const mktPlugins = await mktMgr.listInstalledPlugins();
+ 
+ 	if (flags.json) {
+-		console.log(JSON.stringify({ npm: npmPlugins, marketplace: mktPlugins }, null, 2));
++		const marketplace = await Promise.all(
++			mktPlugins.map(async summary => {
++				const runtime = await resolveMarketplacePlugin(manager, summary).catch(() => undefined);
++				const settings = Object.fromEntries(
++					Object.entries(runtime?.manifest.settings ?? {}).flatMap(([key, schema]) =>
++						schema && typeof schema === "object"
++							? [
++									[
++										key,
++										{
++											type: schema.type,
++											secret: schema.secret,
++											description: schema.description,
++											values: schema.type === "enum" ? schema.values : undefined,
++										},
++									],
++								]
++							: [],
++					),
++				);
++				return { ...summary, settings };
++			}),
++		);
++		console.log(JSON.stringify({ npm: npmPlugins, marketplace }, null, 2));
+ 		return;
+ 	}
+ 
+@@ -892,11 +945,7 @@
+ 	}
+ }
+ 
+-async function handleConfig(
+-	manager: PluginManager,
+-	args: string[],
+-	flags: { json?: boolean; local?: boolean; dryRun?: boolean },
+-): Promise<void> {
++async function handleConfig(manager: PluginManager, args: string[], flags: PluginCommandArgs["flags"]): Promise<void> {
+ 	if (args.length === 0) {
+ 		console.error(
+ 			chalk.red(`Usage: ${APP_NAME} plugin config <list|get|set|delete|validate> <plugin> [key] [value]`),
+@@ -917,16 +966,31 @@
+ 		process.exit(1);
+ 	}
+ 
+-	const plugin = await manager.getPlugin(pluginName);
++	const scopedMarketplace = flags.scope !== undefined && parsePluginId(pluginName) !== null;
++	let plugin: InstalledPlugin | undefined;
++	if (scopedMarketplace) {
++		const marketplace = await makeMarketplaceManager();
++		const summary = (await marketplace.listInstalledPlugins()).find(
++			entry => entry.id === pluginName && entry.scope === flags.scope,
++		);
++		if (summary) plugin = await resolveMarketplacePlugin(manager, summary);
++	} else {
++		plugin = await manager.getPlugin(pluginName);
++	}
+ 
+ 	if (!plugin) {
+ 		console.error(chalk.red(`Plugin "${pluginName}" not found`));
+ 		process.exit(1);
+ 	}
++	const settingsName = scopedMarketplace ? plugin.name : pluginName;
++	if (scopedMarketplace && key && !Object.hasOwn(plugin.manifest.settings ?? {}, key)) {
++		console.error(chalk.red("The selected marketplace installation does not declare this option"));
++		process.exit(1);
++	}
+ 
+ 	switch (subcommand) {
+ 		case "list": {
+-			const settings = await manager.getPluginSettings(pluginName);
++			const settings = await manager.getPluginSettings(settingsName);
+ 			const schema = plugin.manifest.settings || {};
+ 
+ 			if (flags.json) {
+@@ -961,7 +1025,7 @@
+ 				process.exit(1);
+ 			}
+ 
+-			const settings = await manager.getPluginSettings(pluginName);
++			const settings = await manager.getPluginSettings(settingsName);
+ 			const schema = plugin.manifest.settings?.[key];
+ 			const value = settings[key] ?? schema?.default;
+ 
+@@ -997,7 +1061,7 @@
+ 			}
+ 
+ 			refuseDryRun(flags, "config set");
+-			await manager.setPluginSetting(pluginName, key, value);
++			await manager.setPluginSetting(settingsName, key, value);
+ 			console.log(chalk.green(`${currentTheme().symbols.symbol("status.success")} Set ${key}`));
+ 			break;
+ 		}
+@@ -1009,7 +1073,7 @@
+ 			}
+ 
+ 			refuseDryRun(flags, "config delete");
+-			await manager.deletePluginSetting(pluginName, key);
++			await manager.deletePluginSetting(settingsName, key);
+ 			console.log(chalk.green(`${currentTheme().symbols.symbol("status.success")} Deleted ${key}`));
+ 			break;
+ 		}

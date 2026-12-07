@@ -234,7 +234,7 @@ fn profile_settings(
                 let option = body["option"]
                     .as_str()
                     .ok_or_else(|| invalid("Missing plugin option"))?;
-                return management.plugin_option(name, option);
+                return management.plugin_option(Scope::User, name, option);
             }
             "read" => {
                 let kind = serde_json::from_value(body["kind"].clone()).map_err(bad_request)?;
@@ -491,7 +491,7 @@ impl Management {
         Ok(ResourceContent { content, revision })
     }
 
-    pub fn plugin_option(&self, name: &str, option: &str) -> io::Result<Value> {
+    pub fn plugin_option(&self, scope: Scope, name: &str, option: &str) -> io::Result<Value> {
         let package_segment = |segment: &str| {
             segment
                 .bytes()
@@ -508,7 +508,8 @@ impl Management {
         } else {
             package_segment(name)
         };
-        if !package_name
+        let marketplace = marketplace_plugin_id(name);
+        if !(marketplace || package_name && scope == Scope::User)
             || name.len() > 256
             || option.is_empty()
             || option.len() > 256
@@ -516,7 +517,12 @@ impl Management {
         {
             return Err(invalid("Invalid plugin name or option"));
         }
-        let config = self.json(&["plugin", "config", "list", "--json", "--", name])?;
+        let mut args = vec!["plugin", "config", "list", "--json"];
+        if marketplace {
+            args.extend(["--scope", plugin_scope(scope)]);
+        }
+        args.extend(["--", name]);
+        let config = self.json(&args)?;
         plugin_option_value(&config, option)
     }
 
@@ -786,7 +792,9 @@ impl Management {
             edit.action,
             ConfigSet | ConfigDelete | FeatureEnable | FeatureDisable
         ) {
-            if project
+            let config = matches!(edit.action, ConfigSet | ConfigDelete);
+            let marketplace_option = config && marketplace_plugin_id(target);
+            if (project && !marketplace_option)
                 || edit.option.is_empty()
                 || edit.option.starts_with('-')
                 || edit.option.chars().any(char::is_control)
@@ -794,16 +802,18 @@ impl Management {
                 return Err(invalid("Enter a plugin option or feature in global scope"));
             }
             let args = match edit.action {
-                ConfigSet => vec![
-                    "plugin",
-                    "config",
-                    "set",
-                    "--",
-                    target,
-                    &edit.option,
-                    &edit.value,
-                ],
-                ConfigDelete => vec!["plugin", "config", "delete", "--", target, &edit.option],
+                ConfigSet | ConfigDelete => {
+                    let set = matches!(edit.action, ConfigSet);
+                    let mut args = vec!["plugin", "config", if set { "set" } else { "delete" }];
+                    if marketplace_option {
+                        args.extend(["--scope", plugin_scope(edit.scope)]);
+                    }
+                    args.extend(["--", target, &edit.option]);
+                    if set {
+                        args.push(&edit.value);
+                    }
+                    args
+                }
                 FeatureEnable => vec!["plugin", "features", "--enable", &edit.option, "--", target],
                 FeatureDisable => vec![
                     "plugin",
@@ -819,10 +829,7 @@ impl Management {
             return Ok(());
         }
         if project {
-            if !target
-                .split_once('@')
-                .is_some_and(|(name, catalog)| identifier(name) && identifier(catalog))
-            {
+            if !marketplace_plugin_id(target) {
                 return Err(invalid(
                     "Project plugins require an explicit name@marketplace",
                 ));
@@ -866,11 +873,29 @@ impl Management {
         } else if matches!(edit.action, Link) {
             vec!["plugin", action, target]
         } else {
-            let scope = if project { "project" } else { "user" };
-            vec!["plugin", action, "--scope", scope, target]
+            vec![
+                "plugin",
+                action,
+                "--scope",
+                plugin_scope(edit.scope),
+                target,
+            ]
         };
         run(self.command()?, &args, Duration::from_secs(120))?;
         Ok(())
+    }
+}
+
+fn marketplace_plugin_id(target: &str) -> bool {
+    target
+        .split_once('@')
+        .is_some_and(|(name, catalog)| identifier(name) && identifier(catalog))
+}
+
+fn plugin_scope(scope: Scope) -> &'static str {
+    match scope {
+        Scope::Project => "project",
+        Scope::User => "user",
     }
 }
 
@@ -1700,7 +1725,10 @@ fn real_omp_management_fixture() {
     fs::write(
         marketplace.join("package/package.json"),
         json!({
-            "name":"fixture-plugin","version":"1.0.0","omp":{"extensions":["./index.ts"]}
+            "name":"fixture-plugin","version":"1.0.0","omp":{"extensions":["./index.ts"],"settings":{
+                "mode":{"type":"enum","values":["project-a","project-b"],"default":"project-a"},
+                "token":{"type":"string","secret":true,"default":"fixture-marketplace-secret"}
+            }}
         })
         .to_string(),
     )
@@ -1792,7 +1820,7 @@ fn real_omp_management_fixture() {
     plugin(Scope::User, PluginAction::Link, "./local-options").unwrap();
     let read = |option| {
         management
-            .plugin_option("fixture-local-options", option)
+            .plugin_option(Scope::User, "fixture-local-options", option)
             .unwrap()
     };
     assert_eq!(
@@ -1838,7 +1866,7 @@ fn real_omp_management_fixture() {
     );
     assert!(
         management
-            .plugin_option("fixture-local-options", "unlisted")
+            .plugin_option(Scope::User, "fixture-local-options", "unlisted")
             .is_err()
     );
 
@@ -1876,6 +1904,84 @@ fn real_omp_management_fixture() {
         "fixture-plugin@fixture-market",
     )
     .unwrap();
+    if std::env::var_os("OMP_GUI_EXPECT_MARKETPLACE_DISCOVERY").is_some() {
+        let id = "fixture-plugin@fixture-market";
+        let settings = &management.inspect().unwrap()["plugins"]["marketplace"][0]["settings"];
+        assert_eq!(
+            settings["mode"]["values"],
+            json!(["project-a", "project-b"])
+        );
+        assert!(!settings.to_string().contains("fixture-marketplace-secret"));
+        assert_eq!(
+            management
+                .plugin_option(Scope::Project, id, "token")
+                .unwrap(),
+            json!({"source":"default","secret":true,"value":null})
+        );
+        assert!(management.plugin_option(Scope::User, id, "mode").is_err());
+        fs::write(
+            marketplace.join(".omp-plugin/marketplace.json"),
+            json!({
+                "name":"fixture-market","owner":{"name":"Fixture"},
+                "plugins":[{"name":"fixture-plugin","source":"./package","version":"2.0.0"}]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(marketplace.join("package/package.json"), json!({
+            "name":"fixture-global-runtime","version":"2.0.0","omp":{"extensions":["./index.ts"],"settings":{
+                "mode":{"type":"enum","values":["global-a","global-b"],"default":"global-a"}
+            }}
+        }).to_string()).unwrap();
+        plugin(
+            Scope::User,
+            PluginAction::MarketplaceUpdate,
+            "fixture-market",
+        )
+        .unwrap();
+        plugin(Scope::User, PluginAction::Install, id).unwrap();
+        assert_eq!(
+            management.plugin_option(Scope::User, id, "mode").unwrap()["value"],
+            "global-a"
+        );
+        assert_eq!(
+            management
+                .plugin_option(Scope::Project, id, "mode")
+                .unwrap()["value"],
+            "project-a"
+        );
+        let edit = |scope, action, value: &str| {
+            management.edit_plugin(PluginEdit {
+                scope,
+                action,
+                target: id.into(),
+                option: "mode".into(),
+                value: value.into(),
+                confirmed: true,
+            })
+        };
+        assert!(edit(Scope::Project, PluginAction::ConfigSet, "global-b").is_err());
+        edit(Scope::Project, PluginAction::ConfigSet, "project-b").unwrap();
+        edit(Scope::User, PluginAction::ConfigSet, "global-b").unwrap();
+        assert_eq!(
+            management
+                .plugin_option(Scope::Project, id, "mode")
+                .unwrap()["value"],
+            "project-b"
+        );
+        assert_eq!(
+            management.plugin_option(Scope::User, id, "mode").unwrap()["value"],
+            "global-b"
+        );
+        edit(Scope::Project, PluginAction::ConfigDelete, "").unwrap();
+        assert_eq!(
+            management
+                .plugin_option(Scope::Project, id, "mode")
+                .unwrap()["value"],
+            "project-a"
+        );
+        plugin(Scope::User, PluginAction::Uninstall, id).unwrap();
+    }
     plugin(
         Scope::Project,
         PluginAction::Uninstall,

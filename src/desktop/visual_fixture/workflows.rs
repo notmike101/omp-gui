@@ -765,6 +765,62 @@ fn marketplace_catalog_installs_a_qualified_plugin_without_a_checkout() {
 }
 
 #[test]
+fn project_marketplace_option_preserves_its_install_scope() {
+    let (mut app, requests) = fixture(egui::Context::default(), "discussion", state::Theme::Light);
+    click(&mut app, "Settings");
+    frame(&mut app, vec![]);
+    let id = requests
+        .try_iter()
+        .find_map(|request| match request {
+            Request::Http {
+                reply: Reply::Management(id),
+                ..
+            } => Some(id),
+            _ => None,
+        })
+        .unwrap();
+    app.apply_management(
+        id,
+        Ok(json!({"plugins":{"marketplace":[{
+            "id":"fixture@local","scope":"project","entries":[{"version":"1.0.0"}],
+            "settings":{"mode":{"type":"enum","values":["safe","fast"]}}
+        }]}})),
+    );
+    click(&mut app, "Plugins");
+    assert!(label(&frame(&mut app, vec![]), "fixture@local · Project · mode").is_some());
+    click(&mut app, "Edit option");
+    let option_read = requests
+        .try_iter()
+        .find_map(|request| match request {
+            Request::Http {
+                reply: Reply::Management(id),
+                query,
+                body: None,
+                ..
+            } if query.contains(&("scope", "project".into()))
+                && query.contains(&("plugin", "fixture@local".into()))
+                && query.contains(&("option", "mode".into())) =>
+            {
+                Some(id)
+            }
+            _ => None,
+        })
+        .unwrap();
+    app.apply_management(
+        option_read,
+        Ok(json!({"source":"default","secret":false,"value":"safe"})),
+    );
+    click(&mut app, "safe");
+    click(&mut app, "fast");
+    click(&mut app, "Review action");
+    click(&mut app, "Confirm and apply");
+    assert!(requests.try_iter().any(|request| matches!(request,
+        Request::Http {body:Some(body), path, ..} if path.ends_with("/management/plugin")
+            && body["scope"] == "project" && body["target"] == "fixture@local"
+            && body["value"] == "fast" && body["confirmed"] == true)));
+}
+
+#[test]
 fn existing_provider_shows_configured_fields_and_writes_only_the_change() {
     let (mut app, requests) = fixture(egui::Context::default(), "empty", state::Theme::Light);
     app.hello = None;

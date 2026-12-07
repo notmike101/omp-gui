@@ -160,8 +160,8 @@ pub(super) async fn inspect(
             query.option,
         ) {
             (None, None, None, None, None) => management.inspect(),
-            (None, None, None, Some(plugin), Some(option)) => {
-                management.plugin_option(&plugin, &option)
+            (scope, None, None, Some(plugin), Some(option)) => {
+                management.plugin_option(scope.unwrap_or(Scope::User), &plugin, &option)
             }
             (Some(scope), Some(kind), Some(name), None, None) => {
                 let resource = management.read_resource(scope, kind, &name)?;

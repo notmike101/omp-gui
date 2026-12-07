@@ -37,7 +37,7 @@ Use `GET ?scope=project&kind=template&name=review.md` for editable resource text
 
 The inventory retains the provider ID list in `providers`. The optional `provider_details` map includes endpoint origins, protocol and authentication options, key presence, discovery type, and model IDs. Endpoint userinfo, paths, queries, and fragments, key values, headers, and nested model configuration stay on disk.
 
-Use `GET ?plugin=package&option=key` to read a declared option through OMP at the selected checkout. The response reports `source` as `configured`, `default`, or `unset`, plus a `secret` flag. A secret option always returns a null `value`. The plugin inventory also omits secret defaults.
+Use `GET ?plugin=package&option=key` to read a declared option through OMP at the selected checkout. With the companion engine, the plugin can be a qualified marketplace ID and `scope=user` or `scope=project` selects the installation. The response reports `source` as `configured`, `default`, or `unset`, plus a `secret` flag. A secret option always returns a null `value`. The plugin inventory also omits secret defaults. For marketplace option writes, the same scope selects the installed manifest, and writes go to the global settings of the resolved runtime package.
 
 For each management write, the bundled clients show the workspace, execution environment, and root path in the confirmation, then send the reviewed path and environment as the `root_path` and `root_environment` query parameters. If the registered root changed, the host returns HTTP 409 before selecting an engine or invoking the management operation. Protocol v1 clients can omit both parameters for compatibility.
 
