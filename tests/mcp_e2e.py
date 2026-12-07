@@ -496,6 +496,29 @@ def run(host_exe, omp, root, model, live_lifecycle, oauth, goals):
             wait_for(lambda: find_event(lambda event: event.get("message") == "Fixture declarative node finished"),
                      "declarative extension node returns control")
             wait_for(lambda: host.request(base + "/events")["status"] == "idle", "custom node settles")
+            action("prompt", {"message": "/fixture-pointer"})
+            pointer = wait_for(active_control, "mouse-enabled extension view")
+            assert pointer["mouse"] == "any"
+            action("extension_ui_response", {"id": pointer["id"], "data": {"columns": 48, "rows": 16}})
+            narrow = wait_for(lambda: (view := active_control()) and view["columns"] == 48 and view,
+                              "pointer layout repaints at the narrow width")
+            action("extension_ui_response", {"id": pointer["id"], "data": {"columns": 70, "rows": 16}})
+            wide = wait_for(lambda: (view := active_control()) and view["columns"] == 70 and view,
+                            "pointer layout repaints at the wide width")
+            def target_row(view):
+                return next(index for index, line in enumerate(view["lines"], start=1) if "Second target" in line)
+            assert target_row(wide) == target_row(narrow) + 1
+            rejects(400, lambda: host.request(base + "/actions", {
+                "id": str(uuid.uuid4()), "action": "extension_ui_response",
+                "data": {"id": pointer["id"], "data": {"input": "\x1b[<0;3;1M", "paint": wide["paint"] + 100}},
+            }))
+            action("extension_ui_response", {"id": pointer["id"], "data": {
+                "input": f"\x1b[<0;3;{target_row(wide)}M", "paint": wide["paint"],
+            }})
+            wait_for(lambda: find_event(lambda event: event.get("message") == "Fixture pointer selected second"),
+                     "a click reaches the second button in the resized view")
+            wait_for(lambda: not active_control() and host.request(base + "/events")["status"] == "idle",
+                     "pointer-selected extension settles")
             print("Native custom extension rendered, resized, received keys, and settled after completion and cancellation", flush=True)
 
         starts = methods(trace).count("started")

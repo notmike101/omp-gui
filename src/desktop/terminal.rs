@@ -836,8 +836,12 @@ fn draw_screen(ui: &mut Ui, id: &str, state: &mut Screen) -> (Vec<u8>, (u16, u16
         .unwrap_or_default();
     ui.input(|input| {
         state.mouse.collect(
-            screen,
-            !state.ended && !state.stop_requested,
+            if !state.ended && !state.stop_requested {
+                screen.mouse_protocol_mode()
+            } else {
+                MouseProtocolMode::None
+            },
+            screen.mouse_protocol_encoding(),
             input,
             response.hovered(),
             |pos, captured| {
@@ -951,7 +955,7 @@ fn draw_screen(ui: &mut Ui, id: &str, state: &mut Screen) -> (Vec<u8>, (u16, u16
 }
 
 #[derive(Default)]
-struct MouseReports {
+pub(super) struct MouseReports {
     mode: MouseProtocolMode,
     buttons: [bool; 3],
     last_motion: Option<(u16, u16, u8)>,
@@ -959,20 +963,15 @@ struct MouseReports {
 }
 
 impl MouseReports {
-    fn collect(
+    pub(super) fn collect(
         &mut self,
-        screen: &vt100::Screen,
-        enabled: bool,
+        mode: MouseProtocolMode,
+        encoding: MouseProtocolEncoding,
         input: &egui::InputState,
         hovered: bool,
         locate: impl Fn(egui::Pos2, bool) -> Option<(u16, u16)>,
         bytes: &mut Vec<u8>,
     ) {
-        let mode = if enabled {
-            screen.mouse_protocol_mode()
-        } else {
-            MouseProtocolMode::None
-        };
         if self.mode != mode {
             *self = Self {
                 mode,
@@ -982,7 +981,6 @@ impl MouseReports {
         if mode == MouseProtocolMode::None {
             return;
         }
-        let encoding = screen.mouse_protocol_encoding();
         for event in &input.events {
             let mut report = |button, mods, cell, released| {
                 self.cell = Some(cell);
@@ -1378,8 +1376,8 @@ mod tests {
                 |ui| {
                     ui.input(|input| {
                         mouse.collect(
-                            screen,
-                            true,
+                            screen.mouse_protocol_mode(),
+                            screen.mouse_protocol_encoding(),
                             input,
                             hovered,
                             |pos, captured| {

@@ -56,4 +56,18 @@ export default function (pi) {
       ctx.ui.notify(programmatic ? "Fixture closed the overlay and then completed" : "Fixture terminal control handled q", "info");
     },
   });
+  pi.registerCommand("fixture-pointer", {
+    description: "Open a disposable extension with clickable controls",
+    async handler(_args, ctx) {
+      const chosen = await ctx.ui.custom((ui, _theme, _keys, done) => jsx("col", {
+        children: () => [
+          `Fixture pointer width: ${ui.size().columns}`,
+          ...(ui.size().columns >= 64 ? ["Fixture pointer spacer"] : []),
+          jsx("button", { text: "First target", actions: { click: "first" }, onAction: done }),
+          jsx("button", { text: "Second target", actions: { click: "second" }, onAction: done }),
+        ],
+      }), { overlay: true, mouse: "any" });
+      ctx.ui.notify(`Fixture pointer selected ${chosen}`, "info");
+    },
+  });
 }

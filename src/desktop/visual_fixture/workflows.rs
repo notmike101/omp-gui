@@ -177,6 +177,46 @@ fn guided_goal_returns_to_the_composer_without_consuming_the_draft() {
 }
 
 #[test]
+fn extension_click_uses_the_painted_row_and_revision() {
+    let (mut app, requests) = fixture(egui::Context::default(), "discussion", state::Theme::Light);
+    app.transcripts
+        .get_mut(SESSION)
+        .unwrap()
+        .dialogs
+        .push_back(json!({
+            "type":"extension_ui_request","id":"fixture-pointer","method":"custom",
+            "overlay":false,"mouse":"click","columns":48,"paint":7,
+            "lines":["Fixture first row","Fixture second row"]
+        }));
+    frame(&mut app, vec![]);
+    let output = frame(&mut app, vec![]);
+    let start = output
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == "Fixture second row" => Some(text.pos),
+            _ => None,
+        })
+        .expect("visible second row");
+    click_at(&mut app, start + egui::vec2(2.0, 4.0));
+    let presses: Vec<_> = requests
+        .try_iter()
+        .filter_map(|request| match request {
+            Request::Http {
+                body: Some(body), ..
+            } if body["data"]["data"]["paint"] == 7 => {
+                body["data"]["data"]["input"].as_str().map(str::to_owned)
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        presses.iter().any(|input| input == "\x1b[<0;1;2M"),
+        "{presses:?}"
+    );
+}
+
+#[test]
 fn inline_extension_replaces_composer_and_returns_to_its_draft() {
     let (mut app, requests) = fixture(egui::Context::default(), "discussion", state::Theme::Light);
     let draft = app.local.drafts[SESSION].text.clone();

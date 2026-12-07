@@ -26,6 +26,15 @@
  import type { RestoredQueuedMessage } from "../../session/agent-session-types";
  import { CACHE_WARMING_MODES } from "../../session/cache-warmer";
  import { findMostRecentNonEmptySession, findRecentSessionContinuation } from "../../session/session-listing";
+@@ -81,7 +85,7 @@
+ 	formatPersistenceNotice,
+ } from "../persistence-failure";
+ import { initializeExtensions } from "../runtime-init";
+-import { cfgSpellingAutocomplete } from "../settings";
++import { cfgSpellingAutocomplete, cfgTuiFullscreenMouse, cfgTuiMouse, cfgTuiScreen } from "../settings";
+ import { isRpcHostToolResult, isRpcHostToolUpdate, RpcHostToolBridge } from "./host-tools";
+ import { isRpcHostUriResult, RpcHostUriBridge } from "./host-uris";
+ import { MAX_RPC_FRAME_BYTES, MAX_RPC_REASSEMBLED_BYTES, RpcFrameEncoder } from "./rpc-frame";
 @@ -89,6 +93,7 @@
  import { pageRpcMessages, RPC_MESSAGES_PAGE_BUSY_ERROR, RpcMessagesPageError } from "./rpc-messages";
  import { RpcBtwController } from "./rpc-btw";
@@ -86,7 +95,7 @@
  		}
  	};
  	const subagentRegistry = subagentEventBus ? new RpcSubagentRegistry(subagentEventBus, output) : undefined;
-@@ -1844,9 +1859,9 @@
+@@ -1844,9 +1859,12 @@
  			} as RpcExtensionUIRequest);
  		}
  
@@ -95,11 +104,14 @@
 -			return undefined as never;
 +		async custom<T>(factory: ExtensionCustomFactory<T>, options?: ExtensionCustomOptions): Promise<T> {
 +			if (process.env.OMP_GUI_EXTENSION_CUSTOM !== "1") return undefined as T;
-+			return showRpcCustom(factory, options, this.pendingRequests, this.output);
++			const capturesMouse = cfgTuiScreen.get(session.settings) === "fullscreen"
++				? cfgTuiFullscreenMouse.get(session.settings)
++				: cfgTuiMouse.get(session.settings);
++			return showRpcCustom(factory, options, capturesMouse ? "any" : "off", this.pendingRequests, this.output);
  		}
  
  		pasteToEditor(text: string): void {
-@@ -1982,6 +1997,7 @@
+@@ -1982,6 +2000,7 @@
  		},
  		onShutdown: () => {
  			shutdownState.requested = true;
@@ -107,7 +119,7 @@
  			dictationBridge.dispose();
  		},
  		trackAgentInvokingMessage: task => {
-@@ -1994,6 +2010,7 @@
+@@ -1994,6 +2013,7 @@
  	// Output all agent events as JSON; prompt results follow the frame that settled them.
  	session.subscribe(event => {
  		sessionEvents.forward(event);
@@ -115,7 +127,7 @@
  		// Before the prompt-result and settle reports: a goal continuation decided at this
  		// agent_end is scheduled (and reported as pending) before either reads settlement.
  		goalController.observe(event);
-@@ -2117,11 +2134,15 @@
+@@ -2117,11 +2137,15 @@
  			if (!(await isCurrent())) return "cancelled";
  			if (!text.trim() && !images?.length) return "local";
  			if (command.type === "steer") {
@@ -133,7 +145,7 @@
  				return "admitted";
  			}
  			if (command.type === "prompt") {
-@@ -2207,7 +2228,10 @@
+@@ -2207,7 +2231,10 @@
  					session.prompt(text, {
  						images,
  						...(command.type === "prompt" ? { streamingBehavior: command.streamingBehavior } : {}),
@@ -145,7 +157,7 @@
  					}),
  				results: promptResults,
  				onError: onPromptError(command.id, command.type),
-@@ -2293,6 +2317,7 @@
+@@ -2293,6 +2320,7 @@
  			}
  
  			case "abort": {
@@ -153,7 +165,7 @@
  				goalController.stopForHostAbort();
  				abortBuiltinCommands("RPC command aborted by host");
  				await session.abort({ reason: USER_INTERRUPT_LABEL });
-@@ -2300,6 +2325,7 @@
+@@ -2300,6 +2328,7 @@
  			}
  
  			case "abort_and_restore_queue": {
@@ -161,7 +173,7 @@
  				// Mirrors the TUI Esc restore: withdraw queued user input (including input the run
  				// dequeued but never recorded) before aborting, so neither the aborted turn nor
  				// abort()'s stranded-queue drain can run it.
-@@ -2340,6 +2366,7 @@
+@@ -2340,6 +2369,7 @@
  			}
  
  			case "abort_and_prompt": {
@@ -169,7 +181,7 @@
  				goalController.stopForHostAbort();
  				abortBuiltinCommands("RPC command aborted by host");
  				await session.abort({ reason: USER_INTERRUPT_LABEL });
-@@ -2515,6 +2542,91 @@
+@@ -2515,6 +2545,91 @@
  			// =================================================================
  			// State
  			// =================================================================
@@ -261,7 +273,7 @@
  
  			case "get_state": {
  				// A goal exit triggered by the last turn restores tools asynchronously; report after it.
-@@ -2560,6 +2672,7 @@
+@@ -2560,6 +2675,7 @@
  						examples: tool.examples,
  					})),
  					contextUsage: session.getContextUsage(),
@@ -269,7 +281,7 @@
  					goal: session.getGoalModeState() ?? null,
  				};
  				return success(id, "get_state", state);
-@@ -2586,6 +2699,19 @@
+@@ -2586,6 +2702,19 @@
  					return error(id, "set_slow_mode", "Slow mode is unavailable for the current model.");
  				}
  				return success(id, "set_slow_mode", { enabled: session.isSlowModeEnabled() });
@@ -289,7 +301,7 @@
  			}
  
  			case "goal": {
-@@ -3224,6 +3350,7 @@
+@@ -3224,6 +3353,7 @@
  	heldFrames = undefined;
  	for (const parsed of held) inputDispatcher.dispatch(parsed);
  	await inputRead;
@@ -381,11 +393,21 @@
  	| { id?: string; type: "response"; command: "set_ask_dialog"; success: true; data: { enabled: boolean } }
  	| {
  			id?: string;
-@@ -870,6 +903,7 @@
+@@ -870,6 +903,17 @@
  	/** The whole HTML form of one `ui.formDialog` call (the `ask` tool or an extension); no opt-in is required. */
  	| { type: "extension_ui_request"; id: string; method: "form"; html: string; timeout?: number }
  	| { type: "extension_ui_request"; id: string; method: "cancel"; targetId: string }
-+	| { type: "extension_ui_request"; id: string; method: "custom"; lines: string[]; fullscreen: boolean; overlay?: boolean }
++	| {
++			type: "extension_ui_request";
++			id: string;
++			method: "custom";
++			lines: string[];
++			fullscreen: boolean;
++			overlay?: boolean;
++			mouse?: "off" | "click" | "drag" | "any";
++			columns?: number;
++			paint?: number;
++	  }
  	| {
  			type: "extension_ui_request";
  			id: string;
@@ -495,12 +517,14 @@
  			this.#showMessage(
 --- /dev/null
 +++ b/packages/coding-agent/src/modes/rpc/rpc-custom-ui.ts
-@@ -0,0 +1,145 @@
-+import { createRoot, effect, signal } from "@oh-my-pi/pi-tui";
-+import { bubbleKey, bubblePaste } from "@oh-my-pi/pi-tui/dispatch";
+@@ -0,0 +1,205 @@
++import { batch, createRoot, effect, signal } from "@oh-my-pi/pi-tui";
++import { bubbleKey, bubblePaste, pathTo } from "@oh-my-pi/pi-tui/dispatch";
++import type { MouseTracking } from "@oh-my-pi/pi-tui/driver/io";
 +import { decodeInput } from "@oh-my-pi/pi-tui/driver/input/decoder";
-+import { staticEnvironment } from "@oh-my-pi/pi-tui/term/paint";
++import { type Hit, type PointerHover, staticEnvironment } from "@oh-my-pi/pi-tui/term/paint";
 +import { renderBlock } from "@oh-my-pi/pi-tui/term/render";
++import { dispatchMouseHit, widgetContext, widgetFor } from "@oh-my-pi/pi-tui/term/widgets";
 +import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
 +import { isRecord, Snowflake } from "@oh-my-pi/pi-utils";
 +import { getKeybindings } from "../../config/keybindings/keybindings";
@@ -511,6 +535,7 @@
 +export async function showRpcCustom<T>(
 +	factory: ExtensionCustomFactory<T>,
 +	options: ExtensionCustomOptions | undefined,
++	inheritedMouse: MouseTracking,
 +	pending: Map<string, PendingExtensionRequest>,
 +	output: (frame: object) => void,
 +): Promise<T> {
@@ -522,7 +547,8 @@
 +	let published = false;
 +	let visible = true;
 +	let dispose: (() => void) | undefined;
-+	let deliver: ((bytes: string) => void) | undefined;
++	let deliver: ((bytes: string, paint: unknown) => void) | undefined;
++	const mouse = options?.mouse ?? inheritedMouse;
 +
 +	const hide = () => {
 +		if (!visible) return;
@@ -559,8 +585,7 @@
 +			const { input, columns, rows } = response.data;
 +			try {
 +				if (typeof input === "string" && input.length <= 8192) {
-+					deliver?.(input);
-+					revision.set(revision.peek() + 1);
++					deliver?.(input, response.data.paint);
 +				} else if (
 +					typeof columns === "number" &&
 +					Number.isInteger(columns) &&
@@ -602,27 +627,84 @@
 +			createRoot(cleanup => {
 +				dispose = cleanup;
 +				const node = singleNode(extensionOutput(view, { revision, input: true, onError: fail }) ?? []);
-+				const env = staticEnvironment(currentTheme(), { focus: node });
-+				deliver = bytes => {
-+					for (const input of decodeInput(bytes)) {
-+						if (closed) break;
-+						if (input.type === "key") bubbleKey([node], input.key);
-+						else if (input.type === "paste") bubblePaste([node], input.paste);
-+					}
++				const hover = signal<PointerHover | null>(null);
++				const env = { ...staticEnvironment(currentTheme(), { focus: node }), hover };
++				const host = {
++					focus: env.setFocus,
++					get pageRows() {
++						return Math.max(1, size.peek().rows - 2);
++					},
 +				};
++				const frames = new Map<number, readonly Hit[]>();
++				let paint = 0;
++				deliver = (bytes, inputPaint) =>
++					batch(() => {
++						let handled = false;
++						const hits = typeof inputPaint === "number" ? frames.get(inputPaint) : undefined;
++						for (const input of decodeInput(bytes)) {
++							if (!visible) break;
++							if (input.type === "mouse" && mouse !== "off" && hits) {
++								const report = input.mouse;
++								if (
++									(report.action === "move" && mouse !== "any") ||
++									(report.action === "drag" && mouse === "click")
++								)
++									continue;
++								let target: PointerHover | null = null;
++								for (let i = hits.length - 1; i >= 0; i--) {
++									const hit = hits[i]!;
++									const row = report.row - hit.row;
++									const col = report.col - hit.col;
++									if (row < 0 || col < 0 || row >= hit.height || col >= hit.width) continue;
++									const path = pathTo([node], hit.node);
++									if (!path.length) continue;
++									target ??= { node: hit.node, item: hit.item, act: hit.act };
++									if (dispatchMouseHit(path, report, { row, col }, hit, widgetContext(path, host))) {
++										handled = true;
++										break;
++									}
++								}
++								const previous = hover.peek();
++								if (
++									previous?.node !== target?.node ||
++									previous?.item !== target?.item ||
++									previous?.act !== target?.act
++								)
++									hover.set(target);
++							} else if (input.type === "focus" && !input.focused) {
++								hover.set(null);
++							} else if (input.type === "key" || input.type === "paste") {
++								const focused = env.focus() ?? node;
++								const path = pathTo([node], focused);
++								if (!path.length) continue;
++								const widget = widgetFor(focused);
++								if (input.type === "key" && !bubbleKey(path, input.key)) {
++									widget?.key?.(focused, input.key, widgetContext(path, host));
++								} else if (input.type === "paste" && !bubblePaste(path, input.paste)) {
++									widget?.paste?.(focused, input.paste, widgetContext(path, host));
++								}
++								handled = true;
++							}
++						}
++						if (handled && visible) revision.set(revision.peek() + 1);
++					});
 +				effect(() => {
 +					revision();
 +					const { columns, rows } = size();
-+					const lines = renderBlock(node, columns, { env, height: rows })
-+						.rows.slice(0, rows)
-+						.map(line => line.slice(0, 2048));
++					const block = renderBlock(node, columns, { env, height: rows });
++					const lines = block.rows.slice(0, rows).map(line => line.slice(0, 2048));
 +					if (!visible) return;
++					frames.set(++paint, block.hits ?? []);
++					if (frames.size > 8) frames.delete(paint - 8);
 +					published = true;
 +					output({
 +						type: "extension_ui_request",
 +						id,
 +						method: "custom",
 +						lines,
++						mouse,
++						columns,
++						paint,
 +						overlay: options?.overlay === true,
 +						fullscreen: options?.overlay === true && options.fullscreen === true,
 +					});
@@ -1114,7 +1196,7 @@
  	SessionInfoUpdateEvent: doc(
  		{ type: "'session_info_update'", "title?": "string", sessionId: "string" },
  		"A builtin slash command changed the session title.",
-@@ -239,6 +253,14 @@
+@@ -239,6 +253,17 @@
  	},
  	SetTitleUiRequest: { type: UI, id: "string", method: "'setTitle'", title: "string" },
  	SetEditorTextUiRequest: { type: UI, id: "string", method: "'set_editor_text'", text: "string" },
@@ -1125,11 +1207,14 @@
 +		lines: "string[]",
 +		fullscreen: "boolean",
 +		"overlay?": doc("boolean", "When false, the view replaces the composer. Omitted frames use overlay placement."),
++		"mouse?": "'off' | 'click' | 'drag' | 'any'",
++		"columns?": "number.integer",
++		"paint?": doc("number.integer", "Echo this value in data.paint when sending an SGR mouse report as data.input."),
 +	},
  	OpenUrlUiRequest: {
  		type: UI,
  		id: "string",
-@@ -248,7 +270,7 @@
+@@ -248,7 +273,7 @@
  		"instructions?": "string",
  	},
  	ExtensionUiRequest: doc(
@@ -1359,7 +1444,7 @@
  		"SessionInfoUpdateEvent": {
  			"type": "object",
  			"properties": {
-@@ -5800,6 +5943,40 @@
+@@ -5800,6 +5943,56 @@
  				"text"
  			]
  		},
@@ -1387,6 +1472,22 @@
 +				"overlay": {
 +					"type": "boolean",
 +					"description": "When false, the view replaces the composer. Omitted frames use overlay placement."
++				},
++				"mouse": {
++					"enum": [
++						"off",
++						"click",
++						"drag",
++						"any"
++					],
++					"type": "string"
++				},
++				"columns": {
++					"type": "integer"
++				},
++				"paint": {
++					"type": "integer",
++					"description": "Echo this value in data.paint when sending an SGR mouse report as data.input."
 +				}
 +			},
 +			"required": [
@@ -1400,7 +1501,7 @@
  		"OpenUrlUiRequest": {
  			"type": "object",
  			"properties": {
-@@ -5870,6 +6047,9 @@
+@@ -5870,6 +6063,9 @@
  				},
  				{
  					"$ref": "#/$defs/OpenUrlUiRequest"
@@ -1410,7 +1511,7 @@
  				}
  			],
  			"description": "Extension UI request, discriminated by `method`."
-@@ -6428,6 +6608,12 @@
+@@ -6428,6 +6624,12 @@
  					"$ref": "#/$defs/CommandOutputEvent"
  				},
  				{
@@ -1423,7 +1524,7 @@
  					"$ref": "#/$defs/SessionInfoUpdateEvent"
  				},
  				{
-@@ -6493,6 +6679,10 @@
+@@ -6493,6 +6695,10 @@
  				},
  				"streamingBehavior": {
  					"$ref": "#/$defs/StreamingBehavior"
@@ -1434,7 +1535,7 @@
  				}
  			},
  			"required": [
-@@ -6511,6 +6701,10 @@
+@@ -6511,6 +6717,10 @@
  						"$ref": "#/$defs/ImageContent"
  					},
  					"description": "Images attached to the message."
@@ -1445,7 +1546,7 @@
  				}
  			},
  			"required": [
-@@ -6529,6 +6723,10 @@
+@@ -6529,6 +6739,10 @@
  						"$ref": "#/$defs/ImageContent"
  					},
  					"description": "Images attached to the message."
@@ -1456,7 +1557,7 @@
  				}
  			},
  			"required": [
-@@ -6674,6 +6872,141 @@
+@@ -6674,6 +6888,141 @@
  			},
  			"required": [
  				"op"
@@ -1659,7 +1760,7 @@
  }
  
  /** A builtin slash command changed the session title. */
-@@ -1477,6 +1506,16 @@
+@@ -1477,6 +1506,20 @@
  	text: string;
  }
  
@@ -1671,12 +1772,16 @@
 +	fullscreen: boolean;
 +	/** When false, the view replaces the composer. Omitted frames use overlay placement. */
 +	overlay?: boolean;
++	mouse?: "off" | "click" | "drag" | "any";
++	columns?: number;
++	/** Echo this value in data.paint when sending an SGR mouse report as data.input. */
++	paint?: number;
 +}
 +
  export interface OpenUrlUiRequest {
  	type: "extension_ui_request";
  	id: string;
-@@ -1488,7 +1527,7 @@
+@@ -1488,7 +1531,7 @@
  }
  
  /** Extension UI request, discriminated by `method`. */
@@ -1685,7 +1790,7 @@
  
  /** Answer to one `ui.askDialog` question: exact option labels, plus optional free text. */
  export interface AskAnswer {
-@@ -1646,7 +1685,7 @@
+@@ -1646,7 +1689,7 @@
  }
  
  /** Unsolicited outbound frame (everything except responses and host tool/URI requests), discriminated by `type`. */
@@ -1694,7 +1799,7 @@
  
  /** Any frame the server writes to stdout (after reassembling `rpc_chunk` sequences), discriminated by `type`. */
  export type RpcServerFrame = RpcResponse | RpcHostRequest | RpcNotification;
-@@ -1664,18 +1703,24 @@
+@@ -1664,18 +1707,24 @@
  	/** Images attached to the message. */
  	images?: ImageContent[];
  	streamingBehavior?: StreamingBehavior;
@@ -1719,7 +1824,7 @@
  }
  
  export interface RemoveQueuedMessageParams {
-@@ -1727,6 +1772,46 @@
+@@ -1727,6 +1776,46 @@
  	op: GoalOp;
  	objective?: string;
  	token_budget?: number;
@@ -1766,7 +1871,7 @@
  }
  
  export interface SetAskDialogParams {
-@@ -2068,6 +2153,11 @@
+@@ -2068,6 +2157,11 @@
  	set_fast_mode: { params: SetFastModeParams; result: FastModeResult };
  	set_slow_mode: { params: SetSlowModeParams; result: SetSlowModeResult };
  	goal: { params: GoalParams; result: GoalResult };
@@ -1992,7 +2097,7 @@
  }
  
  // A builtin slash command changed the session title.
-@@ -6303,6 +6421,39 @@
+@@ -6303,6 +6421,68 @@
  	return encodeObject(plain(v), `"type":"extension_ui_request","method":"set_editor_text"`, nil)
  }
  
@@ -2001,7 +2106,11 @@
 +	Lines      []string `json:"lines"`
 +	Fullscreen bool     `json:"fullscreen"`
 +	// When false, the view replaces the composer. Omitted frames use overlay placement.
-+	Overlay *bool `json:"overlay,omitempty"`
++	Overlay *bool                 `json:"overlay,omitempty"`
++	Mouse   *CustomUiRequestMouse `json:"mouse,omitempty"`
++	Columns *int64                `json:"columns,omitempty"`
++	// Echo this value in data.paint when sending an SGR mouse report as data.input.
++	Paint *int64 `json:"paint,omitempty"`
 +}
 +
 +func (v *CustomUiRequest) UnmarshalJSON(data []byte) error {
@@ -2017,6 +2126,9 @@
 +	d.required("lines", &out.Lines)
 +	d.required("fullscreen", &out.Fullscreen)
 +	d.optional("overlay", &out.Overlay)
++	d.optional("mouse", &out.Mouse)
++	d.optional("columns", &out.Columns)
++	d.optional("paint", &out.Paint)
 +	if d.err != nil {
 +		return d.err
 +	}
@@ -2029,10 +2141,32 @@
 +	return encodeObject(plain(v), `"type":"extension_ui_request","method":"custom"`, nil)
 +}
 +
++type CustomUiRequestMouse string
++
++const (
++	CustomUiRequestMouseOff   CustomUiRequestMouse = "off"
++	CustomUiRequestMouseClick CustomUiRequestMouse = "click"
++	CustomUiRequestMouseDrag  CustomUiRequestMouse = "drag"
++	CustomUiRequestMouseAny   CustomUiRequestMouse = "any"
++)
++
++func (v *CustomUiRequestMouse) UnmarshalJSON(data []byte) error {
++	s, err := decodeString(data, "CustomUiRequestMouse")
++	if err != nil {
++		return err
++	}
++	switch value := CustomUiRequestMouse(s); value {
++	case CustomUiRequestMouseOff, CustomUiRequestMouseClick, CustomUiRequestMouseDrag, CustomUiRequestMouseAny:
++		*v = value
++		return nil
++	}
++	return unknownValue("CustomUiRequestMouse", s)
++}
++
  type OpenUrlUiRequest struct {
  	ID  string `json:"id"`
  	URL string `json:"url"`
-@@ -6360,6 +6511,7 @@
+@@ -6360,6 +6540,7 @@
  func (SetTitleUiRequest) isExtensionUiRequest()      {}
  func (SetEditorTextUiRequest) isExtensionUiRequest() {}
  func (OpenUrlUiRequest) isExtensionUiRequest()       {}
@@ -2040,7 +2174,7 @@
  
  func (v ExtensionUiRequest) MarshalJSON() ([]byte, error) {
  	return encodeVariant("ExtensionUiRequest", v.Value)
-@@ -6402,6 +6554,8 @@
+@@ -6402,6 +6583,8 @@
  		value, err = decodeVariant[SetEditorTextUiRequest](raw)
  	case "open_url":
  		value, err = decodeVariant[OpenUrlUiRequest](raw)
@@ -2049,7 +2183,7 @@
  	default:
  		return unknownValue("ExtensionUiRequest.method", tag)
  	}
-@@ -7101,6 +7255,8 @@
+@@ -7101,6 +7284,8 @@
  func (BtwDeltaEvent) isRpcNotification()                {}
  func (BtwRecordEvent) isRpcNotification()               {}
  func (CommandOutputEvent) isRpcNotification()           {}
@@ -2058,7 +2192,7 @@
  func (SessionInfoUpdateEvent) isRpcNotification()       {}
  func (ConfigUpdateEvent) isRpcNotification()            {}
  func (RpcFrameErrorEvent) isRpcNotification()           {}
-@@ -7189,6 +7345,10 @@
+@@ -7189,6 +7374,10 @@
  		value, err = decodeVariant[BtwRecordEvent](raw)
  	case "command_output":
  		value, err = decodeVariant[CommandOutputEvent](raw)
@@ -2069,7 +2203,7 @@
  	case "session_info_update":
  		value, err = decodeVariant[SessionInfoUpdateEvent](raw)
  	case "config_update":
-@@ -7306,6 +7466,8 @@
+@@ -7306,6 +7495,8 @@
  func (BtwDeltaEvent) isRpcServerFrame()                {}
  func (BtwRecordEvent) isRpcServerFrame()               {}
  func (CommandOutputEvent) isRpcServerFrame()           {}
@@ -2078,7 +2212,7 @@
  func (SessionInfoUpdateEvent) isRpcServerFrame()       {}
  func (ConfigUpdateEvent) isRpcServerFrame()            {}
  func (RpcFrameErrorEvent) isRpcServerFrame()           {}
-@@ -7404,6 +7566,10 @@
+@@ -7404,6 +7595,10 @@
  		value, err = decodeVariant[BtwRecordEvent](raw)
  	case "command_output":
  		value, err = decodeVariant[CommandOutputEvent](raw)
@@ -2089,7 +2223,7 @@
  	case "session_info_update":
  		value, err = decodeVariant[SessionInfoUpdateEvent](raw)
  	case "config_update":
-@@ -7562,6 +7728,92 @@
+@@ -7562,6 +7757,92 @@
  	return nil
  }
  
@@ -2182,7 +2316,7 @@
  type SetAskDialogResult struct {
  	Enabled bool `json:"enabled"`
  }
-@@ -8139,6 +8391,8 @@
+@@ -8139,6 +8420,8 @@
  	// Images attached to the message.
  	Images            []ImageContent     `json:"images,omitempty"`
  	StreamingBehavior *StreamingBehavior `json:"streamingBehavior,omitempty"`
@@ -2191,7 +2325,7 @@
  }
  
  // Prompt sends "prompt": Submit a prompt; acknowledged once admitted, completed by its `prompt_result`.
-@@ -8154,6 +8408,8 @@
+@@ -8154,6 +8437,8 @@
  	Message string `json:"message"`
  	// Images attached to the message.
  	Images []ImageContent `json:"images,omitempty"`
@@ -2200,7 +2334,7 @@
  }
  
  // Steer sends "steer": Queue a steering message.
-@@ -8166,6 +8422,8 @@
+@@ -8166,6 +8451,8 @@
  	Message string `json:"message"`
  	// Images attached to the message.
  	Images []ImageContent `json:"images,omitempty"`
@@ -2209,7 +2343,7 @@
  }
  
  // FollowUp sends "follow_up": Queue a follow-up message.
-@@ -8306,10 +8564,89 @@
+@@ -8306,10 +8593,89 @@
  	TokenBudget *int64  `json:"token_budget,omitempty"`
  }
  
@@ -2414,7 +2548,7 @@
  }
  
  /// A builtin slash command changed the session title.
-@@ -4781,6 +4853,16 @@
+@@ -4781,6 +4853,23 @@
  pub struct SetEditorTextUiRequest {
  	pub id: String,
  	pub text: String,
@@ -2428,10 +2562,17 @@
 +	/// When false, the view replaces the composer. Omitted frames use overlay placement.
 +	#[serde(default, skip_serializing_if = "Option::is_none")]
 +	pub overlay: Option<bool>,
++	#[serde(default, skip_serializing_if = "Option::is_none")]
++	pub mouse: Option<CustomUiRequestMouse>,
++	#[serde(default, skip_serializing_if = "Option::is_none")]
++	pub columns: Option<i64>,
++	/// Echo this value in data.paint when sending an SGR mouse report as data.input.
++	#[serde(default, skip_serializing_if = "Option::is_none")]
++	pub paint: Option<i64>,
  }
  
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-@@ -4813,6 +4895,7 @@
+@@ -4813,6 +4902,7 @@
  	SetTitle(SetTitleUiRequest),
  	SetEditorText(SetEditorTextUiRequest),
  	OpenUrl(OpenUrlUiRequest),
@@ -2439,7 +2580,7 @@
  }
  
  impl ExtensionUiRequest {
-@@ -4832,6 +4915,7 @@
+@@ -4832,6 +4922,7 @@
  			Some("setTitle") => |value| serde_json::from_value(value).map(Self::SetTitle),
  			Some("set_editor_text") => |value| serde_json::from_value(value).map(Self::SetEditorText),
  			Some("open_url") => |value| serde_json::from_value(value).map(Self::OpenUrl),
@@ -2447,7 +2588,7 @@
  			other => {
  				return Err(serde_json::Error::custom(format!("unknown ExtensionUiRequest method {other:?}")));
  			}
-@@ -4856,6 +4940,7 @@
+@@ -4856,6 +4947,7 @@
  			Self::SetTitle(member) => serialize_tagged(member, &[("type", "extension_ui_request"), ("method", "setTitle")], serializer),
  			Self::SetEditorText(member) => serialize_tagged(member, &[("type", "extension_ui_request"), ("method", "set_editor_text")], serializer),
  			Self::OpenUrl(member) => serialize_tagged(member, &[("type", "extension_ui_request"), ("method", "open_url")], serializer),
@@ -2455,7 +2596,7 @@
  		}
  	}
  }
-@@ -5261,6 +5346,10 @@
+@@ -5261,6 +5353,10 @@
  	BtwRecord(BtwRecordEvent),
  	/// Output of a builtin slash command.
  	CommandOutput(CommandOutputEvent),
@@ -2466,7 +2607,7 @@
  	/// A builtin slash command changed the session title.
  	SessionInfoUpdate(SessionInfoUpdateEvent),
  	/// A builtin slash command changed the model configuration.
-@@ -5296,6 +5385,8 @@
+@@ -5296,6 +5392,8 @@
  			Some("btw_delta") => |value| serde_json::from_value(value).map(Self::BtwDelta),
  			Some("btw_record") => |value| serde_json::from_value(value).map(Self::BtwRecord),
  			Some("command_output") => |value| serde_json::from_value(value).map(Self::CommandOutput),
@@ -2475,7 +2616,7 @@
  			Some("session_info_update") => |value| serde_json::from_value(value).map(Self::SessionInfoUpdate),
  			Some("config_update") => |value| serde_json::from_value(value).map(Self::ConfigUpdate),
  			Some("rpc_frame_error") => |value| serde_json::from_value(value).map(Self::RpcFrameError),
-@@ -5328,6 +5419,8 @@
+@@ -5328,6 +5426,8 @@
  			Self::BtwDelta(member) => serialize_tagged(member, &[("type", "btw_delta")], serializer),
  			Self::BtwRecord(member) => serialize_tagged(member, &[("type", "btw_record")], serializer),
  			Self::CommandOutput(member) => serialize_tagged(member, &[("type", "command_output")], serializer),
@@ -2484,7 +2625,7 @@
  			Self::SessionInfoUpdate(member) => serialize_tagged(member, &[("type", "session_info_update")], serializer),
  			Self::ConfigUpdate(member) => serialize_tagged(member, &[("type", "config_update")], serializer),
  			Self::RpcFrameError(member) => serialize_tagged(member, &[("type", "rpc_frame_error")], serializer),
-@@ -5362,7 +5455,7 @@
+@@ -5362,7 +5462,7 @@
  		let decode: fn(Value) -> Result<Self, serde_json::Error> = match value.get("type").and_then(Value::as_str) {
  			Some("response") => |value| serde_json::from_value(value).map(Self::Response),
  			Some("host_tool_call" | "host_tool_cancel" | "host_uri_request" | "host_uri_cancel") => |value| serde_json::from_value(value).map(Self::RpcHostRequest),
@@ -2493,7 +2634,7 @@
  			_ => |value| Ok(Self::Unknown(value)),
  		};
  		decode(value)
-@@ -5406,6 +5499,9 @@
+@@ -5406,6 +5506,9 @@
  	pub images: Option<Vec<ImageContent>>,
  	#[serde(rename = "streamingBehavior", default, skip_serializing_if = "Option::is_none")]
  	pub streaming_behavior: Option<StreamingBehavior>,
@@ -2503,7 +2644,7 @@
  }
  
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-@@ -5414,6 +5510,9 @@
+@@ -5414,6 +5517,9 @@
  	/// Images attached to the message.
  	#[serde(default, skip_serializing_if = "Option::is_none")]
  	pub images: Option<Vec<ImageContent>>,
@@ -2513,7 +2654,7 @@
  }
  
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-@@ -5422,6 +5521,9 @@
+@@ -5422,6 +5528,9 @@
  	/// Images attached to the message.
  	#[serde(default, skip_serializing_if = "Option::is_none")]
  	pub images: Option<Vec<ImageContent>>,
@@ -2523,7 +2664,7 @@
  }
  
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-@@ -5492,6 +5594,56 @@
+@@ -5492,6 +5601,56 @@
  	pub objective: Option<String>,
  	#[serde(default, skip_serializing_if = "Option::is_none")]
  	pub token_budget: Option<i64>,
@@ -2580,7 +2721,38 @@
  }
  
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-@@ -6282,6 +6434,27 @@
+@@ -6240,6 +6399,30 @@
+ 	}
+ }
+ 
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
++pub enum CustomUiRequestMouse {
++	#[serde(rename = "off")]
++	Off,
++	#[serde(rename = "click")]
++	Click,
++	#[serde(rename = "drag")]
++	Drag,
++	#[serde(rename = "any")]
++	Any,
++}
++
++impl CustomUiRequestMouse {
++	/// Wire value.
++	pub fn as_str(self) -> &'static str {
++		match self {
++			Self::Off => "off",
++			Self::Click => "click",
++			Self::Drag => "drag",
++			Self::Any => "any",
++		}
++	}
++}
++
+ /// The constant `true`.
+ #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+ pub struct LitTrue;
+@@ -6282,6 +6465,27 @@
  	}
  }
  
@@ -2608,7 +2780,7 @@
  fn default_queued_messages_state_live_steered() -> i64 {
  	serde_json::from_str("0").expect("valid wire default")
  }
-@@ -6411,6 +6584,9 @@
+@@ -6411,6 +6615,9 @@
  	pub images: Option<Vec<ImageContent>>,
  	#[serde(rename = "streamingBehavior", default, skip_serializing_if = "Option::is_none")]
  	pub streaming_behavior: Option<StreamingBehavior>,
@@ -2618,7 +2790,7 @@
  }
  
  impl Command for PromptCommand {
-@@ -6430,6 +6606,9 @@
+@@ -6430,6 +6637,9 @@
  	/// Images attached to the message.
  	#[serde(default, skip_serializing_if = "Option::is_none")]
  	pub images: Option<Vec<ImageContent>>,
@@ -2628,7 +2800,7 @@
  }
  
  impl Command for SteerCommand {
-@@ -6450,6 +6629,9 @@
+@@ -6450,6 +6660,9 @@
  	/// Images attached to the message.
  	#[serde(default, skip_serializing_if = "Option::is_none")]
  	pub images: Option<Vec<ImageContent>>,
@@ -2638,7 +2810,7 @@
  }
  
  impl Command for FollowUpCommand {
-@@ -6675,7 +6857,7 @@
+@@ -6675,7 +6888,7 @@
  	}
  }
  
@@ -2647,7 +2819,7 @@
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
  pub struct GoalCommand {
  	pub op: GoalOp,
-@@ -6692,6 +6874,89 @@
+@@ -6692,6 +6905,89 @@
  
  	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
  		serde_json::from_value::<GoalResult>(data.unwrap_or_else(|| Value::Object(Map::new())))
@@ -2825,7 +2997,7 @@
  
  
  @dataclass(slots=True, frozen=True, kw_only=True)
-@@ -1711,6 +1746,17 @@
+@@ -1711,6 +1746,21 @@
      id: str
      method: Literal["set_editor_text"] = "set_editor_text"
      text: str
@@ -2840,10 +3012,14 @@
 +    fullscreen: bool
 +    overlay: bool | None = None
 +    """When false, the view replaces the composer. Omitted frames use overlay placement."""
++    mouse: Literal["off", "click", "drag", "any"] | None = None
++    columns: int | None = None
++    paint: int | None = None
++    """Echo this value in data.paint when sending an SGR mouse report as data.input."""
  
  
  @dataclass(slots=True, frozen=True, kw_only=True)
-@@ -1761,6 +1807,10 @@
+@@ -1761,6 +1811,14 @@
      launch_url: str | None = None
      """Short loopback redirect to `url`; the truncation-safe copy target."""
      instructions: str | None = None
@@ -2851,10 +3027,14 @@
 +    fullscreen: bool | None = None
 +    overlay: bool | None = None
 +    """When false, the view replaces the composer. Omitted frames use overlay placement."""
++    mouse: Literal["off", "click", "drag", "any"] | None = None
++    columns: int | None = None
++    paint: int | None = None
++    """Echo this value in data.paint when sending an SGR mouse report as data.input."""
  
  
  @dataclass(slots=True, frozen=True, kw_only=True)
-@@ -1806,6 +1856,31 @@
+@@ -1806,6 +1864,31 @@
  
  
  @dataclass(slots=True, frozen=True, kw_only=True)
@@ -2886,7 +3066,7 @@
  class LiveConnectResult:
      voice: str
      sdp_answer: str
-@@ -1845,7 +1920,7 @@
+@@ -1845,7 +1928,7 @@
  """A session event, discriminated by `type`; `set_event_filter` selects which are sent."""
  
  
@@ -2895,7 +3075,7 @@
  """Unsolicited outbound frame (everything except responses and host tool/URI requests), discriminated by `type`."""
  
  
-@@ -2059,6 +2134,14 @@
+@@ -2059,6 +2142,14 @@
          priority=optional(payload, "priority", decode_int, path),
          thinking=optional(payload, "thinking", parse_thinking_config, path),
          compat=optional(payload, "compat", decode_json_object, path),
@@ -2910,7 +3090,7 @@
      )
  
  
-@@ -2191,6 +2274,7 @@
+@@ -2191,6 +2282,7 @@
          dump_tools=defaulted(payload, "dumpTools", array(parse_tool_descriptor), path, ()),
          context_usage=optional(payload, "contextUsage", parse_context_usage, path),
          goal=defaulted(payload, "goal", nullable(parse_goal_mode_state), path, None),
@@ -2918,7 +3098,7 @@
      )
  
  
-@@ -2929,6 +3013,12 @@
+@@ -2929,6 +3021,12 @@
          max_frame_bytes=optional(payload, "maxFrameBytes", decode_int, path),
          max_reassembled_frame_bytes=optional(payload, "maxReassembledFrameBytes", decode_int, path),
          supports_bash_exclude_from_context=optional(payload, "supportsBashExcludeFromContext", decode_bool, path),
@@ -2931,7 +3111,7 @@
      )
  
  
-@@ -3129,6 +3219,25 @@
+@@ -3129,6 +3227,25 @@
      required(payload, "type", cast('Decoder[Literal["command_output"]]', literal(frozenset({"command_output"}))), path)
      return CommandOutputEvent(
          text=required(payload, "text", decode_str, path),
@@ -2957,7 +3137,7 @@
      )
  
  
-@@ -3317,6 +3426,18 @@
+@@ -3317,6 +3434,21 @@
      return SetEditorTextUiRequest(
          id=required(payload, "id", decode_str, path),
          text=required(payload, "text", decode_str, path),
@@ -2973,20 +3153,26 @@
 +        lines=required(payload, "lines", array(decode_str), path),
 +        fullscreen=required(payload, "fullscreen", decode_bool, path),
 +        overlay=optional(payload, "overlay", decode_bool, path),
++        mouse=optional(payload, "mouse", cast('Decoder[Literal["off", "click", "drag", "any"]]', literal(frozenset({"off", "click", "drag", "any"}))), path),
++        columns=optional(payload, "columns", decode_int, path),
++        paint=optional(payload, "paint", decode_int, path),
      )
  
  
-@@ -3364,6 +3485,9 @@
+@@ -3364,6 +3496,12 @@
          url=optional(payload, "url", decode_str, path),
          launch_url=optional(payload, "launchUrl", decode_str, path),
          instructions=optional(payload, "instructions", decode_str, path),
 +        lines=optional(payload, "lines", array(decode_str), path),
 +        fullscreen=optional(payload, "fullscreen", decode_bool, path),
 +        overlay=optional(payload, "overlay", decode_bool, path),
++        mouse=optional(payload, "mouse", cast('Decoder[Literal["off", "click", "drag", "any"]]', literal(frozenset({"off", "click", "drag", "any"}))), path),
++        columns=optional(payload, "columns", decode_int, path),
++        paint=optional(payload, "paint", decode_int, path),
      )
  
  
-@@ -3417,6 +3541,39 @@
+@@ -3417,6 +3555,39 @@
      payload = expect_object(value, path)
      return ClearContextResult(
          dropped_count=required(payload, "droppedCount", decode_float, path),
@@ -3026,7 +3212,7 @@
      )
  
  
-@@ -3524,6 +3681,8 @@
+@@ -3524,6 +3695,8 @@
          "btw_delta": parse_btw_delta_event,
          "btw_record": parse_btw_record_event,
          "command_output": parse_command_output_event,
@@ -3035,7 +3221,7 @@
          "session_info_update": parse_session_info_update_event,
          "config_update": parse_config_update_event,
          "rpc_frame_error": parse_rpc_frame_error_event,
-@@ -3574,20 +3733,24 @@
+@@ -3574,20 +3747,24 @@
      def _listen(self, frame_type: str, listener: Callable[..., None]) -> Callable[[], None]:
          raise NotImplementedError
  
@@ -3062,7 +3248,7 @@
          self._command("follow_up", params)
  
      def remove_queued_message(self, message: str, queue: QueuedMessageQueue) -> RemoveQueuedMessageResult:
-@@ -3663,7 +3826,7 @@
+@@ -3663,7 +3840,7 @@
          return required(expect_object(self._command("set_slow_mode", params), "set_slow_mode"), "enabled", decode_bool, "set_slow_mode")
  
      def goal(self, op: GoalOp, *, objective: str | None = None, token_budget: int | None = None) -> GoalResult:
@@ -3071,7 +3257,7 @@
          params: dict[str, object] = {}
          params["op"] = op
          if objective is not None:
-@@ -3671,6 +3834,39 @@
+@@ -3671,6 +3848,39 @@
          if token_budget is not None:
              params["token_budget"] = token_budget
          return parse_goal_result(self._command("goal", params), "goal")
@@ -3111,7 +3297,7 @@
  
      def set_ask_dialog(self, enabled: bool) -> bool:
          """Opt in to `ask` UI requests; returns the applied setting."""
-@@ -4119,6 +4315,14 @@
+@@ -4119,6 +4329,14 @@
      def on_command_output(self, listener: Callable[[CommandOutputEvent], None]) -> Callable[[], None]:
          """Subscribe to `command_output`: Output of a builtin slash command."""
          return self._listen("command_output", listener)
@@ -3126,7 +3312,7 @@
  
      def on_session_info_update(self, listener: Callable[[SessionInfoUpdateEvent], None]) -> Callable[[], None]:
          """Subscribe to `session_info_update`: A builtin slash command changed the session title."""
-@@ -4332,6 +4536,7 @@
+@@ -4332,6 +4550,7 @@
      "ConfirmUiRequest",
      "ContextUsage",
      "CustomMessage",
@@ -3134,7 +3320,7 @@
      "DeveloperMessage",
      "DictationEndEvent",
      "DictationStateEvent",
-@@ -4374,8 +4579,16 @@
+@@ -4374,8 +4593,16 @@
      "LogoutAccountConnection",
      "LogoutAccountLink",
      "LogoutResult",
@@ -3151,7 +3337,7 @@
      "MessageContent",
      "MessageEndEvent",
      "MessageStartEvent",
-@@ -4535,6 +4748,7 @@
+@@ -4535,6 +4762,7 @@
      "parse_confirm_ui_request",
      "parse_context_usage",
      "parse_custom_message",
@@ -3159,7 +3345,7 @@
      "parse_developer_message",
      "parse_dictation_end_event",
      "parse_dictation_state_event",
-@@ -4570,8 +4784,15 @@
+@@ -4570,8 +4798,15 @@
      "parse_logout_account_connection",
      "parse_logout_account_link",
      "parse_logout_result",
@@ -3297,3 +3483,74 @@
 +		capture_loop:       None,
 +	}
 +}
+--- a/packages/tui/src/term/backend.ts
++++ b/packages/tui/src/term/backend.ts
+@@ -36,7 +36,7 @@
+ import { DEFAULT_CELL } from "../driver/images/fit";
+ import { KITTY_PLACEHOLDER } from "../driver/images/kitty";
+ import { clipViewportImages, maskOverlayImages } from "../driver/images/viewport";
+-import { bubbleEvent, bubbleKey, bubblePaste, keypathOf, pathTo } from "../dispatch";
++import { bubbleKey, bubblePaste, pathTo } from "../dispatch";
+ import type { KeyEvent } from "../events";
+ import type { ScrollRequest, UiNode } from "../node";
+ import {
+@@ -67,7 +67,7 @@
+ import { TranscriptSearch } from "./transcript-search";
+ import { type TranscriptDocument, type TranscriptIndex, transcriptIndex } from "./transcript-document";
+ import { TranscriptPointer } from "./transcript-pointer";
+-import { type WidgetContext, widgetContext, widgetFor } from "./widgets";
++import { dispatchMouseHit, type WidgetContext, widgetContext, widgetFor } from "./widgets";
+ import "./painters";
+ 
+ /** Tick of a block drawing smooth motion (a shimmer sweep), ms. */
+@@ -1656,19 +1656,8 @@
+ 			if (row < 0 || col < 0 || row >= hit.height || col >= hit.width) continue;
+ 			const path = pathTo(this.#regions(), hit.node);
+ 			if (path.length === 0) continue;
+-			const widget = widgetFor(hit.node);
+-			if (widget?.mouse?.(hit.node, mouse, { row, col }, this.#widgetContext(path), hit)) {
++			if (dispatchMouseHit(path, mouse, { row, col }, hit, this.#widgetContext(path))) {
+ 				if (mouse.action === "press" && mouse.button === "left") pointer?.reset();
+-				return;
+-			}
+-			if (mouse.action === "press" && mouse.button === "left" && hit.act) {
+-				pointer?.reset();
+-				bubbleEvent(path, { type: "action", key: keypathOf(path), act: hit.act, mods: mouse.mods });
+-				return;
+-			}
+-			if (mouse.action === "press" && mouse.button === "left" && hit.item !== undefined) {
+-				pointer?.reset();
+-				bubbleEvent(path, { type: "select", key: keypathOf(path), item: hit.item });
+ 				return;
+ 			}
+ 		}
+--- a/packages/tui/src/term/widgets.ts
++++ b/packages/tui/src/term/widgets.ts
+@@ -61,6 +61,27 @@
+ 	return byRole(roleWidgets, node) ?? widgets.get(node.kind);
+ }
+ 
++/** Deliver a mouse event to a painted hit, with the default action and selection fallbacks. */
++export function dispatchMouseHit(
++	path: readonly UiNode[],
++	mouse: MouseEvent,
++	at: Cell,
++	hit: Hit,
++	context: WidgetContext,
++): boolean {
++	if (widgetFor(hit.node)?.mouse?.(hit.node, mouse, at, context, hit)) return true;
++	if (mouse.action !== "press" || mouse.button !== "left") return false;
++	if (hit.act) {
++		bubbleEvent(path, { type: "action", key: context.keypath, act: hit.act, mods: mouse.mods });
++		return true;
++	}
++	if (hit.item !== undefined) {
++		bubbleEvent(path, { type: "select", key: context.keypath, item: hit.item });
++		return true;
++	}
++	return false;
++}
++
+ const kState = Symbol("pi-tui.term.widget-state");
+ 
+ interface StateHolder {

@@ -1311,7 +1311,14 @@ fn validate_dialog(pending: &Value, data: &Map<String, Value>) -> Result<()> {
             .get("data")
             .and_then(Value::as_object)
             .is_some_and(|value| {
-                (value.len() == 1
+                let valid_paint = value.get("paint").is_some_and(|paint| {
+                    matches!(pending["mouse"].as_str(), Some("click" | "drag" | "any"))
+                        && paint
+                            .as_u64()
+                            .zip(pending["paint"].as_u64())
+                            .is_some_and(|(paint, current)| (1..=current).contains(&paint))
+                });
+                ((value.len() == 1 || value.len() == 2 && valid_paint)
                     && value
                         .get("input")
                         .and_then(Value::as_str)
