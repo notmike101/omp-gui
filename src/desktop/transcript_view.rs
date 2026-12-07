@@ -94,6 +94,13 @@ impl Desktop {
         {
             ui.label("Plan mode");
         }
+        if self
+            .transcripts
+            .get(session)
+            .is_some_and(|t| t.vibe_enabled)
+        {
+            ui.label("Vibe mode");
+        }
         if let Some((status, limit)) = self
             .transcripts
             .get(session)

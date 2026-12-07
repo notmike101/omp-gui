@@ -16,7 +16,12 @@
  	type ExtensionUIContext,
  	type ExtensionUIDialogOptions,
  	type ExtensionUISelectItem,
-@@ -61,13 +64,15 @@
+@@ -58,16 +61,20 @@
+ } from "../view-model/prompt/word-completion";
+ import { requestTextPrediction, textPredictionBackend } from "../../predict/client";
+ import { type AgentSession, type NavigateTreeResult, SessionBusyError } from "../../session/agent-session";
++import { VibeSessionRegistry, type VibeOwnerScope, type VibeParentSession } from "../../vibe/runtime";
++import { formatModelStringWithRouting } from "../../config/model-resolver";
  import type { AgentSessionHandle } from "../../session/agent-session-handle";
  import { disposeLocalMcpHost } from "../../mcp/host/local";
  import type { MCPManager } from "../../mcp/manager";
@@ -33,7 +38,7 @@
  import { buildAvailableSlashCommands } from "../../slash-commands/available-commands";
  import { listLogoutAccounts, logoutCredential } from "../../slash-commands/helpers/logout";
  import { cfgSttEnabled } from "../../stt/settings";
-@@ -81,7 +86,7 @@
+@@ -81,7 +88,7 @@
  	formatPersistenceNotice,
  } from "../persistence-failure";
  import { initializeExtensions } from "../runtime-init";
@@ -42,7 +47,7 @@
  import { isRpcHostToolResult, isRpcHostToolUpdate, RpcHostToolBridge } from "./host-tools";
  import { isRpcHostUriResult, RpcHostUriBridge } from "./host-uris";
  import { MAX_RPC_FRAME_BYTES, MAX_RPC_REASSEMBLED_BYTES, RpcFrameEncoder } from "./rpc-frame";
-@@ -89,6 +94,9 @@
+@@ -89,6 +96,9 @@
  import { pageRpcMessages, RPC_MESSAGES_PAGE_BUSY_ERROR, RpcMessagesPageError } from "./rpc-messages";
  import { RpcBtwController } from "./rpc-btw";
  import { RpcGoalController } from "./rpc-goal";
@@ -52,7 +57,7 @@
  import { DEFAULT_MODEL_PICKER_LIMIT, RpcModelPicker } from "./rpc-model-picker";
  import { RpcDictationBridge, type RpcDictationControllerFactory } from "./rpc-dictation";
  import { RpcLiveBridge, type RpcLiveSessionFactory } from "./rpc-live";
-@@ -117,6 +125,7 @@
+@@ -117,6 +127,7 @@
  	RpcHostUriCancelRequest,
  	RpcHostUriRequest,
  	RpcHostUriResult,
@@ -60,7 +65,7 @@
  	RpcOpenSessionResult,
  	RpcRemoveQueuedMessageResult,
  	RpcResponse,
-@@ -259,7 +268,7 @@
+@@ -259,7 +270,7 @@
  >;
  
  export type RpcSessionChangeResult =
@@ -69,7 +74,7 @@
  	| { type: "switch_session"; data: { cancelled: boolean } }
  	| { type: "branch"; data: { text: string; cancelled: boolean } }
  	| { type: "fork"; data: { cancelled: boolean } };
-@@ -342,6 +351,7 @@
+@@ -342,6 +353,7 @@
  	extensionUserMessageTracker: RpcExtensionUserMessageTracker;
  	images?: ImageContent[];
  	isCurrent?: () => boolean | Promise<boolean>;
@@ -77,7 +82,7 @@
  }): Promise<RpcSkillCommandResult | "cancelled" | null> {
  	const invocation = resolveRpcSkillInvocation(input.session, input.message);
  	if (!invocation) return null;
-@@ -362,7 +372,10 @@
+@@ -362,7 +374,10 @@
  				invocation,
  				input.streamingBehavior ?? "steer",
  				built,
@@ -89,7 +94,7 @@
  				input.images,
  			),
  		results: input.results,
-@@ -508,6 +521,7 @@
+@@ -508,6 +523,7 @@
  		command.type === "dictation_start" ||
  		command.type === "follow_up" ||
  		command.type === "steer_subagent" ||
@@ -97,7 +102,7 @@
  		command.type === "handoff"
  	) {
  		const task = (async () => {
-@@ -1568,6 +1582,7 @@
+@@ -1568,6 +1584,7 @@
  	createDictationController?: RpcDictationControllerFactory;
  	/** The session's MCP manager, so `/mcp` builtins resolve and reconnect live servers. */
  	mcpManager?: MCPManager;
@@ -105,7 +110,7 @@
  }
  
  /**
-@@ -1615,6 +1630,16 @@
+@@ -1615,6 +1632,17 @@
  			maxFrameBytes: MAX_RPC_FRAME_BYTES,
  			maxReassembledFrameBytes: MAX_RPC_REASSEMBLED_BYTES,
  			supportsBashExcludeFromContext: true,
@@ -119,10 +124,11 @@
 +			supportsSessionDiagnostics: true,
 +			supportsResourceReload: true,
 +			supportsPlanMode: true,
++			supportsVibeMode: true,
  		}),
  	);
  	const output = (obj: RpcResponse | RpcExtensionUIRequest | object) => {
-@@ -1643,11 +1668,45 @@
+@@ -1643,11 +1671,45 @@
  	const wordPredictor = new RpcWordPredictor();
  	const btw = new RpcBtwController(session, output);
  	// A continuation abandoned while waiting leaves nothing to end the activity stretch: re-check settlement.
@@ -170,7 +176,7 @@
  		() => settleWatcher,
  	);
  	const settleWatcher = new RpcSessionSettleWatcher(session, output, goalTurnScheduled);
-@@ -1696,6 +1755,7 @@
+@@ -1696,6 +1758,7 @@
  			return await change();
  		} finally {
  			sessionChangesInProgress--;
@@ -178,7 +184,7 @@
  		}
  	};
  	const subagentRegistry = subagentEventBus ? new RpcSubagentRegistry(subagentEventBus, output) : undefined;
-@@ -1844,9 +1904,12 @@
+@@ -1844,9 +1907,12 @@
  			} as RpcExtensionUIRequest);
  		}
  
@@ -194,10 +200,24 @@
  		}
  
  		pasteToEditor(text: string): void {
-@@ -1914,6 +1977,53 @@
+@@ -1914,6 +1980,67 @@
  	// A single shared instance routes all responses received on stdin to the
  	// correct waiting promise regardless of which code path created the request.
  	const rpcUiContext = new RpcExtensionUIContext(pendingExtensionRequests, output);
++
++	// Vibe mode state (the RPC mirror of the TUI's /vibe): the pre-vibe toolset
++	// and registry owner scope, kept for exit.
++	let vibePreviousTools: string[] | undefined;
++	let vibeOwnerScope: VibeOwnerScope | undefined;
++	const vibeParentSession = (): VibeParentSession => ({
++		getAgentId: () => session.getAgentId() ?? null,
++		getSessionId: () => session.sessionManager.getSessionId(),
++		getSessionFile: () => session.sessionManager.getSessionFile() ?? null,
++		sessionManager: session.sessionManager,
++		asyncJobManager: session.asyncJobManager,
++		settings: session.settings,
++		getActiveModelString: () => (session.model ? formatModelStringWithRouting(session.model) : undefined),
++	});
 +	const planController: RpcPlanController = new RpcPlanController(session, (title, message, planOptions, signal) =>
 +		requestRpcDialog<RpcPlanDecision>(
 +			pendingExtensionRequests,
@@ -248,7 +268,7 @@
  	setToolUIContext?.(rpcUiContext, true);
  	const setAskDialog = (command: RpcCommand & { type: "set_ask_dialog" }): RpcResponse => {
  		rpcUiContext.askDialogEnabled = command.enabled === true;
-@@ -1982,6 +2092,7 @@
+@@ -1982,6 +2109,7 @@
  		},
  		onShutdown: () => {
  			shutdownState.requested = true;
@@ -256,7 +276,7 @@
  			dictationBridge.dispose();
  		},
  		trackAgentInvokingMessage: task => {
-@@ -1994,6 +2105,8 @@
+@@ -1994,6 +2122,8 @@
  	// Output all agent events as JSON; prompt results follow the frame that settled them.
  	session.subscribe(event => {
  		sessionEvents.forward(event);
@@ -265,7 +285,7 @@
  		// Before the prompt-result and settle reports: a goal continuation decided at this
  		// agent_end is scheduled (and reported as pending) before either reads settlement.
  		goalController.observe(event);
-@@ -2002,6 +2115,7 @@
+@@ -2002,6 +2132,7 @@
  	});
  	await goalController.reconcile();
  	await goalController.settled();
@@ -273,7 +293,7 @@
  
  	// Discriminates a store failure from any other dispose rejection below.
  	let persistenceFailure: Error | undefined;
-@@ -2098,11 +2212,21 @@
+@@ -2098,11 +2229,21 @@
  	const dispatchOrderedUserInput = (
  		command: OrderedUserInput,
  		ticket: RpcPromptTicket | undefined,
@@ -297,7 +317,7 @@
  			if (!(await isCurrent())) return "cancelled";
  			let text = command.message;
  			let images = command.images;
-@@ -2116,12 +2240,24 @@
+@@ -2116,12 +2257,24 @@
  			}
  			if (!(await isCurrent())) return "cancelled";
  			if (!text.trim() && !images?.length) return "local";
@@ -324,7 +344,7 @@
  				return "admitted";
  			}
  			if (command.type === "prompt") {
-@@ -2132,7 +2268,8 @@
+@@ -2132,7 +2285,8 @@
  					message: text,
  					streamingBehavior: command.streamingBehavior,
  					results: promptResults,
@@ -334,7 +354,7 @@
  					extensionUserMessageTracker,
  					images,
  					isCurrent,
-@@ -2164,7 +2301,7 @@
+@@ -2164,7 +2318,7 @@
  								return state;
  							}
  						: undefined,
@@ -343,7 +363,7 @@
  					runCommandInBackground: task => {
  						backgroundedBuiltin = true;
  						shutdownCoordinator.track(task().finally(() => builtinCommandAborts.delete(builtinAbort)));
-@@ -2201,16 +2338,21 @@
+@@ -2201,16 +2355,21 @@
  				}
  			}
  			if (!(await isCurrent()) || !ticket) return "cancelled";
@@ -367,7 +387,7 @@
  				extensionUserMessageTracker,
  			});
  			return "admitted";
-@@ -2293,6 +2435,8 @@
+@@ -2293,6 +2452,8 @@
  			}
  
  			case "abort": {
@@ -376,7 +396,7 @@
  				goalController.stopForHostAbort();
  				abortBuiltinCommands("RPC command aborted by host");
  				await session.abort({ reason: USER_INTERRUPT_LABEL });
-@@ -2300,6 +2444,8 @@
+@@ -2300,6 +2461,8 @@
  			}
  
  			case "abort_and_restore_queue": {
@@ -385,7 +405,7 @@
  				// Mirrors the TUI Esc restore: withdraw queued user input (including input the run
  				// dequeued but never recorded) before aborting, so neither the aborted turn nor
  				// abort()'s stranded-queue drain can run it.
-@@ -2314,6 +2460,7 @@
+@@ -2314,6 +2477,7 @@
  			}
  
  			case "abort_and_deliver_queue": {
@@ -393,7 +413,7 @@
  				// The TUI's empty Enter. Ordered behind earlier input, so a message sent just
  				// before is queued by the time this runs and is the one the continuation takes.
  				const aborted = await inputGate.enqueue(async () => {
-@@ -2340,6 +2487,8 @@
+@@ -2340,6 +2504,8 @@
  			}
  
  			case "abort_and_prompt": {
@@ -402,7 +422,7 @@
  				goalController.stopForHostAbort();
  				abortBuiltinCommands("RPC command aborted by host");
  				await session.abort({ reason: USER_INTERRUPT_LABEL });
-@@ -2399,7 +2548,29 @@
+@@ -2399,7 +2565,29 @@
  				await goalController.beginSessionChange();
  				let result: RpcSessionChangeResult | undefined;
  				try {
@@ -432,7 +452,7 @@
  				} catch (err) {
  					// fork() refuses when work started while its transition awaited.
  					if (err instanceof SessionBusyError) return error(id, command.type, err.message, "session_busy");
-@@ -2516,6 +2687,98 @@
+@@ -2516,6 +2704,98 @@
  			// State
  			// =================================================================
  
@@ -531,17 +551,18 @@
  			case "get_state": {
  				// A goal exit triggered by the last turn restores tools asynchronously; report after it.
  				await goalController.settled();
-@@ -2560,6 +2823,9 @@
+@@ -2560,6 +2840,10 @@
  						examples: tool.examples,
  					})),
  					contextUsage: session.getContextUsage(),
 +					loop: loopController.state,
 +					planMode: planController.enabled,
 +					planPaused: planController.paused,
++					vibeMode: session.getVibeModeState()?.enabled === true,
  					goal: session.getGoalModeState() ?? null,
  				};
  				return success(id, "get_state", state);
-@@ -2588,7 +2854,24 @@
+@@ -2588,7 +2872,24 @@
  				return success(id, "set_slow_mode", { enabled: session.isSlowModeEnabled() });
  			}
  
@@ -566,7 +587,7 @@
  				try {
  					return success(id, "goal", await goalController.handle(command));
  				} catch (goalError) {
-@@ -2596,6 +2879,13 @@
+@@ -2596,6 +2897,59 @@
  				}
  			}
  
@@ -577,10 +598,56 @@
 +				return success(id, command.type, await planController.setEnabled(command.enabled));
 +			}
 +
++			case "set_vibe_mode": {
++				if (typeof command.enabled !== "boolean") {
++					return error(id, command.type, "Choose whether to enable vibe mode.");
++				}
++				if (planController.enabled || planController.paused) return error(id, command.type, "Exit plan mode first.");
++				const goalState = session.getGoalModeState();
++				if (goalState?.enabled || goalState?.goal?.status === "paused") {
++					return error(id, command.type, "Exit goal mode first.");
++				}
++				if (!isSessionSettled(session, goalTurnScheduled)) {
++					return error(id, command.type, "Wait for the session to settle.", "session_busy");
++				}
++				try {
++					if (command.enabled) {
++						if (!session.getVibeModeState()?.enabled) {
++							const parent = vibeParentSession();
++							const ownerScope = VibeSessionRegistry.global().ownerScope(parent);
++							VibeSessionRegistry.global().activateScope(ownerScope);
++							const previousTools = session.getEnabledToolNames();
++							const baseTools = ["read"];
++							if (session.hasBuiltInTool("todo")) baseTools.push("todo");
++							await session.activateVibeTools(baseTools);
++							vibePreviousTools = previousTools;
++							vibeOwnerScope = ownerScope;
++							session.setVibeModeState({ enabled: true });
++							if (session.isStreaming) await session.sendVibeModeContext({ deliverAs: "steer" });
++							session.sessionManager.appendModeChange("vibe", { previousTools });
++						}
++					} else if (session.getVibeModeState()?.enabled) {
++						const previousTools = vibePreviousTools ?? [];
++						const ownerScope = vibeOwnerScope;
++						await session.withQueueDrainPaused(async () => {
++							if (session.isStreaming) await session.abort();
++							await VibeSessionRegistry.global().killAll(vibeParentSession(), ownerScope);
++							await session.deactivateVibeTools(previousTools);
++							session.setVibeModeState(undefined);
++						});
++						vibePreviousTools = undefined;
++						vibeOwnerScope = undefined;
++					}
++					return success(id, command.type, { enabled: session.getVibeModeState()?.enabled === true });
++				} catch (vibeError) {
++					return error(id, command.type, vibeError instanceof Error ? vibeError.message : String(vibeError));
++				}
++			}
++
  			case "set_ask_dialog":
  				return setAskDialog(command);
  
-@@ -2932,7 +3222,9 @@
+@@ -2932,7 +3286,9 @@
  				// A resumed session's persisted subagents count toward its credits from the first call.
  				await session.hydratePersistedSubagents();
  				const stats = session.getSessionStats();
@@ -591,7 +658,7 @@
  			}
  
  			case "get_session_lease": {
-@@ -3178,6 +3470,16 @@
+@@ -3178,6 +3534,16 @@
  	};
  
  	const handleCommand = async (command: RpcCommand): Promise<RpcResponse> => {
@@ -608,7 +675,7 @@
  		if (!Object.hasOwn(SESSION_CHANGE_TYPES, command.type)) return handleCommandImpl(command);
  		return withSessionChange(() => handleCommandImpl(command));
  	};
-@@ -3224,6 +3526,8 @@
+@@ -3224,6 +3590,8 @@
  	heldFrames = undefined;
  	for (const parsed of held) inputDispatcher.dispatch(parsed);
  	await inputRead;
@@ -619,7 +686,7 @@
  	// first so active/queued commands can settle, then drain accepted work.
 --- a/packages/coding-agent/src/modes/rpc/rpc-types.ts
 +++ b/packages/coding-agent/src/modes/rpc/rpc-types.ts
-@@ -53,9 +53,11 @@
+@@ -53,9 +53,12 @@
  	| { id?: string; type: "negotiate_protocol"; protocolVersion: number }
  
  	// Prompting
@@ -629,12 +696,13 @@
 +	| { id?: string; type: "prompt"; message: string; images?: ImageContent[]; streamingBehavior?: "steer" | "followUp"; captureLoop?: boolean }
 +	| { id?: string; type: "loop"; op: "toggle" | "pause" | "disable"; args?: string; images?: ImageContent[] }
 +	| { id?: string; type: "set_plan_mode"; enabled: boolean }
++	| { id?: string; type: "set_vibe_mode"; enabled: boolean }
 +	| { id?: string; type: "steer"; message: string; images?: ImageContent[]; captureLoop?: boolean }
 +	| { id?: string; type: "follow_up"; message: string; images?: ImageContent[]; captureLoop?: boolean }
  	| { id?: string; type: "remove_queued_message"; message: string; queue: "steering" | "followUp" }
  	| { id?: string; type: "promote_queued_message"; message: string }
  	| { id?: string; type: "abort" }
-@@ -63,12 +65,17 @@
+@@ -63,12 +66,17 @@
  	| { id?: string; type: "abort_and_restore_queue" }
  	| { id?: string; type: "abort_and_deliver_queue" }
  	| { id?: string; type: "resume" }
@@ -653,7 +721,7 @@
  	| { id?: string; type: "set_fast_mode"; enabled: boolean }
  	| { id?: string; type: "set_slow_mode"; enabled: boolean }
  	| {
-@@ -140,7 +147,7 @@
+@@ -140,7 +148,7 @@
  	| { id?: string; type: "abort_bash" }
  
  	// Session
@@ -662,7 +730,7 @@
  	| { id?: string; type: "get_session_lease"; sessionIds: string[] }
  	| { id?: string; type: "export_html"; outputPath?: string }
  	| { id?: string; type: "switch_session"; sessionPath: string; provider?: string; modelId?: string }
-@@ -184,7 +191,51 @@
+@@ -184,7 +192,53 @@
  // RPC State
  // ============================================================================
  
@@ -711,10 +779,12 @@
 +	planMode?: boolean;
 +	/** A paused plan exited fully; re-enabling resumes it without re-entering tools. */
 +	planPaused?: boolean;
++	/** Vibe mode is active; the toolset is the worker-director set. */
++	vibeMode?: boolean;
  	model?: Model;
  	thinkingLevel: ThinkingLevel | undefined;
  	/** The user's thinking selector: `auto` while auto mode picks the effort. */
-@@ -401,6 +452,16 @@
+@@ -401,6 +455,17 @@
  	maxReassembledFrameBytes: number;
  	/** `bash` accepts `excludeFromContext`; older runtimes omit this capability. Require exactly `true`. */
  	supportsBashExcludeFromContext?: boolean;
@@ -725,13 +795,14 @@
 +	supportsGuidedGoal?: boolean;
 +	supportsLoop?: boolean;
 +	supportsPlanMode?: boolean;
++	supportsVibeMode?: boolean;
 +	supportsSessionDelete?: boolean;
 +	supportsSessionDiagnostics?: boolean;
 +	supportsResourceReload?: boolean;
  }
  
  export interface RpcChunkFrame {
-@@ -480,12 +541,17 @@
+@@ -480,12 +545,17 @@
  	  }
  	| { id?: string; type: "response"; command: "abort_and_deliver_queue"; success: true; data: { aborted: boolean } }
  	| { id?: string; type: "response"; command: "resume"; success: true }
@@ -750,16 +821,17 @@
  	| {
  			id?: string;
  			type: "response";
-@@ -495,6 +561,8 @@
+@@ -495,6 +565,9 @@
  	  }
  	| { id?: string; type: "response"; command: "set_slow_mode"; success: true; data: { enabled: boolean } }
  	| { id?: string; type: "response"; command: "goal"; success: true; data: RpcGoalResult }
 +	| { id?: string; type: "response"; command: "loop"; success: true; data: RpcLoopState }
 +	| { id?: string; type: "response"; command: "set_plan_mode"; success: true; data: { enabled: boolean } }
++	| { id?: string; type: "response"; command: "set_vibe_mode"; success: true; data: { enabled: boolean } }
  	| { id?: string; type: "response"; command: "set_ask_dialog"; success: true; data: { enabled: boolean } }
  	| {
  			id?: string;
-@@ -625,7 +693,7 @@
+@@ -625,7 +698,7 @@
  	| { id?: string; type: "response"; command: "abort_bash"; success: true }
  
  	// Session
@@ -768,14 +840,14 @@
  	| { id?: string; type: "response"; command: "get_session_lease"; success: true; data: SessionLeaseReport }
  	| { id?: string; type: "response"; command: "export_html"; success: true; data: { path: string } }
  	| { id?: string; type: "response"; command: "switch_session"; success: true; data: { cancelled: boolean } }
-@@ -841,7 +909,28 @@
+@@ -841,10 +914,31 @@
  			markableCount?: number;
  			timeout?: number;
  	  }
 -	| { type: "extension_ui_request"; id: string; method: "confirm"; title: string; message: string; timeout?: number }
-+	| {
-+			type: "extension_ui_request";
-+			id: string;
+ 	| {
+ 			type: "extension_ui_request";
+ 			id: string;
 +			method: "confirm";
 +			title: string;
 +			message: string;
@@ -795,10 +867,13 @@
 +				contextUsage?: ContextUsage;
 +			};
 +	  }
- 	| {
- 			type: "extension_ui_request";
- 			id: string;
-@@ -873,6 +962,19 @@
++	| {
++			type: "extension_ui_request";
++			id: string;
+ 			method: "input";
+ 			title: string;
+ 			placeholder?: string;
+@@ -873,6 +967,19 @@
  	| {
  			type: "extension_ui_request";
  			id: string;
@@ -1607,7 +1682,7 @@
  
  export const rpcCommands: readonly RpcCommandSpec[] = [
  	{
-@@ -41,12 +45,25 @@
+@@ -41,13 +45,26 @@
  	{
  		name: "prompt",
  		doc: "Submit a prompt; acknowledged once admitted, completed by its `prompt_result`.",
@@ -1623,7 +1698,7 @@
  	},
 -	{ name: "steer", doc: "Queue a steering message.", params: { message: "string", "images?": IMAGES } },
 -	{ name: "follow_up", doc: "Queue a follow-up message.", params: { message: "string", "images?": IMAGES } },
-+	{
+ 	{
 +		name: "steer",
 +		doc: "Queue a steering message.",
 +		params: { message: "string", "images?": IMAGES, "captureLoop?": CAPTURE_LOOP },
@@ -1633,9 +1708,10 @@
 +		doc: "Queue a follow-up message.",
 +		params: { message: "string", "images?": IMAGES, "captureLoop?": CAPTURE_LOOP },
 +	},
- 	{
++	{
  		name: "remove_queued_message",
  		doc: "Remove one pending queued message by its queue-chip text.",
+ 		params: { message: "string", queue: "QueuedMessageQueue" },
 @@ -82,9 +99,9 @@
  	},
  	{
@@ -1649,7 +1725,7 @@
  	},
  	{
  		name: "clear_context",
-@@ -114,11 +131,52 @@
+@@ -114,11 +131,58 @@
  	},
  	{
  		name: "goal",
@@ -1661,6 +1737,12 @@
  	{
 +		name: "set_plan_mode",
 +		doc: "Set protected plan mode. Requires ready.supportsPlanMode.",
++		params: { enabled: "boolean" },
++		result: { enabled: "boolean" },
++	},
++	{
++		name: "set_vibe_mode",
++		doc: "Set vibe mode, as the TUI's `/vibe` does: the session directs worker sessions with the reduced vibe toolset. Requires ready.supportsVibeMode.",
 +		params: { enabled: "boolean" },
 +		result: { enabled: "boolean" },
 +	},
@@ -1703,24 +1785,25 @@
  		name: "set_ask_dialog",
  		doc: "Opt in to `ask` UI requests; returns the applied setting.",
  		params: { enabled: "boolean" },
-@@ -310,7 +368,13 @@
+@@ -310,8 +374,14 @@
  	},
  	{ name: "abort_bash", doc: "Abort the running shell command." },
  
 -	{ name: "get_session_stats", doc: "Session statistics.", result: "SessionStats" },
-+	{
+ 	{
 +		name: "get_session_stats",
 +		doc: "Session statistics, optionally including the local session diagnostics shown by /session.",
 +		params: { "includeDiagnostics?": "boolean" },
 +		clientOmit: ["includeDiagnostics"],
 +		result: "SessionStats",
 +	},
- 	{
++	{
  		name: "get_session_lease",
  		doc: "Which of these sessions a running process (this one included) owns, probed without taking ownership. Ids in neither list are free; `unknown` could not be probed.",
+ 		params: { sessionIds: "string[]" },
 --- a/packages/coding-agent/src/modes/rpc/wire/frames.ts
 +++ b/packages/coding-agent/src/modes/rpc/wire/frames.ts
-@@ -19,6 +19,16 @@
+@@ -19,6 +19,17 @@
  				"boolean",
  				"`bash` accepts `excludeFromContext`; require exactly true before sending excluded commands.",
  			),
@@ -1731,13 +1814,14 @@
 +			"supportsGuidedGoal?": "boolean",
 +			"supportsLoop?": "boolean",
 +			"supportsPlanMode?": "boolean",
++			"supportsVibeMode?": "boolean",
 +			"supportsSessionDelete?": "boolean",
 +			"supportsSessionDiagnostics?": "boolean",
 +			"supportsResourceReload?": "boolean",
  		},
  		"First frame after startup; transport fields are absent on servers without protocol v2.",
  	),
-@@ -132,6 +142,14 @@
+@@ -132,6 +143,14 @@
  		"Full side-question record on every lifecycle change (started, complete, cancelled, error); the last one per id wins.",
  	),
  	CommandOutputEvent: doc({ type: "'command_output'", text: "string" }, "Output of a builtin slash command."),
@@ -1752,7 +1836,7 @@
  	SessionInfoUpdateEvent: doc(
  		{ type: "'session_info_update'", "title?": "string", sessionId: "string" },
  		"A builtin slash command changed the session title.",
-@@ -178,12 +196,33 @@
+@@ -178,12 +197,33 @@
  		),
  		"timeout?": "number.integer",
  	},
@@ -1786,7 +1870,7 @@
  		"timeout?": "number.integer",
  	},
  	InputUiRequest: {
-@@ -239,6 +278,24 @@
+@@ -239,6 +279,24 @@
  	},
  	SetTitleUiRequest: { type: UI, id: "string", method: "'setTitle'", title: "string" },
  	SetEditorTextUiRequest: { type: UI, id: "string", method: "'set_editor_text'", text: "string" },
@@ -1811,7 +1895,7 @@
  	OpenUrlUiRequest: {
  		type: UI,
  		id: "string",
-@@ -248,7 +305,7 @@
+@@ -248,7 +306,7 @@
  		"instructions?": "string",
  	},
  	ExtensionUiRequest: doc(
@@ -1833,17 +1917,18 @@
  	GoalStatus: "'active' | 'paused' | 'budget-limited' | 'complete' | 'dropped'",
  	SlashCommandSource: "'builtin' | 'skill' | 'extension' | 'custom' | 'mcp_prompt' | 'file'",
  	SubagentSubscriptionLevel: doc(
-@@ -153,6 +155,9 @@
+@@ -153,6 +155,10 @@
  		dumpTools: absentAs("ToolDescriptor[]", []),
  		"contextUsage?": "ContextUsage",
  		goal: absentAs(doc("GoalModeState | null", "Current goal mode; null when the session has no goal."), null),
 +		"loop?": "LoopState",
 +		"planMode?": "boolean",
 +		"planPaused?": doc("boolean", "A paused plan exited fully; re-enabling resumes it."),
++		"vibeMode?": doc("boolean", "Vibe mode is active; the toolset is the worker-director set."),
  	},
  
  	BashResult: {
-@@ -263,6 +268,7 @@
+@@ -263,6 +269,7 @@
  	ModelCycleResult: { model: "ModelInfo", "thinkingLevel?": "ThinkingLevel", isScoped: "boolean" },
  	ThinkingLevelCycleResult: { level: "Effort" },
  	CancellationResult: { cancelled: "boolean" },
@@ -1851,7 +1936,7 @@
  	OpenSessionResult: doc(
  		{ cancelled: "boolean", resumed: "boolean", sessionId: "string", "sessionFile?": "string" },
  		"`open_session` outcome; `resumed` is false when a fresh session was started.",
-@@ -321,6 +327,8 @@
+@@ -321,6 +328,8 @@
  			"Calls whose billing frame never arrived; positive makes `nano` a lower bound.",
  		),
  	},
@@ -1860,7 +1945,7 @@
  	SessionStats: {
  		"sessionFile?": "string",
  		sessionId: "string",
-@@ -337,6 +345,7 @@
+@@ -337,6 +346,7 @@
  		"routedModels?": "Record<string, number>",
  		"editRejections?": doc("Record<string, number>", "Failed edits by the engine's `errorKind`."),
  		"contextUsage?": "ContextUsage",
@@ -1902,7 +1987,7 @@
  				"params": "GoalParams",
  				"result": "GoalResult",
  				"nullable": false,
-@@ -208,6 +208,83 @@
+@@ -208,6 +208,94 @@
  				"clientOmit": []
  			},
  			{
@@ -1910,6 +1995,17 @@
 +				"doc": "Set protected plan mode. Requires ready.supportsPlanMode.",
 +				"params": "SetPlanModeParams",
 +				"result": "SetPlanModeResult",
++				"nullable": false,
++				"unwrap": null,
++				"timeoutMs": null,
++				"completion": null,
++				"clientOmit": []
++			},
++			{
++				"name": "set_vibe_mode",
++				"doc": "Set vibe mode, as the TUI's `/vibe` does: the session directs worker sessions with the reduced vibe toolset. Requires ready.supportsVibeMode.",
++				"params": "SetVibeModeParams",
++				"result": "SetVibeModeResult",
 +				"nullable": false,
 +				"unwrap": null,
 +				"timeoutMs": null,
@@ -1986,7 +2082,7 @@
  				"name": "set_ask_dialog",
  				"doc": "Opt in to `ask` UI requests; returns the applied setting.",
  				"params": "SetAskDialogParams",
-@@ -607,14 +684,16 @@
+@@ -607,14 +695,16 @@
  			},
  			{
  				"name": "get_session_stats",
@@ -2006,7 +2102,7 @@
  			},
  			{
  				"name": "get_session_lease",
-@@ -2360,12 +2439,38 @@
+@@ -2360,12 +2450,38 @@
  			"enum": [
  				"get",
  				"create",
@@ -2045,7 +2141,7 @@
  		"GoalStatus": {
  			"enum": [
  				"active",
-@@ -2832,6 +2937,16 @@
+@@ -2832,6 +2948,20 @@
  					],
  					"description": "Current goal mode; null when the session has no goal.",
  					"default": null
@@ -2059,10 +2155,14 @@
 +				"planPaused": {
 +					"type": "boolean",
 +					"description": "A paused plan exited fully; re-enabling resumes it."
++				},
++				"vibeMode": {
++					"type": "boolean",
++					"description": "Vibe mode is active; the toolset is the worker-director set."
  				}
  			},
  			"required": [
-@@ -3159,6 +3274,23 @@
+@@ -3159,6 +3289,23 @@
  				"cancelled"
  			]
  		},
@@ -2086,7 +2186,7 @@
  		"OpenSessionResult": {
  			"type": "object",
  			"properties": {
-@@ -3379,6 +3511,39 @@
+@@ -3379,6 +3526,39 @@
  				"unknownCalls"
  			]
  		},
@@ -2126,7 +2226,7 @@
  		"SessionStats": {
  			"type": "object",
  			"properties": {
-@@ -3436,6 +3601,12 @@
+@@ -3436,6 +3616,12 @@
  				},
  				"contextUsage": {
  					"$ref": "#/$defs/ContextUsage"
@@ -2139,7 +2239,7 @@
  				}
  			},
  			"required": [
-@@ -4811,6 +4982,36 @@
+@@ -4811,6 +4997,39 @@
  				"supportsBashExcludeFromContext": {
  					"type": "boolean",
  					"description": "`bash` accepts `excludeFromContext`; require exactly true before sending excluded commands."
@@ -2165,6 +2265,9 @@
 +				"supportsPlanMode": {
 +					"type": "boolean"
 +				},
++				"supportsVibeMode": {
++					"type": "boolean"
++				},
 +				"supportsSessionDelete": {
 +					"type": "boolean"
 +				},
@@ -2176,7 +2279,7 @@
  				}
  			},
  			"required": [
-@@ -5312,6 +5513,47 @@
+@@ -5312,6 +5531,47 @@
  			],
  			"description": "Output of a builtin slash command."
  		},
@@ -2224,7 +2327,7 @@
  		"SessionInfoUpdateEvent": {
  			"type": "object",
  			"properties": {
-@@ -5498,6 +5740,75 @@
+@@ -5498,6 +5758,75 @@
  				"options"
  			]
  		},
@@ -2300,7 +2403,7 @@
  		"ConfirmUiRequest": {
  			"type": "object",
  			"properties": {
-@@ -5516,6 +5827,12 @@
+@@ -5516,6 +5845,12 @@
  				"message": {
  					"type": "string"
  				},
@@ -2313,7 +2416,7 @@
  				"timeout": {
  					"type": "integer"
  				}
-@@ -5800,6 +6117,82 @@
+@@ -5800,6 +6135,82 @@
  				"text"
  			]
  		},
@@ -2396,7 +2499,7 @@
  		"OpenUrlUiRequest": {
  			"type": "object",
  			"properties": {
-@@ -5870,6 +6263,9 @@
+@@ -5870,6 +6281,9 @@
  				},
  				{
  					"$ref": "#/$defs/OpenUrlUiRequest"
@@ -2406,7 +2509,7 @@
  				}
  			],
  			"description": "Extension UI request, discriminated by `method`."
-@@ -6428,6 +6824,12 @@
+@@ -6428,6 +6842,12 @@
  					"$ref": "#/$defs/CommandOutputEvent"
  				},
  				{
@@ -2419,7 +2522,7 @@
  					"$ref": "#/$defs/SessionInfoUpdateEvent"
  				},
  				{
-@@ -6493,6 +6895,10 @@
+@@ -6493,6 +6913,10 @@
  				},
  				"streamingBehavior": {
  					"$ref": "#/$defs/StreamingBehavior"
@@ -2430,7 +2533,7 @@
  				}
  			},
  			"required": [
-@@ -6511,6 +6917,10 @@
+@@ -6511,6 +6935,10 @@
  						"$ref": "#/$defs/ImageContent"
  					},
  					"description": "Images attached to the message."
@@ -2441,7 +2544,7 @@
  				}
  			},
  			"required": [
-@@ -6529,6 +6939,10 @@
+@@ -6529,6 +6957,10 @@
  						"$ref": "#/$defs/ImageContent"
  					},
  					"description": "Images attached to the message."
@@ -2452,7 +2555,7 @@
  				}
  			},
  			"required": [
-@@ -6595,6 +7009,9 @@
+@@ -6595,6 +7027,9 @@
  			"properties": {
  				"parentSession": {
  					"type": "string"
@@ -2462,7 +2565,7 @@
  				}
  			}
  		},
-@@ -6676,6 +7093,174 @@
+@@ -6676,6 +7111,196 @@
  				"op"
  			]
  		},
@@ -2478,6 +2581,28 @@
 +			]
 +		},
 +		"SetPlanModeResult": {
++			"type": "object",
++			"properties": {
++				"enabled": {
++					"type": "boolean"
++				}
++			},
++			"required": [
++				"enabled"
++			]
++		},
++		"SetVibeModeParams": {
++			"type": "object",
++			"properties": {
++				"enabled": {
++					"type": "boolean"
++				}
++			},
++			"required": [
++				"enabled"
++			]
++		},
++		"SetVibeModeResult": {
 +			"type": "object",
 +			"properties": {
 +				"enabled": {
@@ -2637,7 +2762,7 @@
  		"SetAskDialogParams": {
  			"type": "object",
  			"properties": {
-@@ -7209,6 +7794,14 @@
+@@ -7209,6 +7834,14 @@
  				"command"
  			]
  		},
@@ -2654,23 +2779,24 @@
  			"properties": {
 --- a/packages/coding-agent/src/modes/rpc/wire/rpc-wire.generated.ts
 +++ b/packages/coding-agent/src/modes/rpc/wire/rpc-wire.generated.ts
-@@ -396,7 +396,14 @@
+@@ -396,8 +396,15 @@
  
  export type TodoStatus = "pending" | "in_progress" | "completed" | "abandoned";
  
 -export type GoalOp = "get" | "create" | "resume" | "pause" | "drop";
 +export type GoalOp = "get" | "create" | "guide" | "replace" | "budget" | "resume" | "pause" | "drop";
-+
+ 
 +export type LoopStatus = "disabled" | "waiting" | "running" | "paused";
 +
 +export interface LoopState {
 +	status: LoopStatus;
 +	limit?: string;
 +}
- 
++
  export type GoalStatus = "active" | "paused" | "budget-limited" | "complete" | "dropped";
  
-@@ -533,6 +540,10 @@
+ export type SlashCommandSource = "builtin" | "skill" | "extension" | "custom" | "mcp_prompt" | "file";
+@@ -533,6 +540,12 @@
  	contextUsage?: ContextUsage;
  	/** Current goal mode; null when the session has no goal. */
  	goal?: GoalModeState | null;
@@ -2678,10 +2804,12 @@
 +	planMode?: boolean;
 +	/** A paused plan exited fully; re-enabling resumes it. */
 +	planPaused?: boolean;
++	/** Vibe mode is active; the toolset is the worker-director set. */
++	vibeMode?: boolean;
  }
  
  export interface BashResult {
-@@ -650,6 +661,12 @@
+@@ -650,6 +663,12 @@
  	cancelled: boolean;
  }
  
@@ -2694,7 +2822,7 @@
  /** `open_session` outcome; `resumed` is false when a fresh session was started. */
  export interface OpenSessionResult {
  	cancelled: boolean;
-@@ -726,6 +743,16 @@
+@@ -726,6 +745,16 @@
  	unknownCalls: number;
  }
  
@@ -2711,7 +2839,7 @@
  export interface SessionStats {
  	sessionId: string;
  	userMessages: number;
-@@ -744,6 +771,7 @@
+@@ -744,6 +773,7 @@
  	/** Failed edits by the engine's `errorKind`. */
  	editRejections?: Record<string, number>;
  	contextUsage?: ContextUsage;
@@ -2719,7 +2847,7 @@
  }
  
  export interface MessagesPage {
-@@ -1153,6 +1181,16 @@
+@@ -1153,6 +1183,17 @@
  	maxReassembledFrameBytes?: number;
  	/** `bash` accepts `excludeFromContext`; require exactly true before sending excluded commands. */
  	supportsBashExcludeFromContext?: boolean;
@@ -2730,13 +2858,14 @@
 +	supportsGuidedGoal?: boolean;
 +	supportsLoop?: boolean;
 +	supportsPlanMode?: boolean;
++	supportsVibeMode?: boolean;
 +	supportsSessionDelete?: boolean;
 +	supportsSessionDiagnostics?: boolean;
 +	supportsResourceReload?: boolean;
  }
  
  export type PromptStatus = "completed" | "aborted" | "error";
-@@ -1321,6 +1359,21 @@
+@@ -1321,6 +1362,21 @@
  	text: string;
  }
  
@@ -2758,7 +2887,7 @@
  /** A builtin slash command changed the session title. */
  export interface SessionInfoUpdateEvent {
  	type: "session_info_update";
-@@ -1384,12 +1437,38 @@
+@@ -1384,12 +1440,38 @@
  	timeout?: number;
  }
  
@@ -2797,7 +2926,7 @@
  	timeout?: number;
  }
  
-@@ -1477,6 +1556,29 @@
+@@ -1477,6 +1559,29 @@
  	text: string;
  }
  
@@ -2827,7 +2956,7 @@
  export interface OpenUrlUiRequest {
  	type: "extension_ui_request";
  	id: string;
-@@ -1488,7 +1590,7 @@
+@@ -1488,7 +1593,7 @@
  }
  
  /** Extension UI request, discriminated by `method`. */
@@ -2836,7 +2965,7 @@
  
  /** Answer to one `ui.askDialog` question: exact option labels, plus optional free text. */
  export interface AskAnswer {
-@@ -1646,7 +1748,7 @@
+@@ -1646,7 +1751,7 @@
  }
  
  /** Unsolicited outbound frame (everything except responses and host tool/URI requests), discriminated by `type`. */
@@ -2845,7 +2974,7 @@
  
  /** Any frame the server writes to stdout (after reassembling `rpc_chunk` sequences), discriminated by `type`. */
  export type RpcServerFrame = RpcResponse | RpcHostRequest | RpcNotification;
-@@ -1664,18 +1766,24 @@
+@@ -1664,18 +1769,24 @@
  	/** Images attached to the message. */
  	images?: ImageContent[];
  	streamingBehavior?: StreamingBehavior;
@@ -2870,7 +2999,7 @@
  }
  
  export interface RemoveQueuedMessageParams {
-@@ -1699,6 +1807,7 @@
+@@ -1699,6 +1810,7 @@
  
  export interface NewSessionParams {
  	parentSession?: string;
@@ -2878,7 +3007,7 @@
  }
  
  export interface ClearContextResult {
-@@ -1729,6 +1838,58 @@
+@@ -1729,6 +1841,66 @@
  	token_budget?: number;
  }
  
@@ -2887,6 +3016,14 @@
 +}
 +
 +export interface SetPlanModeResult {
++	enabled: boolean;
++}
++
++export interface SetVibeModeParams {
++	enabled: boolean;
++}
++
++export interface SetVibeModeResult {
 +	enabled: boolean;
 +}
 +
@@ -2937,7 +3074,7 @@
  export interface SetAskDialogParams {
  	enabled: boolean;
  }
-@@ -1912,6 +2073,10 @@
+@@ -1912,6 +2084,10 @@
  	excludeFromContext?: boolean;
  }
  
@@ -2948,7 +3085,7 @@
  export interface GetSessionLeaseParams {
  	sessionIds: string[];
  }
-@@ -2061,13 +2226,20 @@
+@@ -2061,13 +2237,21 @@
  	abort_and_restore_queue: { params: undefined; result: AbortAndRestoreQueueResult };
  	abort_and_deliver_queue: { params: undefined; result: AbortAndDeliverQueueResult };
  	resume: { params: undefined; result: undefined };
@@ -2961,6 +3098,7 @@
  	set_slow_mode: { params: SetSlowModeParams; result: SetSlowModeResult };
  	goal: { params: GoalParams; result: GoalResult };
 +	set_plan_mode: { params: SetPlanModeParams; result: SetPlanModeResult };
++	set_vibe_mode: { params: SetVibeModeParams; result: SetVibeModeResult };
 +	loop: { params: LoopParams; result: LoopState };
 +	reload_resources: { params: undefined; result: ReloadResourcesResult };
 +	mcp_reload: { params: undefined; result: McpReloadResult };
@@ -2970,7 +3108,7 @@
  	set_ask_dialog: { params: SetAskDialogParams; result: SetAskDialogResult };
  	get_available_commands: { params: undefined; result: GetAvailableCommandsResult };
  	get_entries: { params: GetEntriesParams; result: SessionEntries };
-@@ -2104,7 +2276,7 @@
+@@ -2104,7 +2288,7 @@
  	abort_retry: { params: undefined; result: undefined };
  	bash: { params: BashParams; result: BashResult };
  	abort_bash: { params: undefined; result: undefined };
@@ -3088,7 +3226,7 @@
  type GoalStatus string
  
  const (
-@@ -2577,7 +2623,11 @@
+@@ -2577,7 +2623,13 @@
  	DumpTools    []ToolDescriptor `json:"dumpTools"`
  	ContextUsage *ContextUsage    `json:"contextUsage,omitempty"`
  	// Current goal mode; null when the session has no goal.
@@ -3098,20 +3236,23 @@
 +	PlanMode *bool          `json:"planMode,omitempty"`
 +	// A paused plan exited fully; re-enabling resumes it.
 +	PlanPaused *bool `json:"planPaused,omitempty"`
++	// Vibe mode is active; the toolset is the worker-director set.
++	VibeMode *bool `json:"vibeMode,omitempty"`
  }
  
  func (v *SessionState) UnmarshalJSON(data []byte) error {
-@@ -2618,6 +2668,9 @@
+@@ -2618,6 +2670,10 @@
  	d.defaulted("dumpTools", &out.DumpTools, `[]`)
  	d.optional("contextUsage", &out.ContextUsage)
  	d.defaulted("goal", &out.Goal, `null`)
 +	d.optional("loop", &out.Loop)
 +	d.optional("planMode", &out.PlanMode)
 +	d.optional("planPaused", &out.PlanPaused)
++	d.optional("vibeMode", &out.VibeMode)
  	if d.err != nil {
  		return d.err
  	}
-@@ -2952,6 +3005,29 @@
+@@ -2952,6 +3008,29 @@
  	return nil
  }
  
@@ -3141,7 +3282,7 @@
  // `open_session` outcome; `resumed` is false when a fresh session was started.
  type OpenSessionResult struct {
  	Cancelled   bool    `json:"cancelled"`
-@@ -3214,6 +3290,48 @@
+@@ -3214,6 +3293,48 @@
  	return nil
  }
  
@@ -3190,7 +3331,7 @@
  type SessionStats struct {
  	SessionID         string          `json:"sessionId"`
  	UserMessages      int64           `json:"userMessages"`
-@@ -3230,8 +3348,9 @@
+@@ -3230,8 +3351,9 @@
  	Aiu          *SessionAiu        `json:"aiu,omitempty"`
  	RoutedModels map[string]float64 `json:"routedModels,omitempty"`
  	// Failed edits by the engine's `errorKind`.
@@ -3202,7 +3343,7 @@
  }
  
  func (v *SessionStats) UnmarshalJSON(data []byte) error {
-@@ -3256,6 +3375,7 @@
+@@ -3256,6 +3378,7 @@
  	d.optional("routedModels", &out.RoutedModels)
  	d.optional("editRejections", &out.EditRejections)
  	d.optional("contextUsage", &out.ContextUsage)
@@ -3210,7 +3351,7 @@
  	if d.err != nil {
  		return d.err
  	}
-@@ -4966,6 +5086,16 @@
+@@ -4966,6 +5089,17 @@
  	MaxReassembledFrameBytes  *int64  `json:"maxReassembledFrameBytes,omitempty"`
  	// `bash` accepts `excludeFromContext`; require exactly true before sending excluded commands.
  	SupportsBashExcludeFromContext *bool `json:"supportsBashExcludeFromContext,omitempty"`
@@ -3221,13 +3362,14 @@
 +	SupportsGuidedGoal             *bool `json:"supportsGuidedGoal,omitempty"`
 +	SupportsLoop                   *bool `json:"supportsLoop,omitempty"`
 +	SupportsPlanMode               *bool `json:"supportsPlanMode,omitempty"`
++	SupportsVibeMode               *bool `json:"supportsVibeMode,omitempty"`
 +	SupportsSessionDelete          *bool `json:"supportsSessionDelete,omitempty"`
 +	SupportsSessionDiagnostics     *bool `json:"supportsSessionDiagnostics,omitempty"`
 +	SupportsResourceReload         *bool `json:"supportsResourceReload,omitempty"`
  }
  
  func (v *ReadyEvent) UnmarshalJSON(data []byte) error {
-@@ -4981,6 +5111,16 @@
+@@ -4981,6 +5115,17 @@
  	d.optional("maxFrameBytes", &out.MaxFrameBytes)
  	d.optional("maxReassembledFrameBytes", &out.MaxReassembledFrameBytes)
  	d.optional("supportsBashExcludeFromContext", &out.SupportsBashExcludeFromContext)
@@ -3238,13 +3380,14 @@
 +	d.optional("supportsGuidedGoal", &out.SupportsGuidedGoal)
 +	d.optional("supportsLoop", &out.SupportsLoop)
 +	d.optional("supportsPlanMode", &out.SupportsPlanMode)
++	d.optional("supportsVibeMode", &out.SupportsVibeMode)
 +	d.optional("supportsSessionDelete", &out.SupportsSessionDelete)
 +	d.optional("supportsSessionDiagnostics", &out.SupportsSessionDiagnostics)
 +	d.optional("supportsResourceReload", &out.SupportsResourceReload)
  	if d.err != nil {
  		return d.err
  	}
-@@ -5713,6 +5853,64 @@
+@@ -5713,6 +5858,64 @@
  	return encodeObject(plain(v), `"type":"command_output"`, nil)
  }
  
@@ -3309,7 +3452,7 @@
  // A builtin slash command changed the session title.
  type SessionInfoUpdateEvent struct {
  	SessionID string  `json:"sessionId"`
-@@ -5966,11 +6164,80 @@
+@@ -5966,11 +6169,80 @@
  	return unknownValue("SelectUiRequestSelectionMarker", s)
  }
  
@@ -3394,7 +3537,7 @@
  }
  
  func (v *ConfirmUiRequest) UnmarshalJSON(data []byte) error {
-@@ -5985,6 +6252,8 @@
+@@ -5985,6 +6257,8 @@
  	d.constant("method", "confirm")
  	d.required("title", &out.Title)
  	d.required("message", &out.Message)
@@ -3403,7 +3546,7 @@
  	d.optional("timeout", &out.Timeout)
  	if d.err != nil {
  		return d.err
-@@ -6303,6 +6572,96 @@
+@@ -6303,6 +6577,96 @@
  	return encodeObject(plain(v), `"type":"extension_ui_request","method":"set_editor_text"`, nil)
  }
  
@@ -3500,7 +3643,7 @@
  type OpenUrlUiRequest struct {
  	ID  string `json:"id"`
  	URL string `json:"url"`
-@@ -6360,6 +6719,7 @@
+@@ -6360,6 +6724,7 @@
  func (SetTitleUiRequest) isExtensionUiRequest()      {}
  func (SetEditorTextUiRequest) isExtensionUiRequest() {}
  func (OpenUrlUiRequest) isExtensionUiRequest()       {}
@@ -3508,7 +3651,7 @@
  
  func (v ExtensionUiRequest) MarshalJSON() ([]byte, error) {
  	return encodeVariant("ExtensionUiRequest", v.Value)
-@@ -6402,6 +6762,8 @@
+@@ -6402,6 +6767,8 @@
  		value, err = decodeVariant[SetEditorTextUiRequest](raw)
  	case "open_url":
  		value, err = decodeVariant[OpenUrlUiRequest](raw)
@@ -3517,7 +3660,7 @@
  	default:
  		return unknownValue("ExtensionUiRequest.method", tag)
  	}
-@@ -7101,6 +7463,8 @@
+@@ -7101,6 +7468,8 @@
  func (BtwDeltaEvent) isRpcNotification()                {}
  func (BtwRecordEvent) isRpcNotification()               {}
  func (CommandOutputEvent) isRpcNotification()           {}
@@ -3526,7 +3669,7 @@
  func (SessionInfoUpdateEvent) isRpcNotification()       {}
  func (ConfigUpdateEvent) isRpcNotification()            {}
  func (RpcFrameErrorEvent) isRpcNotification()           {}
-@@ -7189,6 +7553,10 @@
+@@ -7189,6 +7558,10 @@
  		value, err = decodeVariant[BtwRecordEvent](raw)
  	case "command_output":
  		value, err = decodeVariant[CommandOutputEvent](raw)
@@ -3537,7 +3680,7 @@
  	case "session_info_update":
  		value, err = decodeVariant[SessionInfoUpdateEvent](raw)
  	case "config_update":
-@@ -7306,6 +7674,8 @@
+@@ -7306,6 +7679,8 @@
  func (BtwDeltaEvent) isRpcServerFrame()                {}
  func (BtwRecordEvent) isRpcServerFrame()               {}
  func (CommandOutputEvent) isRpcServerFrame()           {}
@@ -3546,7 +3689,7 @@
  func (SessionInfoUpdateEvent) isRpcServerFrame()       {}
  func (ConfigUpdateEvent) isRpcServerFrame()            {}
  func (RpcFrameErrorEvent) isRpcServerFrame()           {}
-@@ -7404,6 +7774,10 @@
+@@ -7404,6 +7779,10 @@
  		value, err = decodeVariant[BtwRecordEvent](raw)
  	case "command_output":
  		value, err = decodeVariant[CommandOutputEvent](raw)
@@ -3557,7 +3700,7 @@
  	case "session_info_update":
  		value, err = decodeVariant[SessionInfoUpdateEvent](raw)
  	case "config_update":
-@@ -7562,6 +7936,130 @@
+@@ -7562,6 +7941,149 @@
  	return nil
  }
  
@@ -3572,6 +3715,25 @@
 +func (v *SetPlanModeResult) decodeFrom(raw map[string]json.RawMessage) error {
 +	var out SetPlanModeResult
 +	d := fieldDecoder{raw: raw, owner: "SetPlanModeResult"}
++	d.required("enabled", &out.Enabled)
++	if d.err != nil {
++		return d.err
++	}
++	*v = out
++	return nil
++}
++
++type SetVibeModeResult struct {
++	Enabled bool `json:"enabled"`
++}
++
++func (v *SetVibeModeResult) UnmarshalJSON(data []byte) error {
++	return decodeWith(data, "SetVibeModeResult", v.decodeFrom)
++}
++
++func (v *SetVibeModeResult) decodeFrom(raw map[string]json.RawMessage) error {
++	var out SetVibeModeResult
++	d := fieldDecoder{raw: raw, owner: "SetVibeModeResult"}
 +	d.required("enabled", &out.Enabled)
 +	if d.err != nil {
 +		return d.err
@@ -3688,7 +3850,7 @@
  type SetAskDialogResult struct {
  	Enabled bool `json:"enabled"`
  }
-@@ -8139,6 +8637,8 @@
+@@ -8139,6 +8661,8 @@
  	// Images attached to the message.
  	Images            []ImageContent     `json:"images,omitempty"`
  	StreamingBehavior *StreamingBehavior `json:"streamingBehavior,omitempty"`
@@ -3697,7 +3859,7 @@
  }
  
  // Prompt sends "prompt": Submit a prompt; acknowledged once admitted, completed by its `prompt_result`.
-@@ -8154,6 +8654,8 @@
+@@ -8154,6 +8678,8 @@
  	Message string `json:"message"`
  	// Images attached to the message.
  	Images []ImageContent `json:"images,omitempty"`
@@ -3706,7 +3868,7 @@
  }
  
  // Steer sends "steer": Queue a steering message.
-@@ -8166,6 +8668,8 @@
+@@ -8166,6 +8692,8 @@
  	Message string `json:"message"`
  	// Images attached to the message.
  	Images []ImageContent `json:"images,omitempty"`
@@ -3715,7 +3877,7 @@
  }
  
  // FollowUp sends "follow_up": Queue a follow-up message.
-@@ -8237,12 +8741,13 @@
+@@ -8237,12 +8765,13 @@
  
  // NewSessionCommand holds the parameters of "new_session".
  type NewSessionCommand struct {
@@ -3733,7 +3895,7 @@
  	err := c.call(ctx, "new_session", p, 0, &out)
  	return out, err
  }
-@@ -8306,13 +8811,111 @@
+@@ -8306,13 +8835,123 @@
  	TokenBudget *int64  `json:"token_budget,omitempty"`
  }
  
@@ -3754,6 +3916,18 @@
 +func (c Commands) SetPlanMode(ctx context.Context, p SetPlanModeCommand) (SetPlanModeResult, error) {
 +	var out SetPlanModeResult
 +	err := c.call(ctx, "set_plan_mode", p, 0, &out)
++	return out, err
++}
++
++// SetVibeModeCommand holds the parameters of "set_vibe_mode".
++type SetVibeModeCommand struct {
++	Enabled bool `json:"enabled"`
++}
++
++// SetVibeMode sends "set_vibe_mode": Set vibe mode, as the TUI's `/vibe` does: the session directs worker sessions with the reduced vibe toolset. Requires ready.supportsVibeMode.
++func (c Commands) SetVibeMode(ctx context.Context, p SetVibeModeCommand) (SetVibeModeResult, error) {
++	var out SetVibeModeResult
++	err := c.call(ctx, "set_vibe_mode", p, 0, &out)
 +	return out, err
 +}
 +
@@ -3846,7 +4020,7 @@
  // SetAskDialogCommand holds the parameters of "set_ask_dialog".
  type SetAskDialogCommand struct {
  	Enabled bool `json:"enabled"`
-@@ -8684,7 +9287,7 @@
+@@ -8684,7 +9323,7 @@
  	return c.call(ctx, "abort_bash", nil, 0, nil)
  }
  
@@ -3918,7 +4092,7 @@
  pub enum GoalStatus {
  	#[serde(rename = "active")]
  	Active,
-@@ -3181,6 +3221,13 @@
+@@ -3181,6 +3221,16 @@
  	/// Current goal mode; null when the session has no goal.
  	#[serde(default = "default_session_state_goal")]
  	pub goal: Option<GoalModeState>,
@@ -3929,10 +4103,13 @@
 +	/// A paused plan exited fully; re-enabling resumes it.
 +	#[serde(rename = "planPaused", default, skip_serializing_if = "Option::is_none")]
 +	pub plan_paused: Option<bool>,
++	/// Vibe mode is active; the toolset is the worker-director set.
++	#[serde(rename = "vibeMode", default, skip_serializing_if = "Option::is_none")]
++	pub vibe_mode: Option<bool>,
  }
  
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-@@ -3346,6 +3393,15 @@
+@@ -3346,6 +3396,15 @@
  	pub cancelled: bool,
  }
  
@@ -3948,7 +4125,7 @@
  /// `open_session` outcome; `resumed` is false when a fresh session was started.
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
  pub struct OpenSessionResult {
-@@ -3451,6 +3507,18 @@
+@@ -3451,6 +3510,18 @@
  }
  
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3967,7 +4144,7 @@
  pub struct SessionStats {
  	#[serde(rename = "sessionId")]
  	pub session_id: String,
-@@ -3482,6 +3550,8 @@
+@@ -3482,6 +3553,8 @@
  	pub edit_rejections: Option<BTreeMap<String, f64>>,
  	#[serde(rename = "contextUsage", default, skip_serializing_if = "Option::is_none")]
  	pub context_usage: Option<ContextUsage>,
@@ -3976,7 +4153,7 @@
  }
  
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-@@ -4276,6 +4346,26 @@
+@@ -4276,6 +4349,28 @@
  	/// `bash` accepts `excludeFromContext`; require exactly true before sending excluded commands.
  	#[serde(rename = "supportsBashExcludeFromContext", default, skip_serializing_if = "Option::is_none")]
  	pub supports_bash_exclude_from_context: Option<bool>,
@@ -3994,6 +4171,8 @@
 +	pub supports_loop: Option<bool>,
 +	#[serde(rename = "supportsPlanMode", default, skip_serializing_if = "Option::is_none")]
 +	pub supports_plan_mode: Option<bool>,
++	#[serde(rename = "supportsVibeMode", default, skip_serializing_if = "Option::is_none")]
++	pub supports_vibe_mode: Option<bool>,
 +	#[serde(rename = "supportsSessionDelete", default, skip_serializing_if = "Option::is_none")]
 +	pub supports_session_delete: Option<bool>,
 +	#[serde(rename = "supportsSessionDiagnostics", default, skip_serializing_if = "Option::is_none")]
@@ -4003,7 +4182,7 @@
  }
  
  #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-@@ -4557,6 +4647,24 @@
+@@ -4557,6 +4652,24 @@
  	pub text: String,
  }
  
@@ -4028,7 +4207,7 @@
  /// A builtin slash command changed the session title.
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
  pub struct SessionInfoUpdateEvent {
-@@ -4687,10 +4795,52 @@
+@@ -4687,10 +4800,52 @@
  }
  
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4081,7 +4260,7 @@
  	#[serde(default, skip_serializing_if = "Option::is_none")]
  	pub timeout: Option<i64>,
  }
-@@ -4784,6 +4934,35 @@
+@@ -4784,6 +4939,35 @@
  }
  
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4117,7 +4296,7 @@
  pub struct OpenUrlUiRequest {
  	pub id: String,
  	pub url: String,
-@@ -4813,6 +4992,7 @@
+@@ -4813,6 +4997,7 @@
  	SetTitle(SetTitleUiRequest),
  	SetEditorText(SetEditorTextUiRequest),
  	OpenUrl(OpenUrlUiRequest),
@@ -4125,7 +4304,7 @@
  }
  
  impl ExtensionUiRequest {
-@@ -4832,6 +5012,7 @@
+@@ -4832,6 +5017,7 @@
  			Some("setTitle") => |value| serde_json::from_value(value).map(Self::SetTitle),
  			Some("set_editor_text") => |value| serde_json::from_value(value).map(Self::SetEditorText),
  			Some("open_url") => |value| serde_json::from_value(value).map(Self::OpenUrl),
@@ -4133,7 +4312,7 @@
  			other => {
  				return Err(serde_json::Error::custom(format!("unknown ExtensionUiRequest method {other:?}")));
  			}
-@@ -4856,6 +5037,7 @@
+@@ -4856,6 +5042,7 @@
  			Self::SetTitle(member) => serialize_tagged(member, &[("type", "extension_ui_request"), ("method", "setTitle")], serializer),
  			Self::SetEditorText(member) => serialize_tagged(member, &[("type", "extension_ui_request"), ("method", "set_editor_text")], serializer),
  			Self::OpenUrl(member) => serialize_tagged(member, &[("type", "extension_ui_request"), ("method", "open_url")], serializer),
@@ -4141,7 +4320,7 @@
  		}
  	}
  }
-@@ -5261,6 +5443,10 @@
+@@ -5261,6 +5448,10 @@
  	BtwRecord(BtwRecordEvent),
  	/// Output of a builtin slash command.
  	CommandOutput(CommandOutputEvent),
@@ -4152,7 +4331,7 @@
  	/// A builtin slash command changed the session title.
  	SessionInfoUpdate(SessionInfoUpdateEvent),
  	/// A builtin slash command changed the model configuration.
-@@ -5296,6 +5482,8 @@
+@@ -5296,6 +5487,8 @@
  			Some("btw_delta") => |value| serde_json::from_value(value).map(Self::BtwDelta),
  			Some("btw_record") => |value| serde_json::from_value(value).map(Self::BtwRecord),
  			Some("command_output") => |value| serde_json::from_value(value).map(Self::CommandOutput),
@@ -4161,7 +4340,7 @@
  			Some("session_info_update") => |value| serde_json::from_value(value).map(Self::SessionInfoUpdate),
  			Some("config_update") => |value| serde_json::from_value(value).map(Self::ConfigUpdate),
  			Some("rpc_frame_error") => |value| serde_json::from_value(value).map(Self::RpcFrameError),
-@@ -5328,6 +5516,8 @@
+@@ -5328,6 +5521,8 @@
  			Self::BtwDelta(member) => serialize_tagged(member, &[("type", "btw_delta")], serializer),
  			Self::BtwRecord(member) => serialize_tagged(member, &[("type", "btw_record")], serializer),
  			Self::CommandOutput(member) => serialize_tagged(member, &[("type", "command_output")], serializer),
@@ -4170,7 +4349,7 @@
  			Self::SessionInfoUpdate(member) => serialize_tagged(member, &[("type", "session_info_update")], serializer),
  			Self::ConfigUpdate(member) => serialize_tagged(member, &[("type", "config_update")], serializer),
  			Self::RpcFrameError(member) => serialize_tagged(member, &[("type", "rpc_frame_error")], serializer),
-@@ -5362,7 +5552,7 @@
+@@ -5362,7 +5557,7 @@
  		let decode: fn(Value) -> Result<Self, serde_json::Error> = match value.get("type").and_then(Value::as_str) {
  			Some("response") => |value| serde_json::from_value(value).map(Self::Response),
  			Some("host_tool_call" | "host_tool_cancel" | "host_uri_request" | "host_uri_cancel") => |value| serde_json::from_value(value).map(Self::RpcHostRequest),
@@ -4179,7 +4358,7 @@
  			_ => |value| Ok(Self::Unknown(value)),
  		};
  		decode(value)
-@@ -5406,6 +5596,9 @@
+@@ -5406,6 +5601,9 @@
  	pub images: Option<Vec<ImageContent>>,
  	#[serde(rename = "streamingBehavior", default, skip_serializing_if = "Option::is_none")]
  	pub streaming_behavior: Option<StreamingBehavior>,
@@ -4189,7 +4368,7 @@
  }
  
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-@@ -5414,6 +5607,9 @@
+@@ -5414,6 +5612,9 @@
  	/// Images attached to the message.
  	#[serde(default, skip_serializing_if = "Option::is_none")]
  	pub images: Option<Vec<ImageContent>>,
@@ -4199,7 +4378,7 @@
  }
  
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-@@ -5422,6 +5618,9 @@
+@@ -5422,6 +5623,9 @@
  	/// Images attached to the message.
  	#[serde(default, skip_serializing_if = "Option::is_none")]
  	pub images: Option<Vec<ImageContent>>,
@@ -4209,7 +4388,7 @@
  }
  
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-@@ -5452,6 +5651,8 @@
+@@ -5452,6 +5656,8 @@
  pub struct NewSessionParams {
  	#[serde(rename = "parentSession", default, skip_serializing_if = "Option::is_none")]
  	pub parent_session: Option<String>,
@@ -4218,7 +4397,7 @@
  }
  
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-@@ -5495,6 +5696,71 @@
+@@ -5495,6 +5701,81 @@
  }
  
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4228,6 +4407,16 @@
 +
 +#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 +pub struct SetPlanModeResult {
++	pub enabled: bool,
++}
++
++#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
++pub struct SetVibeModeParams {
++	pub enabled: bool,
++}
++
++#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
++pub struct SetVibeModeResult {
 +	pub enabled: bool,
 +}
 +
@@ -4290,7 +4479,7 @@
  pub struct SetAskDialogParams {
  	pub enabled: bool,
  }
-@@ -5746,6 +6012,12 @@
+@@ -5746,6 +6027,12 @@
  }
  
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4303,7 +4492,7 @@
  pub struct GetSessionLeaseParams {
  	#[serde(rename = "sessionIds")]
  	pub session_ids: Vec<String>,
-@@ -6240,6 +6512,30 @@
+@@ -6240,6 +6527,30 @@
  	}
  }
  
@@ -4334,7 +4523,7 @@
  /// The constant `true`.
  #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
  pub struct LitTrue;
-@@ -6282,6 +6578,27 @@
+@@ -6282,6 +6593,27 @@
  	}
  }
  
@@ -4362,7 +4551,7 @@
  fn default_queued_messages_state_live_steered() -> i64 {
  	serde_json::from_str("0").expect("valid wire default")
  }
-@@ -6411,6 +6728,9 @@
+@@ -6411,6 +6743,9 @@
  	pub images: Option<Vec<ImageContent>>,
  	#[serde(rename = "streamingBehavior", default, skip_serializing_if = "Option::is_none")]
  	pub streaming_behavior: Option<StreamingBehavior>,
@@ -4372,7 +4561,7 @@
  }
  
  impl Command for PromptCommand {
-@@ -6430,6 +6750,9 @@
+@@ -6430,6 +6765,9 @@
  	/// Images attached to the message.
  	#[serde(default, skip_serializing_if = "Option::is_none")]
  	pub images: Option<Vec<ImageContent>>,
@@ -4382,7 +4571,7 @@
  }
  
  impl Command for SteerCommand {
-@@ -6450,6 +6773,9 @@
+@@ -6450,6 +6788,9 @@
  	/// Images attached to the message.
  	#[serde(default, skip_serializing_if = "Option::is_none")]
  	pub images: Option<Vec<ImageContent>>,
@@ -4392,7 +4581,7 @@
  }
  
  impl Command for FollowUpCommand {
-@@ -6577,20 +6903,22 @@
+@@ -6577,20 +6918,22 @@
  	}
  }
  
@@ -4418,7 +4607,7 @@
  	}
  }
  
-@@ -6675,7 +7003,7 @@
+@@ -6675,7 +7018,7 @@
  	}
  }
  
@@ -4427,7 +4616,7 @@
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
  pub struct GoalCommand {
  	pub op: GoalOp,
-@@ -6695,6 +7023,119 @@
+@@ -6695,6 +7038,135 @@
  	}
  }
  
@@ -4444,6 +4633,22 @@
 +
 +	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
 +		serde_json::from_value::<SetPlanModeResult>(data.unwrap_or_else(|| Value::Object(Map::new())))
++	}
++}
++
++/// Set vibe mode, as the TUI's `/vibe` does: the session directs worker sessions with the reduced vibe toolset. Requires ready.supportsVibeMode.
++#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
++pub struct SetVibeModeCommand {
++	pub enabled: bool,
++}
++
++impl Command for SetVibeModeCommand {
++	const NAME: &'static str = "set_vibe_mode";
++	const TIMEOUT_MS: Option<u64> = None;
++	type Output = SetVibeModeResult;
++
++	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
++		serde_json::from_value::<SetVibeModeResult>(data.unwrap_or_else(|| Value::Object(Map::new())))
 +	}
 +}
 +
@@ -4547,7 +4752,7 @@
  /// Opt in to `ask` UI requests; returns the applied setting.
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
  pub struct SetAskDialogCommand {
-@@ -7303,7 +7744,7 @@
+@@ -7303,7 +7775,7 @@
  	}
  }
  
@@ -4601,7 +4806,7 @@
  class TodoItem:
      content: str
      status: TodoStatus
-@@ -691,6 +702,10 @@
+@@ -691,6 +702,12 @@
      context_usage: ContextUsage | None = None
      goal: GoalModeState | None = None
      """Current goal mode; null when the session has no goal."""
@@ -4609,10 +4814,12 @@
 +    plan_mode: bool | None = None
 +    plan_paused: bool | None = None
 +    """A paused plan exited fully; re-enabling resumes it."""
++    vibe_mode: bool | None = None
++    """Vibe mode is active; the toolset is the worker-director set."""
  
  
  @dataclass(slots=True, frozen=True, kw_only=True)
-@@ -820,6 +835,13 @@
+@@ -820,6 +837,13 @@
  
  
  @dataclass(slots=True, frozen=True, kw_only=True)
@@ -4626,7 +4833,7 @@
  class OpenSessionResult:
      """`open_session` outcome; `resumed` is false when a fresh session was started."""
      cancelled: bool
-@@ -907,6 +929,18 @@
+@@ -907,6 +931,18 @@
  
  
  @dataclass(slots=True, frozen=True, kw_only=True)
@@ -4645,7 +4852,7 @@
  class SessionStats:
      session_id: str
      user_messages: int
-@@ -925,6 +959,7 @@
+@@ -925,6 +961,7 @@
      edit_rejections: dict[str, float] | None = None
      """Failed edits by the engine's `errorKind`."""
      context_usage: ContextUsage | None = None
@@ -4653,7 +4860,7 @@
  
  
  @dataclass(slots=True, frozen=True, kw_only=True)
-@@ -1366,6 +1401,16 @@
+@@ -1366,6 +1403,17 @@
      max_reassembled_frame_bytes: int | None = None
      supports_bash_exclude_from_context: bool | None = None
      """`bash` accepts `excludeFromContext`; require exactly true before sending excluded commands."""
@@ -4664,13 +4871,14 @@
 +    supports_guided_goal: bool | None = None
 +    supports_loop: bool | None = None
 +    supports_plan_mode: bool | None = None
++    supports_vibe_mode: bool | None = None
 +    supports_session_delete: bool | None = None
 +    supports_session_diagnostics: bool | None = None
 +    supports_resource_reload: bool | None = None
  
  
  @dataclass(slots=True, frozen=True, kw_only=True)
-@@ -1548,6 +1593,23 @@
+@@ -1548,6 +1596,23 @@
  
  
  @dataclass(slots=True, frozen=True, kw_only=True)
@@ -4694,7 +4902,7 @@
  class SessionInfoUpdateEvent:
      """A builtin slash command changed the session title."""
      type: Literal["session_info_update"] = "session_info_update"
-@@ -1610,12 +1672,40 @@
+@@ -1610,12 +1675,40 @@
  
  
  @dataclass(slots=True, frozen=True, kw_only=True)
@@ -4735,7 +4943,7 @@
      timeout: int | None = None
  
  
-@@ -1714,6 +1804,31 @@
+@@ -1714,6 +1807,31 @@
  
  
  @dataclass(slots=True, frozen=True, kw_only=True)
@@ -4767,7 +4975,7 @@
  class OpenUrlUiRequest:
      type: Literal["extension_ui_request"] = "extension_ui_request"
      id: str
-@@ -1743,6 +1858,8 @@
+@@ -1743,6 +1861,8 @@
      """Leading options that get a marker; trailing ones are actions. Defaults to all options when `selectionMarker` is set."""
      timeout: int | None = None
      message: str | None = None
@@ -4776,7 +4984,7 @@
      placeholder: str | None = None
      secret: bool | None = None
      prefill: str | None = None
-@@ -1761,6 +1878,16 @@
+@@ -1761,6 +1881,16 @@
      launch_url: str | None = None
      """Short loopback redirect to `url`; the truncation-safe copy target."""
      instructions: str | None = None
@@ -4793,11 +5001,16 @@
  
  
  @dataclass(slots=True, frozen=True, kw_only=True)
-@@ -1806,6 +1933,41 @@
+@@ -1806,6 +1936,46 @@
  
  
  @dataclass(slots=True, frozen=True, kw_only=True)
 +class SetPlanModeResult:
++    enabled: bool
++
++
++@dataclass(slots=True, frozen=True, kw_only=True)
++class SetVibeModeResult:
 +    enabled: bool
 +
 +
@@ -4835,7 +5048,7 @@
  class LiveConnectResult:
      voice: str
      sdp_answer: str
-@@ -1845,7 +2007,7 @@
+@@ -1845,7 +2015,7 @@
  """A session event, discriminated by `type`; `set_event_filter` selects which are sent."""
  
  
@@ -4844,7 +5057,7 @@
  """Unsolicited outbound frame (everything except responses and host tool/URI requests), discriminated by `type`."""
  
  
-@@ -2062,6 +2224,14 @@
+@@ -2062,6 +2232,14 @@
      )
  
  
@@ -4859,17 +5072,18 @@
  def parse_todo_item(value: object, path: str = "TodoItem") -> TodoItem:
      payload = expect_object(value, path)
      return TodoItem(
-@@ -2191,6 +2361,9 @@
+@@ -2191,6 +2369,10 @@
          dump_tools=defaulted(payload, "dumpTools", array(parse_tool_descriptor), path, ()),
          context_usage=optional(payload, "contextUsage", parse_context_usage, path),
          goal=defaulted(payload, "goal", nullable(parse_goal_mode_state), path, None),
 +        loop=optional(payload, "loop", parse_loop_state, path),
 +        plan_mode=optional(payload, "planMode", decode_bool, path),
 +        plan_paused=optional(payload, "planPaused", decode_bool, path),
++        vibe_mode=optional(payload, "vibeMode", decode_bool, path),
      )
  
  
-@@ -2318,6 +2491,15 @@
+@@ -2318,6 +2500,15 @@
      )
  
  
@@ -4885,7 +5099,7 @@
  def parse_open_session_result(value: object, path: str = "OpenSessionResult") -> OpenSessionResult:
      payload = expect_object(value, path)
      return OpenSessionResult(
-@@ -2416,6 +2598,22 @@
+@@ -2416,6 +2607,22 @@
      )
  
  
@@ -4908,7 +5122,7 @@
  def parse_session_stats(value: object, path: str = "SessionStats") -> SessionStats:
      payload = expect_object(value, path)
      return SessionStats(
-@@ -2434,6 +2632,7 @@
+@@ -2434,6 +2641,7 @@
          routed_models=optional(payload, "routedModels", record(decode_float), path),
          edit_rejections=optional(payload, "editRejections", record(decode_float), path),
          context_usage=optional(payload, "contextUsage", parse_context_usage, path),
@@ -4916,7 +5130,7 @@
      )
  
  
-@@ -2929,6 +3128,16 @@
+@@ -2929,6 +3137,17 @@
          max_frame_bytes=optional(payload, "maxFrameBytes", decode_int, path),
          max_reassembled_frame_bytes=optional(payload, "maxReassembledFrameBytes", decode_int, path),
          supports_bash_exclude_from_context=optional(payload, "supportsBashExcludeFromContext", decode_bool, path),
@@ -4927,13 +5141,14 @@
 +        supports_guided_goal=optional(payload, "supportsGuidedGoal", decode_bool, path),
 +        supports_loop=optional(payload, "supportsLoop", decode_bool, path),
 +        supports_plan_mode=optional(payload, "supportsPlanMode", decode_bool, path),
++        supports_vibe_mode=optional(payload, "supportsVibeMode", decode_bool, path),
 +        supports_session_delete=optional(payload, "supportsSessionDelete", decode_bool, path),
 +        supports_session_diagnostics=optional(payload, "supportsSessionDiagnostics", decode_bool, path),
 +        supports_resource_reload=optional(payload, "supportsResourceReload", decode_bool, path),
      )
  
  
-@@ -3132,6 +3341,25 @@
+@@ -3132,6 +3351,25 @@
      )
  
  
@@ -4959,7 +5174,7 @@
  def parse_session_info_update_event(value: object, path: str = "SessionInfoUpdateEvent") -> SessionInfoUpdateEvent:
      payload = expect_object(value, path)
      required(payload, "type", cast('Decoder[Literal["session_info_update"]]', literal(frozenset({"session_info_update"}))), path)
-@@ -3197,6 +3425,33 @@
+@@ -3197,6 +3435,33 @@
      )
  
  
@@ -4993,7 +5208,7 @@
  def parse_confirm_ui_request(value: object, path: str = "ConfirmUiRequest") -> ConfirmUiRequest:
      payload = expect_object(value, path)
      required(payload, "type", cast('Decoder[Literal["extension_ui_request"]]', literal(frozenset({"extension_ui_request"}))), path)
-@@ -3205,6 +3460,8 @@
+@@ -3205,6 +3470,8 @@
          id=required(payload, "id", decode_str, path),
          title=required(payload, "title", decode_str, path),
          message=required(payload, "message", decode_str, path),
@@ -5002,7 +5217,7 @@
          timeout=optional(payload, "timeout", decode_int, path),
      )
  
-@@ -3320,6 +3577,32 @@
+@@ -3320,6 +3587,32 @@
      )
  
  
@@ -5035,7 +5250,7 @@
  def parse_open_url_ui_request(value: object, path: str = "OpenUrlUiRequest") -> OpenUrlUiRequest:
      payload = expect_object(value, path)
      required(payload, "type", cast('Decoder[Literal["extension_ui_request"]]', literal(frozenset({"extension_ui_request"}))), path)
-@@ -3347,6 +3630,8 @@
+@@ -3347,6 +3640,8 @@
          markable_count=optional(payload, "markableCount", decode_int, path),
          timeout=optional(payload, "timeout", decode_int, path),
          message=optional(payload, "message", decode_str, path),
@@ -5044,7 +5259,7 @@
          placeholder=optional(payload, "placeholder", decode_str, path),
          secret=optional(payload, "secret", decode_bool, path),
          prefill=optional(payload, "prefill", decode_str, path),
-@@ -3364,6 +3649,14 @@
+@@ -3364,6 +3659,14 @@
          url=optional(payload, "url", decode_str, path),
          launch_url=optional(payload, "launchUrl", decode_str, path),
          instructions=optional(payload, "instructions", decode_str, path),
@@ -5059,13 +5274,20 @@
      )
  
  
-@@ -3420,6 +3713,53 @@
+@@ -3420,6 +3723,60 @@
      )
  
  
 +def parse_set_plan_mode_result(value: object, path: str = "SetPlanModeResult") -> SetPlanModeResult:
 +    payload = expect_object(value, path)
 +    return SetPlanModeResult(
++        enabled=required(payload, "enabled", decode_bool, path),
++    )
++
++
++def parse_set_vibe_mode_result(value: object, path: str = "SetVibeModeResult") -> SetVibeModeResult:
++    payload = expect_object(value, path)
++    return SetVibeModeResult(
 +        enabled=required(payload, "enabled", decode_bool, path),
 +    )
 +
@@ -5113,7 +5335,7 @@
  def parse_live_connect_result(value: object, path: str = "LiveConnectResult") -> LiveConnectResult:
      payload = expect_object(value, path)
      return LiveConnectResult(
-@@ -3524,6 +3864,8 @@
+@@ -3524,6 +3881,8 @@
          "btw_delta": parse_btw_delta_event,
          "btw_record": parse_btw_record_event,
          "command_output": parse_command_output_event,
@@ -5122,7 +5344,7 @@
          "session_info_update": parse_session_info_update_event,
          "config_update": parse_config_update_event,
          "rpc_frame_error": parse_rpc_frame_error_event,
-@@ -3574,20 +3916,24 @@
+@@ -3574,20 +3933,24 @@
      def _listen(self, frame_type: str, listener: Callable[..., None]) -> Callable[[], None]:
          raise NotImplementedError
  
@@ -5149,7 +5371,7 @@
          self._command("follow_up", params)
  
      def remove_queued_message(self, message: str, queue: QueuedMessageQueue) -> RemoveQueuedMessageResult:
-@@ -3623,12 +3969,14 @@
+@@ -3623,12 +3986,14 @@
          params: dict[str, object] = {}
          self._command("resume", params)
  
@@ -5167,7 +5389,7 @@
  
      def clear_context(self) -> ClearContextResult:
          """Clear the conversation in place, as the TUI's `/clear` does: the session id, title, model, settings and transcript file survive. Fails with `session_busy` while a response streams or a foreground bash/eval runs."""
-@@ -3663,7 +4011,7 @@
+@@ -3663,7 +4028,7 @@
          return required(expect_object(self._command("set_slow_mode", params), "set_slow_mode"), "enabled", decode_bool, "set_slow_mode")
  
      def goal(self, op: GoalOp, *, objective: str | None = None, token_budget: int | None = None) -> GoalResult:
@@ -5176,7 +5398,7 @@
          params: dict[str, object] = {}
          params["op"] = op
          if objective is not None:
-@@ -3672,6 +4020,50 @@
+@@ -3672,6 +4037,56 @@
              params["token_budget"] = token_budget
          return parse_goal_result(self._command("goal", params), "goal")
  
@@ -5185,6 +5407,12 @@
 +        params: dict[str, object] = {}
 +        params["enabled"] = enabled
 +        return parse_set_plan_mode_result(self._command("set_plan_mode", params), "set_plan_mode")
++
++    def set_vibe_mode(self, enabled: bool) -> SetVibeModeResult:
++        """Set vibe mode, as the TUI's `/vibe` does: the session directs worker sessions with the reduced vibe toolset. Requires ready.supportsVibeMode."""
++        params: dict[str, object] = {}
++        params["enabled"] = enabled
++        return parse_set_vibe_mode_result(self._command("set_vibe_mode", params), "set_vibe_mode")
 +
 +    def loop(self, op: Literal["toggle", "pause", "disable"], *, args: str | None = None, images: Sequence[ImageContent] | None = None) -> LoopState:
 +        """Toggle, pause, or disable repeat loops. Require ready.supportsLoop."""
@@ -5227,7 +5455,7 @@
      def set_ask_dialog(self, enabled: bool) -> bool:
          """Opt in to `ask` UI requests; returns the applied setting."""
          params: dict[str, object] = {}
-@@ -3888,7 +4280,7 @@
+@@ -3888,7 +4303,7 @@
          self._command("abort_bash", params)
  
      def get_session_stats(self) -> SessionStats:
@@ -5236,7 +5464,7 @@
          params: dict[str, object] = {}
          return parse_session_stats(self._command("get_session_stats", params), "get_session_stats")
  
-@@ -4120,6 +4512,14 @@
+@@ -4120,6 +4535,14 @@
          """Subscribe to `command_output`: Output of a builtin slash command."""
          return self._listen("command_output", listener)
  
@@ -5251,7 +5479,7 @@
      def on_session_info_update(self, listener: Callable[[SessionInfoUpdateEvent], None]) -> Callable[[], None]:
          """Subscribe to `session_info_update`: A builtin slash command changed the session title."""
          return self._listen("session_info_update", listener)
-@@ -4332,7 +4732,11 @@
+@@ -4332,7 +4755,11 @@
      "ConfirmUiRequest",
      "ContextUsage",
      "CustomMessage",
@@ -5263,7 +5491,7 @@
      "DictationEndEvent",
      "DictationStateEvent",
      "DictationTranscriptEvent",
-@@ -4374,8 +4778,16 @@
+@@ -4374,8 +4801,16 @@
      "LogoutAccountConnection",
      "LogoutAccountLink",
      "LogoutResult",
@@ -5280,7 +5508,7 @@
      "MessageContent",
      "MessageEndEvent",
      "MessageStartEvent",
-@@ -4391,12 +4803,15 @@
+@@ -4391,12 +4826,15 @@
      "ModelPickerRow",
      "NavigateTreeResult",
      "NegotiateProtocolResult",
@@ -5296,7 +5524,7 @@
      "PromoteQueuedMessageResult",
      "PromptAck",
      "PromptError",
-@@ -4409,6 +4824,7 @@
+@@ -4409,6 +4847,7 @@
      "QueuedMessagesState",
      "ReadyEvent",
      "RedactedThinkingContent",
@@ -5304,15 +5532,18 @@
      "RemoveQueuedMessageResult",
      "RestoredQueuedMessage",
      "RetryFallbackAppliedEvent",
-@@ -4427,6 +4843,7 @@
+@@ -4427,8 +4866,10 @@
      "SessionStats",
      "SessionTree",
      "SetEditorTextUiRequest",
 +    "SetPlanModeResult",
      "SetStatusUiRequest",
      "SetTitleUiRequest",
++    "SetVibeModeResult",
      "SetWidgetUiRequest",
-@@ -4535,7 +4952,11 @@
+     "ShellForkOutcome",
+     "SlashCommandInput",
+@@ -4535,7 +4976,11 @@
      "parse_confirm_ui_request",
      "parse_context_usage",
      "parse_custom_message",
@@ -5324,7 +5555,7 @@
      "parse_dictation_end_event",
      "parse_dictation_state_event",
      "parse_dictation_transcript_event",
-@@ -4570,8 +4991,15 @@
+@@ -4570,8 +5015,15 @@
      "parse_logout_account_connection",
      "parse_logout_account_link",
      "parse_logout_result",
@@ -5340,7 +5571,7 @@
      "parse_message_end_event",
      "parse_message_start_event",
      "parse_message_update_event",
-@@ -4585,12 +5013,15 @@
+@@ -4585,12 +5037,15 @@
      "parse_model_picker_row",
      "parse_navigate_tree_result",
      "parse_negotiate_protocol_result",
@@ -5356,7 +5587,7 @@
      "parse_promote_queued_message_result",
      "parse_prompt_ack",
      "parse_prompt_error",
-@@ -4600,6 +5031,7 @@
+@@ -4600,6 +5055,7 @@
      "parse_queued_messages_state",
      "parse_ready_event",
      "parse_redacted_thinking_content",
@@ -5364,14 +5595,17 @@
      "parse_remove_queued_message_result",
      "parse_restored_queued_message",
      "parse_retry_fallback_applied_event",
-@@ -4617,6 +5049,7 @@
+@@ -4617,8 +5073,10 @@
      "parse_session_stats",
      "parse_session_tree",
      "parse_set_editor_text_ui_request",
 +    "parse_set_plan_mode_result",
      "parse_set_status_ui_request",
      "parse_set_title_ui_request",
++    "parse_set_vibe_mode_result",
      "parse_set_widget_ui_request",
+     "parse_shell_fork_outcome",
+     "parse_slash_command_input",
 --- a/sdk/python/omp-rpc/src/omp_rpc/_extension_ui.py
 +++ b/sdk/python/omp-rpc/src/omp_rpc/_extension_ui.py
 @@ -10,7 +10,7 @@
@@ -6451,11 +6685,10 @@
  	}
  
  	const changes: SkillChange[] = [];
-@@ -668,6 +706,72 @@
- 		return 0;
+@@ -669,6 +707,72 @@
  	});
  }
-+
+ 
 +/** Non-interactive counterpart of the TUI script confirmation for one selected package. */
 +export function reviewableSkillChange(opts: {
 +	action: "install" | "update";
@@ -6521,9 +6754,10 @@
 +		return 0;
 +	});
 +}
- 
++
  export async function uninstallSkills(opts: { names: string[]; global: boolean; cwd: string }): Promise<number> {
  	try {
+ 		const removed = await uninstallSkillPackages(opts);
 --- /dev/null
 +++ b/packages/coding-agent/src/modes/rpc/rpc-plan.ts
 @@ -0,0 +1,527 @@

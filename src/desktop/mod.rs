@@ -624,6 +624,23 @@ impl Desktop {
                     json!({"enabled": !transcript.plan_enabled}),
                 )
             }
+            "/vibe" => {
+                if !args.is_empty() || !images.is_empty() {
+                    self.error =
+                        Some("Run /vibe on its own to toggle worker-director mode.".into());
+                    return;
+                }
+                let Some(transcript) = self.transcripts.get(session).filter(|t| t.vibe_supported)
+                else {
+                    self.error =
+                        Some("Vibe mode requires an attached companion OMP engine.".into());
+                    return;
+                };
+                (
+                    "set_vibe_mode",
+                    json!({"enabled": !transcript.vibe_enabled}),
+                )
+            }
             "/loop" => ("loop", json!({"op":"toggle","args":args})),
             "/new" => ("new_session", json!({})),
             "/clear" => ("clear_context", json!({})),
@@ -796,11 +813,13 @@ impl Desktop {
                 transcript.guided_goal = page.guided_goal;
                 transcript.loop_supported = page.loop_supported;
                 transcript.plan_supported = page.plan_supported;
+                transcript.vibe_supported = page.vibe_supported;
                 transcript.deletable_session_id = page.deletable_session_id;
                 if !page.attached {
                     transcript.repeat_loop = None;
                     transcript.plan_enabled = false;
                     transcript.plan_paused = false;
+                    transcript.vibe_enabled = false;
                 }
                 transcript.mcp_unauth = page.mcp_unauth;
                 transcript.mcp_auth_url = page.mcp_auth_url;

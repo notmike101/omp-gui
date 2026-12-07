@@ -34,6 +34,8 @@ pub(super) struct Transcript {
     pub plan_supported: bool,
     pub plan_enabled: bool,
     pub plan_paused: bool,
+    pub vibe_supported: bool,
+    pub vibe_enabled: bool,
     pub deletable_session_id: Option<String>,
     pub repeat_loop: Option<(String, Option<String>)>,
     pub effort: Option<String>,
@@ -356,9 +358,13 @@ impl Transcript {
                 self.plan_paused = !enable && self.plan_enabled;
                 self.plan_enabled = enable;
             }
+            "set_vibe_mode" => {
+                self.vibe_enabled = data["enabled"] == true;
+            }
             "get_state" => {
                 self.plan_enabled = data["planMode"] == true;
                 self.plan_paused = data["planPaused"] == true;
+                self.vibe_enabled = data["vibeMode"] == true;
                 self.goal = super::goals::Goal::from_value(&data["goal"]["goal"]);
                 self.apply_loop_state(&data["loop"]);
                 self.model = data.get("model").filter(|value| !value.is_null()).cloned();

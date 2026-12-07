@@ -214,6 +214,7 @@ struct Live {
     supports_guided_goal: bool,
     supports_loop: bool,
     supports_plan_mode: bool,
+    supports_vibe_mode: bool,
     supports_session_delete: bool,
     saved_session_id: Option<String>,
     supports_session_diagnostics: bool,

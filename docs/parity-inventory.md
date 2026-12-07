@@ -16,9 +16,19 @@ The desktop plan-review dialog (`src/desktop/view.rs`, companion `src/modes/rpc/
 
 Verified by `tests/mcp_e2e.py` against a synthetic provider: tier assertion (`default`/`slow` from `modelRoles`), execute-with-role switching the active model, inline edit reaching the plan file, and pause/resume/discard transitions.
 
+## Vibe mode (native, this build)
+
+The desktop `/vibe` toggle mirrors the TUI's `/vibe` through the companion `set_vibe_mode` RPC command:
+
+- Entering swaps the session toolset for the worker-director set (`read`, `todo` when built in, plus `vibe_spawn`/`vibe_send`/`vibe_wait`/`vibe_kill`/`vibe_list`) and activates the vibe session registry scope; the previous toolset is restored on exit.
+- Entry is gated on plan mode and goal mode ("Exit plan mode first." / "Exit goal mode first."), matching the TUI.
+- `get_state` reports `vibeMode`; the host `/events` page advertises `vibe_supported`; the desktop transcript shows a "Vibe mode" badge and the palette lists "Vibe mode (/vibe)".
+
+Verified by `tests/mcp_e2e.py --vibes` against a synthetic provider: the plan gate rejects entry, the active toolset swaps (vibe tools present, `write` absent) and is restored after exit, and the provider sees the reduced toolset during a vibe-mode turn.
+
 ## Slash-command coverage
 
-- Modes: security **N** (Settings), settings **N**, setup **N** (Providers), plan **N** (plan review dialog), plan-review **N**, vibe **P**, goal **N** (goals dialog), guided-goal **N** (guided-goal button), loop **P**, queue **P**, model/switch/fast/ultrafast/slow/skillful/extended-context/computer/ratchet/prewalk/modelpreset/effort **P**.
+- Modes: security **N** (Settings), settings **N**, setup **N** (Providers), plan **N** (plan review dialog), plan-review **N**, vibe **N** (worker-director toggle), goal **N** (goals dialog), guided-goal **N** (guided-goal button), loop **P**, queue **P**, model/switch/fast/ultrafast/slow/skillful/extended-context/computer/ratchet/prewalk/modelpreset/effort **P**.
 - Session: todo/session/jobs/usage/stats/changelog/tools/context/hub **P**, hotkeys **M**, extensions **N** (native extension views + passthrough), agents **N** (subagents panel), git **P** (native Git review button), local/branch/fork/tree/login/logout **P**, mcp **N** (management MCP kinds).
 - Collab: advisor/export/trace/dump/share/collab/join/leave **P**.
 - Control: force/live/record/pause/forget-approvals **P**, quit **N** (window close).
@@ -39,5 +49,4 @@ Covered natively. The Settings tab reads the full OMP settings registry (659 key
 3. Paused-plan discard — the desktop plan toggle resumes a paused plan but does not expose the second-disable discard path; discard is available through the host API.
 4. Plan annotations — the TUI merges review annotations into refinement feedback; the desktop dialog offers inline editing only.
 5. Session-name seeding — the TUI seeds the session name from the plan title (`humanizePlanTitle`); the desktop does not.
-6. Native Vibe Mode is deferred — no companion RPC command exists for it; `/vibe` works via passthrough.
-7. Role-tier execution switching (applying the selected role's model after execution) is companion behavior kept for RPC parity; the TUI has no separate RPC concept for it.
+6. Role-tier execution switching (applying the selected role's model after execution) is companion behavior kept for RPC parity; the TUI has no separate RPC concept for it.

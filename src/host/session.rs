@@ -250,6 +250,7 @@ pub(super) fn ensure_live(app: &App, host: &mut Host, session: &store::Session) 
             supports_guided_goal: false,
             supports_loop: false,
             supports_plan_mode: false,
+            supports_vibe_mode: false,
             supports_session_delete: false,
             saved_session_id: None,
             supports_session_diagnostics: false,
@@ -463,6 +464,7 @@ fn receive(host: &mut Host, id: &str, generation: Uuid, event: EngineEvent) {
             live.supports_guided_goal = frame["supportsGuidedGoal"] == true;
             live.supports_loop = frame["supportsLoop"] == true;
             live.supports_plan_mode = frame["supportsPlanMode"] == true;
+            live.supports_vibe_mode = frame["supportsVibeMode"] == true;
             live.supports_session_delete = frame["supportsSessionDelete"] == true;
             live.supports_session_diagnostics = frame["supportsSessionDiagnostics"] == true;
             live.supports_mcp_unauth = frame["supportsMcpUnauth"] == true;
@@ -788,6 +790,7 @@ pub(super) async fn events(
         "guided_goal": local_auth.is_some_and(|live| live.supports_guided_goal),
         "loop_supported": local_auth.is_some_and(|live| live.supports_loop),
         "plan_supported": local_auth.is_some_and(|live| live.supports_plan_mode),
+        "vibe_supported": local_auth.is_some_and(|live| live.supports_vibe_mode),
         "deletable_session_id": local_auth.filter(|live| live.supports_session_delete).and_then(|live| live.saved_session_id.as_deref()),
         "session_diagnostics": local_auth.is_some_and(|live| live.supports_session_diagnostics),
         "mcp_unauth": local_auth.is_some_and(|live| live.supports_mcp_unauth),
@@ -901,6 +904,7 @@ fn rpc(action: &Action) -> Result<Value> {
         "goal" => &["op", "objective", "token_budget"],
         "loop" => &["op", "args", "images"],
         "set_plan_mode" => &["enabled"],
+        "set_vibe_mode" => &["enabled"],
         "set_model" => &["provider", "modelId", "thinkingLevel", "role"],
         "set_thinking_level" => &["level"],
         "compact" => &["customInstructions"],
@@ -990,6 +994,9 @@ fn rpc(action: &Action) -> Result<Value> {
     }
     if action.action == "set_plan_mode" && action.data["enabled"].as_bool().is_none() {
         return Err(ApiError::bad("Choose whether to enable plan mode"));
+    }
+    if action.action == "set_vibe_mode" && action.data["enabled"].as_bool().is_none() {
+        return Err(ApiError::bad("Choose whether to enable vibe mode"));
     }
     if action.action == "delete_session" {
         let target = action
@@ -1126,6 +1133,12 @@ pub(super) async fn action(
             "Manage plan mode on the workstation".into(),
         ));
     }
+    if input.action == "set_vibe_mode" && remote.is_some() {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Manage vibe mode on the workstation".into(),
+        ));
+    }
     if input.action == "delete_session" && remote.is_some() {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
@@ -1154,6 +1167,16 @@ pub(super) async fn action(
     {
         return Err(ApiError::conflict(
             "Plan mode requires an attached companion OMP engine",
+        ));
+    }
+    if input.action == "set_vibe_mode"
+        && !host
+            .live
+            .get(&id)
+            .is_some_and(|live| live.supports_vibe_mode)
+    {
+        return Err(ApiError::conflict(
+            "Vibe mode requires an attached companion OMP engine",
         ));
     }
     if input.action == "loop" && !loop_supported {

@@ -43,6 +43,7 @@ LOOP_BUILTIN = "OMP repeat fixture: builtin command"
 LOOP_CONTEXT = "OMP loop context fixture: repeat this"
 LOOP_CONTEXT_SEED = "OMP loop context fixture: preserve this archived history"
 LOOP_CONTEXT_SUMMARY = "Synthetic loop context compaction summary."
+VIBE_FIXTURE = "Synthetic vibe mode request"
 GUIDED_OBJECTIVE = (
     "## Objective\nVerify the synthetic build.\n## Success criteria\nfixture-check exits 0.\n"
     "## Verification\nRun fixture-check.\n## Boundaries\nNo file edits.\n"
@@ -194,6 +195,11 @@ class EchoModel(http.server.BaseHTTPRequestHandler):
                     "function": {"name": name, "arguments": json.dumps(arguments)},
                 }]}
                 reason = "tool_calls"
+        elif VIBE_FIXTURE in last_user_text:
+            names = {tool["function"]["name"] for tool in body.get("tools", [])}
+            assert {"vibe_spawn", "vibe_send", "vibe_wait", "vibe_kill", "vibe_list"} <= names, names
+            assert "write" not in names, names
+            delta, reason = {"role": "assistant", "content": "Synthetic vibe turn finished."}, "stop"
         elif hasattr(self.server, "loop_context_inputs") and "<conversation>" in last_user_text:
             delta, reason = {"role": "assistant", "content": LOOP_CONTEXT_SUMMARY}, "stop"
         elif LOOP_CONTEXT in last_user_text and hasattr(self.server, "loop_context_inputs"):
@@ -531,7 +537,7 @@ def global_skill_script_approval(omp, env, model, root, agent):
     assert json.loads((agent / "skills.lock.json").read_bytes())["skills"]["@fixture/global-scripted"]["version"] == "1.0.0"
 
 
-def run(host_exe, omp, root, model, live_lifecycle, oauth, goals, plans):
+def run(host_exe, omp, root, model, live_lifecycle, oauth, goals, plans, vibes):
     home = root / "home"
     agent = home / "agent"
     agent.mkdir(parents=True)
@@ -1113,6 +1119,44 @@ def run(host_exe, omp, root, model, live_lifecycle, oauth, goals, plans):
             assert host.request(route + "/config", {
                 "scope": "project", "kind": "setting", "key": "compaction.keepRecentTokens", "value": None, "confirmed": True,
             }) == {"ok": True}
+        if vibes:
+            assert host.request(base + "/events")["vibe_supported"]
+            vibe_prev_base = base
+            vibe_session = host.request("/v1/sessions", {
+                **ids, "name": "Vibe fixture", "model": "fixture/fixture-model",
+            })
+            base = f"/v1/sessions/{vibe_session['id']}"
+            seed_id = action("prompt", {"message": LOOP_CONTEXT_SEED})
+            wait_for(lambda: find_event(lambda event: event.get("type") == "prompt_result"
+                                        and event.get("id") == seed_id and event.get("status") == "completed"),
+                     "vibe context seed to settle")
+            # The plan gate blocks vibe entry; clearing the plan fully restores it.
+            assert engine_reply("set_plan_mode", {"enabled": True}) == {"enabled": True}
+            gate_id = action("set_vibe_mode", {"enabled": True})
+            gate_reply = wait_for(lambda: find_event(lambda event: event.get("id") == gate_id),
+                                  "vibe plan gate reply")
+            assert gate_reply["success"] is False and gate_reply["error"] == "Exit plan mode first.", gate_reply
+            assert engine_reply("set_plan_mode", {"enabled": False}) == {"enabled": False}
+            assert engine_reply("set_plan_mode", {"enabled": False}) == {"enabled": False}
+            assert engine_reply("set_vibe_mode", {"enabled": True}) == {"enabled": True}
+            vibe_state = state()
+            assert vibe_state["vibeMode"] is True
+            vibe_tools = {tool["name"] for tool in vibe_state["dumpTools"]}
+            assert {"vibe_spawn", "vibe_send", "vibe_wait", "vibe_kill", "vibe_list"} <= vibe_tools, vibe_tools
+            assert "write" not in vibe_tools, vibe_tools
+            prompt_id = action("prompt", {"message": VIBE_FIXTURE})
+            wait_for(lambda: find_event(lambda event: event.get("type") == "prompt_result"
+                                        and event.get("id") == prompt_id and event.get("status") == "completed"),
+                     "vibe turn to complete")
+            assert engine_reply("set_vibe_mode", {"enabled": False}) == {"enabled": False}
+            restored = state()
+            assert restored["vibeMode"] is False
+            restored_tools = {tool["name"] for tool in restored["dumpTools"]}
+            assert "write" in restored_tools, restored_tools
+            assert not any(name.startswith("vibe_") for name in restored_tools), restored_tools
+            assert host.request(base + "/detach", {})["detached"]
+            base = vibe_prev_base
+            print("Vibe mode swapped in the worker-director toolset, gated on plan mode, and restored it", flush=True)
         if goals:
             goal_lifecycle(host, base, model, engine_reply, state)
             if host.request(base + "/events")["goal_editing"]:
@@ -1422,6 +1466,7 @@ def main():
     parser.add_argument("--oauth", action="store_true", help="complete a disposable browser callback on Windows")
     parser.add_argument("--goals", action="store_true", help="exercise real RPC goal continuation")
     parser.add_argument("--plans", action="store_true", help="exercise companion Plan Mode through a synthetic model")
+    parser.add_argument("--vibes", action="store_true", help="exercise companion Vibe Mode through a synthetic model")
     parser.add_argument("--fixture-parent", type=Path, default=Path("C:/Users/Public"))
     args = parser.parse_args()
     if args.oauth and not args.live_lifecycle:
@@ -1431,7 +1476,7 @@ def main():
         worker = threading.Thread(target=model.serve_forever, daemon=True)
         worker.start()
         try:
-            run(args.host.resolve(strict=True), args.omp.resolve(strict=True), Path(scratch), model, args.live_lifecycle, args.oauth, args.goals, args.plans)
+            run(args.host.resolve(strict=True), args.omp.resolve(strict=True), Path(scratch), model, args.live_lifecycle, args.oauth, args.goals, args.plans, args.vibes)
         finally:
             model.shutdown()
             worker.join()

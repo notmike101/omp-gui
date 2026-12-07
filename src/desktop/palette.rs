@@ -168,6 +168,13 @@ impl Desktop {
                     Command::Slash("plan".into()),
                 ));
             }
+            if self.transcripts[session].vibe_supported {
+                all.push((
+                    "Vibe mode (/vibe)".into(),
+                    "Toggle worker-director mode".into(),
+                    Command::Slash("vibe".into()),
+                ));
+            }
             if self.transcripts[session].deletable_session_id.is_some() {
                 all.push((
                     "/delete".into(),
