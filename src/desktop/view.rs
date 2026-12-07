@@ -37,6 +37,7 @@ impl Desktop {
         self.forms(ui.ctx());
         self.host_windows(ui.ctx());
         self.provider_window(ui.ctx());
+        self.goal_window(ui.ctx());
         self.model_picker_window(ui.ctx());
         self.terminal_stop_confirmation(ui.ctx());
         self.terminals.show_screen_text(ui.ctx());
@@ -601,6 +602,10 @@ impl Desktop {
                 .clicked()
             {
                 self.action(&session.id, "resume", json!({}));
+                ui.close();
+            }
+            if attached && self.supports_session_goals() && ui.button("Goal...").clicked() {
+                self.open_goal_dialog(&session.id);
                 ui.close();
             }
             if ui.button("Subagents…").clicked() {

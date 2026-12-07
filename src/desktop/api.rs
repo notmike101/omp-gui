@@ -259,6 +259,8 @@ pub(super) struct EventPage {
     #[serde(default)]
     pub mcp_oauth: bool,
     #[serde(default)]
+    pub goal_editing: bool,
+    #[serde(default)]
     pub mcp_unauth: bool,
     pub mcp_auth_url: Option<String>,
     pub extension_presentation: Option<omp_gui::extension_presentation::ExtensionPresentation>,

@@ -22,6 +22,7 @@ SERVER = "disposable:echo-fixture"
 TOOL_PREFIX = SERVER.replace(":", "_").replace("-", "_")
 MARKER = "fixture echo payload"
 PROMPT = "Ask the disposable echo tool to echo the fixture payload."
+GOAL_OBJECTIVE = "Exercise OMP continuation using only the synthetic model"
 
 
 def terminal_lifecycle(host, session, trace, config_path, management_route):
@@ -99,7 +100,12 @@ class EchoModel(http.server.BaseHTTPRequestHandler):
             message["role"] == "user" and PROMPT in json.dumps(message["content"])
             for message in body["messages"]
         )
-        if not session_turn:
+        if (gate := getattr(self.server, "goal_gate", None)) and GOAL_OBJECTIVE in json.dumps(body["messages"]):
+            arrived, release = gate
+            arrived.set()
+            assert release.wait(20), "Synthetic goal fixture did not release the model"
+            delta, reason = {"role": "assistant", "content": "Synthetic goal turn finished."}, "stop"
+        elif not session_turn:
             # OMP can ask its model for auxiliary text outside the fixture turn.
             delta, reason = {"role": "assistant", "content": "Synthetic auxiliary response."}, "stop"
         elif any(message["role"] == "tool" for message in body["messages"]):
@@ -210,7 +216,60 @@ def windows_oauth(host, base, management, action, engine_reply, find_event, stat
             worker.join()
 
 
-def run(host_exe, omp, root, model, live_lifecycle, oauth):
+def goal_lifecycle(host, base, model, engine_reply, state):
+    rejects(400, lambda: host.request(base + "/actions", {
+        "id": str(uuid.uuid4()), "action": "goal",
+        "data": {"op": "create", "objective": "invalid budget", "token_budget": 0},
+    }))
+    before = state()
+    arrived, release = threading.Event(), threading.Event()
+    assert engine_reply("goal", {"op": "get"})["goal"] is None
+    model.goal_gate = arrived, release
+    try:
+        created = engine_reply("goal", {"op": "create", "objective": GOAL_OBJECTIVE, "token_budget": 100_000})["goal"]
+        assert created["status"] == "active" and created["tokenBudget"] == 100_000
+        assert arrived.wait(20), "Goal did not schedule its first RPC continuation"
+        if host.request(base + "/events")["goal_editing"]:
+            updated = engine_reply("goal", {"op": "budget", "token_budget": 200_000})["goal"]
+            assert updated["id"] == created["id"] and updated["tokenBudget"] == 200_000
+            unlimited = engine_reply("goal", {"op": "budget"})["goal"]
+            assert unlimited.get("tokenBudget") is None and unlimited["id"] == created["id"]
+            replacement = GOAL_OBJECTIVE + " (replacement)"
+            replaced = engine_reply("goal", {"op": "replace", "objective": replacement,
+                                             "token_budget": 300_000})["goal"]
+            assert replaced["id"] != created["id"] and replaced["objective"] == replacement
+            assert replaced["tokenBudget"] == 300_000
+            created = replaced
+            print("Companion changed and cleared an active goal's budget and replaced the objective in place", flush=True)
+        else:
+            rejects(409, lambda: host.request(base + "/actions", {
+                "id": str(uuid.uuid4()), "action": "goal", "data": {"op": "budget"},
+            }))
+        paused = engine_reply("goal", {"op": "pause"})["goal"]
+        assert paused["id"] == created["id"] and paused["status"] == "paused"
+    finally:
+        release.set()
+    wait_for(lambda: host.request(base + "/events")["status"] == "idle", "paused goal settles")
+    assert host.request(base + "/detach", {})["detached"]
+    assert state()["goal"]["goal"]["status"] == "paused"
+    arrived, release = threading.Event(), threading.Event()
+    model.goal_gate = arrived, release
+    try:
+        resumed = engine_reply("goal", {"op": "resume"})["goal"]
+        assert resumed["id"] == created["id"] and resumed["status"] == "active"
+        assert arrived.wait(20), "Resumed goal did not schedule another continuation"
+        dropped = engine_reply("goal", {"op": "drop"})
+        assert dropped["goal"] is None or dropped["goal"]["status"] == "dropped"
+    finally:
+        model.goal_gate = None
+        release.set()
+    wait_for(lambda: host.request(base + "/events")["status"] == "idle", "dropped goal settles")
+    after = state()
+    assert after["sessionId"] == before["sessionId"] and after["sessionFile"] == before["sessionFile"]
+    print("Native goal started a continuation, paused and persisted across detach, resumed, and dropped in place", flush=True)
+
+
+def run(host_exe, omp, root, model, live_lifecycle, oauth, goals):
     home = root / "home"
     agent = home / "agent"
     agent.mkdir(parents=True)
@@ -225,7 +284,8 @@ def run(host_exe, omp, root, model, live_lifecycle, oauth):
         "autoResume: false\nsession:\n  autoTitle: false\n"
         "tools:\n  commands: false\nmcp:\n  startupTimeoutMs: 0\n"
         "retry:\n  enabled: false\n  modelFallback: false\n"
-        "modelRoles:\n  slow: fixture/fixture-secondary\n", encoding="utf-8"
+        "modelRoles:\n  slow: fixture/fixture-secondary\n"
+        + ("goal:\n  continuationModes: [rpc]\n" if goals else ""), encoding="utf-8"
     )
     # JSON is valid YAML and avoids quoting path and URL values by hand.
     (agent / "models.yml").write_text(json.dumps({"providers": {"fixture": {
@@ -465,6 +525,8 @@ def run(host_exe, omp, root, model, live_lifecycle, oauth):
             }))
         if oauth:
             windows_oauth(host, base, route, action, engine_reply, find_event, state)
+        if goals:
+            goal_lifecycle(host, base, model, engine_reply, state)
         assert host.request(base + "/detach", {})["detached"]
         terminal_lifecycle(host, session, trace, Path(source["path"]), route)
 
@@ -522,6 +584,7 @@ def main():
     parser.add_argument("omp", type=Path)
     parser.add_argument("--live-lifecycle", action="store_true")
     parser.add_argument("--oauth", action="store_true", help="complete a disposable browser callback on Windows")
+    parser.add_argument("--goals", action="store_true", help="exercise real RPC goal continuation")
     parser.add_argument("--fixture-parent", type=Path, default=Path("C:/Users/Public"))
     args = parser.parse_args()
     if args.oauth and not args.live_lifecycle:
@@ -531,7 +594,7 @@ def main():
         worker = threading.Thread(target=model.serve_forever, daemon=True)
         worker.start()
         try:
-            run(args.host.resolve(strict=True), args.omp.resolve(strict=True), Path(scratch), model, args.live_lifecycle, args.oauth)
+            run(args.host.resolve(strict=True), args.omp.resolve(strict=True), Path(scratch), model, args.live_lifecycle, args.oauth, args.goals)
         finally:
             model.shutdown()
             worker.join()

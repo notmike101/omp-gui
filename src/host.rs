@@ -209,6 +209,7 @@ struct Live {
     supports_mcp_lifecycle: bool,
     mcp_lifecycle: Option<String>,
     supports_mcp_oauth: bool,
+    supports_goal_editing: bool,
     supports_mcp_unauth: bool,
     mcp_auth: Option<session::McpAuth>,
     extension_presentation: crate::extension_presentation::ExtensionPresentation,
@@ -485,7 +486,7 @@ async fn hello(State(app): State<App>) -> Result<Json<Value>> {
             "terminals","providers","manage-engine","environments","detach","workspace-edit",
             "session-history","view-history","saved-history","shared-draft","image-attachments","queue-actions","file-search",
             "file-review","management","provider-check","provider-accounts","provider-discovery","provider-discovery-only","engine-release-check","terminal-resume","provider-login",
-            "terminal-terminate","terminal-model","provider-login-target","mcp-check","clear-context","model-picker","engine-change-status"]
+            "terminal-terminate","terminal-model","provider-login-target","mcp-check","clear-context","model-picker","session-goals","engine-change-status"]
     })))
 }
 

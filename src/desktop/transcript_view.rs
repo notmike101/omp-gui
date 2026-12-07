@@ -97,6 +97,11 @@ impl Desktop {
                     .color(render::tint(ui, MUTED)),
             );
         }
+        if let Some(goal) = &transcript.goal {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(goal.summary()).on_hover_text(&goal.objective);
+            });
+        }
         if let Some(notice) = &transcript.notice {
             ui.label(RichText::new(notice).color(render::tint(ui, ACCENT)));
         }

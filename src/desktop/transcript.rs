@@ -20,6 +20,8 @@ pub(super) struct Transcript {
     pub commands: Vec<Value>,
     pub model: Option<Value>,
     pub context_usage: Option<(u64, u64)>,
+    pub goal: Option<super::goals::Goal>,
+    pub goal_editing: bool,
     pub effort: Option<String>,
     pub queued: [Vec<String>; 2],
     pub editor_text: Option<String>,
@@ -52,6 +54,7 @@ impl Transcript {
         self.queued.iter_mut().for_each(Vec::clear);
         self.snapshot_ready = false;
         self.context_usage = None;
+        self.goal = None;
         self.mcp_result = None;
         self.mcp_reauth_command = None;
         self.command_output.clear();
@@ -70,6 +73,7 @@ impl Transcript {
             }
             "response" if event["command"] != "get_messages_page" => self.response(&event),
             "available_commands_update" => self.load_commands(&event),
+            "goal_updated" => self.goal = super::goals::Goal::from_value(&event["goal"]),
             "command_output"
                 if let Some(text) = event["text"].as_str().filter(|text| !text.is_empty()) =>
             {
@@ -297,7 +301,9 @@ impl Transcript {
                     self.replace_messages(messages.iter().map(Message::from_wire).collect());
                 }
             }
+            "goal" => self.goal = super::goals::Goal::from_value(&data["goal"]),
             "get_state" => {
+                self.goal = super::goals::Goal::from_value(&data["goal"]["goal"]);
                 self.model = data.get("model").filter(|value| !value.is_null()).cloned();
                 self.effort = data["thinkingLevel"].as_str().map(str::to_owned);
                 let usage = &data["contextUsage"];

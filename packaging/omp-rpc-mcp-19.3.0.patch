@@ -34,17 +34,18 @@
  		command.type === "handoff"
  	) {
  		const task = (async () => {
-@@ -1615,6 +1620,9 @@
+@@ -1615,6 +1620,10 @@
  			maxFrameBytes: MAX_RPC_FRAME_BYTES,
  			maxReassembledFrameBytes: MAX_RPC_REASSEMBLED_BYTES,
  			supportsBashExcludeFromContext: true,
 +			supportsMcpLifecycle: options.mcpManager !== undefined,
 +			supportsMcpOAuth: options.mcpManager !== undefined,
 +			supportsMcpUnauth: options.mcpManager !== undefined,
++			supportsGoalEditing: true,
  		}),
  	);
  	const output = (obj: RpcResponse | RpcExtensionUIRequest | object) => {
-@@ -1844,9 +1852,9 @@
+@@ -1844,9 +1853,9 @@
  			} as RpcExtensionUIRequest);
  		}
  
@@ -57,7 +58,7 @@
  		}
  
  		pasteToEditor(text: string): void {
-@@ -2516,6 +2524,91 @@
+@@ -2516,6 +2525,91 @@
  			// State
  			// =================================================================
  
@@ -162,17 +163,18 @@
  	| { id?: string; type: "set_fast_mode"; enabled: boolean }
  	| { id?: string; type: "set_slow_mode"; enabled: boolean }
  	| {
-@@ -401,6 +405,9 @@
+@@ -401,6 +405,10 @@
  	maxReassembledFrameBytes: number;
  	/** `bash` accepts `excludeFromContext`; older runtimes omit this capability. Require exactly `true`. */
  	supportsBashExcludeFromContext?: boolean;
 +	supportsMcpLifecycle?: boolean;
 +	supportsMcpOAuth?: boolean;
 +	supportsMcpUnauth?: boolean;
++	supportsGoalEditing?: boolean;
  }
  
  export interface RpcChunkFrame {
-@@ -486,6 +493,10 @@
+@@ -486,6 +494,10 @@
  
  	// State
  	| { id?: string; type: "response"; command: "get_state"; success: true; data: RpcSessionState }
@@ -183,7 +185,7 @@
  	| {
  			id?: string;
  			type: "response";
-@@ -870,6 +881,7 @@
+@@ -870,6 +882,7 @@
  	/** The whole HTML form of one `ui.formDialog` call (the `ask` tool or an extension); no opt-in is required. */
  	| { type: "extension_ui_request"; id: string; method: "form"; html: string; timeout?: number }
  	| { type: "extension_ui_request"; id: string; method: "cancel"; targetId: string }
@@ -399,3 +401,56 @@
 +	}).catch(fail);
 +	return result.promise;
 +}
+--- a/packages/coding-agent/src/modes/rpc/rpc-goal.ts
++++ b/packages/coding-agent/src/modes/rpc/rpc-goal.ts
+@@ -17,7 +17,7 @@
+ /** `goal.continuationModes` value that enables automatic continuation for RPC hosts. */
+ export const RPC_GOAL_CONTINUATION_MODE = "rpc";
+ 
+-export type RpcGoalOp = "get" | "create" | "resume" | "pause" | "drop";
++export type RpcGoalOp = "get" | "create" | "replace" | "budget" | "resume" | "pause" | "drop";
+ 
+ export interface RpcGoalCommand {
+ 	op: RpcGoalOp;
+@@ -211,6 +211,23 @@
+ 				return this.#state;
+ 			case "create":
+ 				return await this.#create(command);
++			case "replace": {
++				this.#assertCanEnter();
++				const objective = command.objective?.trim();
++				if (!objective) throw new Error("objective is required when op=replace");
++				await this.#enter(() => this.#session.goalRuntime.replaceGoal({ objective, tokenBudget: command.token_budget }));
++				return this.#state;
++			}
++			case "budget": {
++				const state = this.#session.getGoalModeState();
++				if (!state?.enabled || !["active", "budget-limited"].includes(state.goal.status)) {
++					throw new Error("No active goal.");
++				}
++				await this.#session.goalRuntime.onBudgetMutated(command.token_budget);
++				this.#resetContinuation();
++				this.#scheduleContinuation();
++				return this.#state;
++			}
+ 			case "resume":
+ 				return await this.#resume();
+ 			case "pause":
+@@ -272,7 +289,7 @@
+ 		// enabled beforehand stays enabled when the goal ends.
+ 		const enabledTools = this.#session.getEnabledToolNames();
+ 		const state = await start();
+-		this.#goalToolAddedByMode = !enabledTools.includes("goal");
++		this.#goalToolAddedByMode ||= !enabledTools.includes("goal");
+ 		await this.#session.setActiveToolsByName([...new Set([...enabledTools, "goal"])]);
+ 		this.#session.setGoalModeState(state);
+ 		this.#resetContinuation();
+@@ -363,7 +380,7 @@
+ 		const restored = await runtime.onThreadResumed({ preserveActiveGoal: options?.preserveActiveGoal });
+ 		if (!restored?.goal) return;
+ 		const enabledTools = this.#session.getEnabledToolNames();
+-		this.#goalToolAddedByMode = !enabledTools.includes("goal");
++		this.#goalToolAddedByMode ||= !enabledTools.includes("goal");
+ 		await this.#session.setActiveToolsByName([...new Set([...enabledTools, "goal"])]);
+ 	}
+ 

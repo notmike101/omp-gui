@@ -2,6 +2,7 @@ mod api;
 mod dialogs;
 mod extension_custom;
 mod file_search;
+mod goals;
 mod history;
 mod management;
 mod model_picker;
@@ -164,6 +165,7 @@ struct Desktop {
     dialog_value: (String, String),
     dialog_form: dialogs::DialogForm,
     custom_dialog: extension_custom::CustomDialog,
+    goal_dialog: Option<goals::GoalDialog>,
 }
 
 impl Desktop {
@@ -270,6 +272,7 @@ impl Desktop {
             dialog_value: (String::new(), String::new()),
             dialog_form: dialogs::DialogForm::default(),
             custom_dialog: Default::default(),
+            goal_dialog: None,
         }
     }
 
@@ -711,6 +714,7 @@ impl Desktop {
                 transcript.attached = page.attached;
                 transcript.mcp_lifecycle = page.mcp_lifecycle;
                 transcript.mcp_oauth = page.mcp_oauth;
+                transcript.goal_editing = page.goal_editing;
                 transcript.mcp_unauth = page.mcp_unauth;
                 transcript.mcp_auth_url = page.mcp_auth_url;
                 transcript.extension_presentation = page.extension_presentation.unwrap_or_default();

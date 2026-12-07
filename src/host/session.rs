@@ -246,6 +246,7 @@ pub(super) fn ensure_live(app: &App, host: &mut Host, session: &store::Session) 
             supports_mcp_lifecycle: false,
             mcp_lifecycle: None,
             supports_mcp_oauth: false,
+            supports_goal_editing: false,
             supports_mcp_unauth: false,
             mcp_auth: None,
             extension_presentation: Default::default(),
@@ -410,6 +411,7 @@ fn receive(host: &mut Host, id: &str, generation: Uuid, event: EngineEvent) {
             live.ready = true;
             live.supports_mcp_lifecycle = frame["supportsMcpLifecycle"] == true;
             live.supports_mcp_oauth = frame["supportsMcpOAuth"] == true;
+            live.supports_goal_editing = frame["supportsGoalEditing"] == true;
             live.supports_mcp_unauth = frame["supportsMcpUnauth"] == true;
             if frame["supportedProtocolVersions"]
                 .as_array()
@@ -684,6 +686,7 @@ pub(super) async fn events(
     let local_auth = host.live.get(&id).filter(|_| remote.is_none());
     Ok(Json(json!({
         "mcp_oauth": local_auth.is_some_and(|live| live.supports_mcp_oauth),
+        "goal_editing": local_auth.is_some_and(|live| live.supports_goal_editing),
         "mcp_unauth": local_auth.is_some_and(|live| live.supports_mcp_unauth),
         "mcp_auth_url": local_auth.and_then(|live| live.mcp_auth.as_ref()?.url.as_deref()),
         "events":events, "cursor":cursor, "gap":gap || reset, "status":session.status, "epoch":app.epoch,
@@ -790,6 +793,7 @@ fn rpc(action: &Action) -> Result<Value> {
         "cancel_subagent" => &["subagentId"],
         "steer_subagent" => &["subagentId", "message"],
         "get_model_picker" => &["query", "limit"],
+        "goal" => &["op", "objective", "token_budget"],
         "set_model" => &["provider", "modelId", "thinkingLevel", "role"],
         "set_thinking_level" => &["level"],
         "compact" => &["customInstructions"],
@@ -833,6 +837,28 @@ fn rpc(action: &Action) -> Result<Value> {
         let server = action.data.get("server").and_then(Value::as_str).filter(|name| valid_mcp_server_name(name) && !name.contains(' '))
             .ok_or_else(|| ApiError::bad("Enter an MCP server name without spaces, using letters, digits, periods, underscores, colons or hyphens"))?;
         return Ok(json!({"type":"prompt","id":action.id,"message":format!("/mcp test {server}")}));
+    }
+    if action.action == "goal" {
+        let valid_budget = action
+            .data
+            .get("token_budget")
+            .is_none_or(|budget| matches!(budget.as_u64(), Some(1..=9_007_199_254_740_991)));
+        let valid = match action.data.get("op").and_then(Value::as_str) {
+            Some("create" | "replace") => {
+                valid_budget
+                    && action
+                        .data
+                        .get("objective")
+                        .and_then(Value::as_str)
+                        .is_some_and(|text| !text.trim().is_empty())
+            }
+            Some("get" | "pause" | "resume" | "drop") => action.data.len() == 1,
+            Some("budget") => !action.data.contains_key("objective") && valid_budget,
+            _ => false,
+        };
+        if !valid {
+            return Err(ApiError::bad("Invalid goal action, objective, or budget"));
+        }
     }
     let mut data = action.data.clone();
     if let Some(images) = data.get("images") {
@@ -931,6 +957,12 @@ pub(super) async fn action(
             "Manage MCP authorization on the workstation".into(),
         ));
     }
+    if input.action == "goal" && remote.is_some() {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Manage session goals on the workstation".into(),
+        ));
+    }
     let frame = rpc(&input)?;
     let encoded = Engine::encode(&frame)
         .map_err(|_| ApiError::bad("OMP commands must fit within the 1 MiB input frame limit"))?;
@@ -944,12 +976,26 @@ pub(super) async fn action(
             "Restore this archived session before starting its engine",
         ));
     }
-    let readonly = input.action.starts_with("get_");
-    if matches!(input.action.as_str(), "get_messages" | "get_messages_page")
-        && !host.live.contains_key(&id)
+    let readonly =
+        input.action.starts_with("get_") || (input.action == "goal" && frame["op"] == "get");
+    if matches!(
+        input.action.as_str(),
+        "get_messages" | "get_messages_page" | "goal"
+    ) && !host.live.contains_key(&id)
     {
         return Err(ApiError::conflict(
             "OMP is detached. Open the saved transcript or reattach the engine first",
+        ));
+    }
+    if input.action == "goal"
+        && matches!(frame["op"].as_str(), Some("replace" | "budget"))
+        && !host
+            .live
+            .get(&id)
+            .is_some_and(|live| live.supports_goal_editing)
+    {
+        return Err(ApiError::conflict(
+            "This OMP engine cannot edit an active goal",
         ));
     }
     let digest = Sha256::digest(if input.action == "extension_ui_response" {

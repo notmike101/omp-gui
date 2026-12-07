@@ -67,6 +67,26 @@ fn key(app: &mut Desktop, modifiers: Modifiers, key: Key) {
 }
 
 #[test]
+fn native_goal_pause_uses_the_session_action_and_preserves_the_draft() {
+    let (mut app, requests) = fixture(egui::Context::default(), "discussion", state::Theme::Light);
+    let draft = app.local.drafts[SESSION].text.clone();
+    app.transcripts.get_mut(SESSION).unwrap().apply(99, json!({
+        "type":"goal_updated",
+        "goal":{"objective":"Synthetic objective","status":"active","tokenBudget":5000,"tokensUsed":100,"timeUsedSeconds":2}
+    }));
+    app.open_goal_dialog(SESSION);
+    frame(&mut app, vec![]);
+    let output = frame(&mut app, vec![]);
+    assert!(label(&output, "Synthetic objective").is_some());
+    click(&mut app, "Pause goal");
+    assert!(requests.try_iter().any(
+        |request| matches!(request, Request::Http {body:Some(body), ..}
+        if body["action"] == "goal" && body["data"]["op"] == "pause")
+    ));
+    assert_eq!(app.local.drafts[SESSION].text, draft);
+}
+
+#[test]
 fn custom_extension_keeps_raw_keys_out_of_the_composer() {
     let (mut app, requests) = fixture(egui::Context::default(), "discussion", state::Theme::Light);
     let draft = app.local.drafts[SESSION].text.clone();
