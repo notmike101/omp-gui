@@ -1,6 +1,6 @@
 use super::*;
 use crate::management::{
-    ConfigEdit, ConfigKind, Management, PluginEdit, ResourceEdit, ResourceKind, Scope,
+    ConfigEdit, ConfigKind, Management, PluginAction, PluginEdit, ResourceEdit, ResourceKind, Scope,
 };
 
 #[derive(Deserialize)]
@@ -221,8 +221,14 @@ pub(super) async fn resource(
             "Confirm that you trust this OMP configuration change",
         ));
     }
+    let host = app.clone();
     run(app, ids, expected, move |management| {
+        let scope = edit.scope;
+        let refresh = matches!(edit.kind, ResourceKind::Skill | ResourceKind::Command);
         management.edit_resource(edit)?;
+        if refresh && let Some(cwd) = management.windows_cwd() {
+            session::resources_changed(&host, cwd, scope);
+        }
         Ok(json!({"ok":true}))
     })
     .await
@@ -239,8 +245,26 @@ pub(super) async fn plugin(
             "Confirm that you trust this OMP configuration change",
         ));
     }
+    let host = app.clone();
     run(app, ids, expected, move |management| {
+        let scope = edit.scope;
+        let refresh = matches!(
+            edit.action,
+            PluginAction::Install
+                | PluginAction::Uninstall
+                | PluginAction::Upgrade
+                | PluginAction::Enable
+                | PluginAction::Disable
+                | PluginAction::Link
+                | PluginAction::SkillInstall
+                | PluginAction::SkillUpdate
+                | PluginAction::SkillUninstall
+                | PluginAction::SkillForget
+        );
         management.edit_plugin(edit)?;
+        if refresh && let Some(cwd) = management.windows_cwd() {
+            session::resources_changed(&host, cwd, scope);
+        }
         Ok(json!({"ok":true}))
     })
     .await

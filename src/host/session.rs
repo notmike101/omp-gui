@@ -253,6 +253,9 @@ pub(super) fn ensure_live(app: &App, host: &mut Host, session: &store::Session) 
             saved_session_id: None,
             supports_session_diagnostics: false,
             supports_mcp_unauth: false,
+            supports_resource_reload: false,
+            resources_stale: false,
+            reloading_resources: false,
             mcp_auth: None,
             extension_presentation: Default::default(),
             view_history: None,
@@ -264,6 +267,45 @@ pub(super) fn ensure_live(app: &App, host: &mut Host, session: &store::Session) 
 
 fn publish(host: &mut Host, id: &str, event: Value) {
     host.journal.entry(id.into()).or_default().push(event);
+}
+
+const RESOURCE_RELOAD_ID: &str = "host:reload-resources";
+
+pub(super) fn resources_changed(app: &App, cwd: &FsPath, scope: crate::management::Scope) {
+    let Ok(mut host) = app.lock() else { return };
+    if host.stopping {
+        return;
+    }
+    let Host { db, live, .. } = &mut *host;
+    for (id, engine) in live {
+        if engine.environment == "windows"
+            && (scope == crate::management::Scope::User
+                || store::session(db, id)
+                    .is_ok_and(|session| FsPath::new(&session.cwd).starts_with(cwd)))
+        {
+            engine.resources_stale = true;
+            reload_resources(engine);
+        }
+    }
+}
+
+fn reload_resources(live: &mut Live) {
+    if live.supports_resource_reload
+        && live.resources_stale
+        && !live.reloading_resources
+        && live.ready
+        && live.is_settled()
+        && live.pending.is_empty()
+        && live.prompts.is_empty()
+        && live.fork.is_none()
+        && live
+            .engine
+            .send(&json!({"type":"reload_resources","id":RESOURCE_RELOAD_ID}))
+            .is_ok()
+    {
+        live.resources_stale = false;
+        live.reloading_resources = true;
+    }
 }
 
 fn receive(host: &mut Host, id: &str, generation: Uuid, event: EngineEvent) {
@@ -422,6 +464,7 @@ fn receive(host: &mut Host, id: &str, generation: Uuid, event: EngineEvent) {
             live.supports_session_delete = frame["supportsSessionDelete"] == true;
             live.supports_session_diagnostics = frame["supportsSessionDiagnostics"] == true;
             live.supports_mcp_unauth = frame["supportsMcpUnauth"] == true;
+            live.supports_resource_reload = frame["supportsResourceReload"] == true;
             if frame["supportedProtocolVersions"]
                 .as_array()
                 .is_some_and(|versions| versions.iter().any(|version| version == 2))
@@ -463,6 +506,13 @@ fn receive(host: &mut Host, id: &str, generation: Uuid, event: EngineEvent) {
             let _ = live
                 .engine
                 .send(&json!({"type":"get_state","id":"host:settled-state"}));
+        }
+        "response" if frame_id == RESOURCE_RELOAD_ID && frame["command"] == "reload_resources" => {
+            live.reloading_resources = false;
+            if frame["code"] == "session_busy" {
+                live.resources_stale = true;
+                return;
+            }
         }
         "prompt_result" => {
             live.prompts.remove(frame_id);
@@ -601,6 +651,7 @@ fn receive(host: &mut Host, id: &str, generation: Uuid, event: EngineEvent) {
     if let Some(status) = status {
         let _ = store::status(&host.db, id, status);
     }
+    reload_resources(live);
     publish(host, id, checked.or(outgoing).unwrap_or(frame));
 }
 

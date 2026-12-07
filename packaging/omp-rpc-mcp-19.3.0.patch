@@ -104,7 +104,7 @@
  }
  
  /**
-@@ -1615,6 +1629,14 @@
+@@ -1615,6 +1629,15 @@
  			maxFrameBytes: MAX_RPC_FRAME_BYTES,
  			maxReassembledFrameBytes: MAX_RPC_REASSEMBLED_BYTES,
  			supportsBashExcludeFromContext: true,
@@ -116,10 +116,11 @@
 +			supportsLoop: true,
 +			supportsSessionDelete: true,
 +			supportsSessionDiagnostics: true,
++			supportsResourceReload: true,
  		}),
  	);
  	const output = (obj: RpcResponse | RpcExtensionUIRequest | object) => {
-@@ -1643,11 +1665,45 @@
+@@ -1643,11 +1666,45 @@
  	const wordPredictor = new RpcWordPredictor();
  	const btw = new RpcBtwController(session, output);
  	// A continuation abandoned while waiting leaves nothing to end the activity stretch: re-check settlement.
@@ -167,7 +168,7 @@
  		() => settleWatcher,
  	);
  	const settleWatcher = new RpcSessionSettleWatcher(session, output, goalTurnScheduled);
-@@ -1696,6 +1752,7 @@
+@@ -1696,6 +1753,7 @@
  			return await change();
  		} finally {
  			sessionChangesInProgress--;
@@ -175,7 +176,7 @@
  		}
  	};
  	const subagentRegistry = subagentEventBus ? new RpcSubagentRegistry(subagentEventBus, output) : undefined;
-@@ -1844,9 +1901,12 @@
+@@ -1844,9 +1902,12 @@
  			} as RpcExtensionUIRequest);
  		}
  
@@ -191,7 +192,7 @@
  		}
  
  		pasteToEditor(text: string): void {
-@@ -1982,6 +2042,7 @@
+@@ -1982,6 +2043,7 @@
  		},
  		onShutdown: () => {
  			shutdownState.requested = true;
@@ -199,7 +200,7 @@
  			dictationBridge.dispose();
  		},
  		trackAgentInvokingMessage: task => {
-@@ -1994,6 +2055,7 @@
+@@ -1994,6 +2056,7 @@
  	// Output all agent events as JSON; prompt results follow the frame that settled them.
  	session.subscribe(event => {
  		sessionEvents.forward(event);
@@ -207,7 +208,7 @@
  		// Before the prompt-result and settle reports: a goal continuation decided at this
  		// agent_end is scheduled (and reported as pending) before either reads settlement.
  		goalController.observe(event);
-@@ -2098,11 +2160,21 @@
+@@ -2098,11 +2161,21 @@
  	const dispatchOrderedUserInput = (
  		command: OrderedUserInput,
  		ticket: RpcPromptTicket | undefined,
@@ -231,7 +232,7 @@
  			if (!(await isCurrent())) return "cancelled";
  			let text = command.message;
  			let images = command.images;
-@@ -2116,12 +2188,24 @@
+@@ -2116,12 +2189,24 @@
  			}
  			if (!(await isCurrent())) return "cancelled";
  			if (!text.trim() && !images?.length) return "local";
@@ -258,7 +259,7 @@
  				return "admitted";
  			}
  			if (command.type === "prompt") {
-@@ -2132,7 +2216,8 @@
+@@ -2132,7 +2217,8 @@
  					message: text,
  					streamingBehavior: command.streamingBehavior,
  					results: promptResults,
@@ -268,7 +269,7 @@
  					extensionUserMessageTracker,
  					images,
  					isCurrent,
-@@ -2164,7 +2249,7 @@
+@@ -2164,7 +2250,7 @@
  								return state;
  							}
  						: undefined,
@@ -277,7 +278,7 @@
  					runCommandInBackground: task => {
  						backgroundedBuiltin = true;
  						shutdownCoordinator.track(task().finally(() => builtinCommandAborts.delete(builtinAbort)));
-@@ -2201,16 +2286,21 @@
+@@ -2201,16 +2287,21 @@
  				}
  			}
  			if (!(await isCurrent()) || !ticket) return "cancelled";
@@ -301,7 +302,7 @@
  				extensionUserMessageTracker,
  			});
  			return "admitted";
-@@ -2293,6 +2383,7 @@
+@@ -2293,6 +2384,7 @@
  			}
  
  			case "abort": {
@@ -309,7 +310,7 @@
  				goalController.stopForHostAbort();
  				abortBuiltinCommands("RPC command aborted by host");
  				await session.abort({ reason: USER_INTERRUPT_LABEL });
-@@ -2300,6 +2391,7 @@
+@@ -2300,6 +2392,7 @@
  			}
  
  			case "abort_and_restore_queue": {
@@ -317,7 +318,7 @@
  				// Mirrors the TUI Esc restore: withdraw queued user input (including input the run
  				// dequeued but never recorded) before aborting, so neither the aborted turn nor
  				// abort()'s stranded-queue drain can run it.
-@@ -2340,6 +2432,7 @@
+@@ -2340,6 +2433,7 @@
  			}
  
  			case "abort_and_prompt": {
@@ -325,7 +326,7 @@
  				goalController.stopForHostAbort();
  				abortBuiltinCommands("RPC command aborted by host");
  				await session.abort({ reason: USER_INTERRUPT_LABEL });
-@@ -2399,7 +2492,29 @@
+@@ -2399,7 +2493,29 @@
  				await goalController.beginSessionChange();
  				let result: RpcSessionChangeResult | undefined;
  				try {
@@ -355,7 +356,7 @@
  				} catch (err) {
  					// fork() refuses when work started while its transition awaited.
  					if (err instanceof SessionBusyError) return error(id, command.type, err.message, "session_busy");
-@@ -2515,6 +2630,91 @@
+@@ -2515,6 +2631,98 @@
  			// =================================================================
  			// State
  			// =================================================================
@@ -414,6 +415,13 @@
 +				return success(id, command.type, { server: command.server, removed });
 +			}
 +
++			case "reload_resources": {
++				if (!isSessionSettled(session, goalTurnScheduled) || sessionChangesInProgress > 0) {
++					return error(id, command.type, "Wait for the session to settle", "session_busy");
++				}
++				await reloadPluginState();
++				return success(id, command.type, { reloaded: true });
++			}
 +			case "mcp_reload":
 +			case "mcp_reconnect": {
 +				const manager = options.mcpManager;
@@ -447,7 +455,7 @@
  
  			case "get_state": {
  				// A goal exit triggered by the last turn restores tools asynchronously; report after it.
-@@ -2560,6 +2760,7 @@
+@@ -2560,6 +2768,7 @@
  						examples: tool.examples,
  					})),
  					contextUsage: session.getContextUsage(),
@@ -455,7 +463,7 @@
  					goal: session.getGoalModeState() ?? null,
  				};
  				return success(id, "get_state", state);
-@@ -2586,6 +2787,19 @@
+@@ -2586,6 +2795,19 @@
  					return error(id, "set_slow_mode", "Slow mode is unavailable for the current model.");
  				}
  				return success(id, "set_slow_mode", { enabled: session.isSlowModeEnabled() });
@@ -475,7 +483,7 @@
  			}
  
  			case "goal": {
-@@ -2932,7 +3146,9 @@
+@@ -2932,7 +3154,9 @@
  				// A resumed session's persisted subagents count toward its credits from the first call.
  				await session.hydratePersistedSubagents();
  				const stats = session.getSessionStats();
@@ -486,7 +494,7 @@
  			}
  
  			case "get_session_lease": {
-@@ -3224,6 +3440,7 @@
+@@ -3224,6 +3448,7 @@
  	heldFrames = undefined;
  	for (const parsed of held) inputDispatcher.dispatch(parsed);
  	await inputRead;
@@ -510,7 +518,7 @@
  	| { id?: string; type: "remove_queued_message"; message: string; queue: "steering" | "followUp" }
  	| { id?: string; type: "promote_queued_message"; message: string }
  	| { id?: string; type: "abort" }
-@@ -63,12 +64,16 @@
+@@ -63,12 +64,17 @@
  	| { id?: string; type: "abort_and_restore_queue" }
  	| { id?: string; type: "abort_and_deliver_queue" }
  	| { id?: string; type: "resume" }
@@ -522,13 +530,14 @@
  	// State
  	| { id?: string; type: "get_state" }
 +	| { id?: string; type: "mcp_reload" }
++	| { id?: string; type: "reload_resources" }
 +	| { id?: string; type: "mcp_reconnect"; server: string }
 +	| { id?: string; type: "mcp_reauth"; server: string }
 +	| { id?: string; type: "mcp_unauth"; server: string }
  	| { id?: string; type: "set_fast_mode"; enabled: boolean }
  	| { id?: string; type: "set_slow_mode"; enabled: boolean }
  	| {
-@@ -140,7 +145,7 @@
+@@ -140,7 +146,7 @@
  	| { id?: string; type: "abort_bash" }
  
  	// Session
@@ -537,7 +546,7 @@
  	| { id?: string; type: "get_session_lease"; sessionIds: string[] }
  	| { id?: string; type: "export_html"; outputPath?: string }
  	| { id?: string; type: "switch_session"; sessionPath: string; provider?: string; modelId?: string }
-@@ -184,7 +189,37 @@
+@@ -184,7 +190,37 @@
  // RPC State
  // ============================================================================
  
@@ -575,7 +584,7 @@
  	model?: Model;
  	thinkingLevel: ThinkingLevel | undefined;
  	/** The user's thinking selector: `auto` while auto mode picks the effort. */
-@@ -401,6 +436,14 @@
+@@ -401,6 +437,15 @@
  	maxReassembledFrameBytes: number;
  	/** `bash` accepts `excludeFromContext`; older runtimes omit this capability. Require exactly `true`. */
  	supportsBashExcludeFromContext?: boolean;
@@ -587,10 +596,11 @@
 +	supportsLoop?: boolean;
 +	supportsSessionDelete?: boolean;
 +	supportsSessionDiagnostics?: boolean;
++	supportsResourceReload?: boolean;
  }
  
  export interface RpcChunkFrame {
-@@ -480,12 +523,16 @@
+@@ -480,12 +525,17 @@
  	  }
  	| { id?: string; type: "response"; command: "abort_and_deliver_queue"; success: true; data: { aborted: boolean } }
  	| { id?: string; type: "response"; command: "resume"; success: true }
@@ -602,13 +612,14 @@
  	// State
  	| { id?: string; type: "response"; command: "get_state"; success: true; data: RpcSessionState }
 +	| { id?: string; type: "response"; command: "mcp_reload"; success: true; data: { connected: string[]; connecting: string[]; failed: string[] } }
++	| { id?: string; type: "response"; command: "reload_resources"; success: true; data: { reloaded: boolean } }
 +	| { id?: string; type: "response"; command: "mcp_reconnect"; success: true; data: { server: string; tools: string[] } }
 +	| { id?: string; type: "response"; command: "mcp_reauth"; success: true; data: { server: string; connected: boolean } }
 +	| { id?: string; type: "response"; command: "mcp_unauth"; success: true; data: { server: string; removed: boolean } }
  	| {
  			id?: string;
  			type: "response";
-@@ -495,6 +542,7 @@
+@@ -495,6 +545,7 @@
  	  }
  	| { id?: string; type: "response"; command: "set_slow_mode"; success: true; data: { enabled: boolean } }
  	| { id?: string; type: "response"; command: "goal"; success: true; data: RpcGoalResult }
@@ -616,7 +627,7 @@
  	| { id?: string; type: "response"; command: "set_ask_dialog"; success: true; data: { enabled: boolean } }
  	| {
  			id?: string;
-@@ -625,7 +673,7 @@
+@@ -625,7 +676,7 @@
  	| { id?: string; type: "response"; command: "abort_bash"; success: true }
  
  	// Session
@@ -625,7 +636,7 @@
  	| { id?: string; type: "response"; command: "get_session_lease"; success: true; data: SessionLeaseReport }
  	| { id?: string; type: "response"; command: "export_html"; success: true; data: { path: string } }
  	| { id?: string; type: "response"; command: "switch_session"; success: true; data: { cancelled: boolean } }
-@@ -870,6 +918,19 @@
+@@ -870,6 +921,19 @@
  	/** The whole HTML form of one `ui.formDialog` call (the `ask` tool or an extension); no opt-in is required. */
  	| { type: "extension_ui_request"; id: string; method: "form"; html: string; timeout?: number }
  	| { type: "extension_ui_request"; id: string; method: "cancel"; targetId: string }
@@ -1476,7 +1487,7 @@
  	},
  	{
  		name: "clear_context",
-@@ -114,9 +131,39 @@
+@@ -114,9 +131,44 @@
  	},
  	{
  		name: "goal",
@@ -1490,6 +1501,11 @@
 +		doc: "Toggle, pause, or disable repeat loops. Require ready.supportsLoop.",
 +		params: { op: "'toggle' | 'pause' | 'disable'", "args?": "string", "images?": IMAGES },
 +		result: "LoopState",
++	},
++	{
++		name: "reload_resources",
++		doc: "Refresh skill and slash command discovery in a settled session. Require ready.supportsResourceReload.",
++		result: { reloaded: "boolean" },
 +	},
 +	{
 +		name: "mcp_reload",
@@ -1517,7 +1533,7 @@
  	},
  	{
  		name: "set_ask_dialog",
-@@ -310,7 +357,13 @@
+@@ -310,7 +362,13 @@
  	},
  	{ name: "abort_bash", doc: "Abort the running shell command." },
  
@@ -1534,7 +1550,7 @@
  		doc: "Which of these sessions a running process (this one included) owns, probed without taking ownership. Ids in neither list are free; `unknown` could not be probed.",
 --- a/packages/coding-agent/src/modes/rpc/wire/frames.ts
 +++ b/packages/coding-agent/src/modes/rpc/wire/frames.ts
-@@ -19,6 +19,14 @@
+@@ -19,6 +19,15 @@
  				"boolean",
  				"`bash` accepts `excludeFromContext`; require exactly true before sending excluded commands.",
  			),
@@ -1546,10 +1562,11 @@
 +			"supportsLoop?": "boolean",
 +			"supportsSessionDelete?": "boolean",
 +			"supportsSessionDiagnostics?": "boolean",
++			"supportsResourceReload?": "boolean",
  		},
  		"First frame after startup; transport fields are absent on servers without protocol v2.",
  	),
-@@ -132,6 +140,14 @@
+@@ -132,6 +141,14 @@
  		"Full side-question record on every lifecycle change (started, complete, cancelled, error); the last one per id wins.",
  	),
  	CommandOutputEvent: doc({ type: "'command_output'", text: "string" }, "Output of a builtin slash command."),
@@ -1564,7 +1581,7 @@
  	SessionInfoUpdateEvent: doc(
  		{ type: "'session_info_update'", "title?": "string", sessionId: "string" },
  		"A builtin slash command changed the session title.",
-@@ -239,6 +255,24 @@
+@@ -239,6 +256,24 @@
  	},
  	SetTitleUiRequest: { type: UI, id: "string", method: "'setTitle'", title: "string" },
  	SetEditorTextUiRequest: { type: UI, id: "string", method: "'set_editor_text'", text: "string" },
@@ -1589,7 +1606,7 @@
  	OpenUrlUiRequest: {
  		type: UI,
  		id: "string",
-@@ -248,7 +282,7 @@
+@@ -248,7 +283,7 @@
  		"instructions?": "string",
  	},
  	ExtensionUiRequest: doc(
@@ -1669,7 +1686,7 @@
  				"nullable": false,
  				"unwrap": null,
  				"timeoutMs": null,
-@@ -198,9 +198,64 @@
+@@ -198,9 +198,75 @@
  			},
  			{
  				"name": "goal",
@@ -1688,6 +1705,17 @@
 +				"doc": "Toggle, pause, or disable repeat loops. Require ready.supportsLoop.",
 +				"params": "LoopParams",
 +				"result": "LoopState",
++				"nullable": false,
++				"unwrap": null,
++				"timeoutMs": null,
++				"completion": null,
++				"clientOmit": []
++			},
++			{
++				"name": "reload_resources",
++				"doc": "Refresh skill and slash command discovery in a settled session. Require ready.supportsResourceReload.",
++				"params": null,
++				"result": "ReloadResourcesResult",
 +				"nullable": false,
 +				"unwrap": null,
 +				"timeoutMs": null,
@@ -1735,7 +1763,7 @@
  				"nullable": false,
  				"unwrap": null,
  				"timeoutMs": null,
-@@ -607,14 +662,16 @@
+@@ -607,14 +673,16 @@
  			},
  			{
  				"name": "get_session_stats",
@@ -1755,7 +1783,7 @@
  			},
  			{
  				"name": "get_session_lease",
-@@ -2360,11 +2417,37 @@
+@@ -2360,11 +2428,37 @@
  			"enum": [
  				"get",
  				"create",
@@ -1793,7 +1821,7 @@
  		},
  		"GoalStatus": {
  			"enum": [
-@@ -2832,6 +2915,9 @@
+@@ -2832,6 +2926,9 @@
  					],
  					"description": "Current goal mode; null when the session has no goal.",
  					"default": null
@@ -1803,7 +1831,7 @@
  				}
  			},
  			"required": [
-@@ -3159,6 +3245,23 @@
+@@ -3159,6 +3256,23 @@
  				"cancelled"
  			]
  		},
@@ -1827,7 +1855,7 @@
  		"OpenSessionResult": {
  			"type": "object",
  			"properties": {
-@@ -3377,6 +3480,39 @@
+@@ -3377,6 +3491,39 @@
  			"required": [
  				"nano",
  				"unknownCalls"
@@ -1867,7 +1895,7 @@
  			]
  		},
  		"SessionStats": {
-@@ -3436,6 +3572,12 @@
+@@ -3436,6 +3583,12 @@
  				},
  				"contextUsage": {
  					"$ref": "#/$defs/ContextUsage"
@@ -1880,7 +1908,7 @@
  				}
  			},
  			"required": [
-@@ -4811,6 +4953,30 @@
+@@ -4811,6 +4964,33 @@
  				"supportsBashExcludeFromContext": {
  					"type": "boolean",
  					"description": "`bash` accepts `excludeFromContext`; require exactly true before sending excluded commands."
@@ -1908,10 +1936,13 @@
 +				},
 +				"supportsSessionDiagnostics": {
 +					"type": "boolean"
++				},
++				"supportsResourceReload": {
++					"type": "boolean"
  				}
  			},
  			"required": [
-@@ -5312,6 +5478,47 @@
+@@ -5312,6 +5492,47 @@
  			],
  			"description": "Output of a builtin slash command."
  		},
@@ -1959,7 +1990,7 @@
  		"SessionInfoUpdateEvent": {
  			"type": "object",
  			"properties": {
-@@ -5800,6 +6007,82 @@
+@@ -5800,6 +6021,82 @@
  				"text"
  			]
  		},
@@ -2042,7 +2073,7 @@
  		"OpenUrlUiRequest": {
  			"type": "object",
  			"properties": {
-@@ -5870,6 +6153,9 @@
+@@ -5870,6 +6167,9 @@
  				},
  				{
  					"$ref": "#/$defs/OpenUrlUiRequest"
@@ -2052,7 +2083,7 @@
  				}
  			],
  			"description": "Extension UI request, discriminated by `method`."
-@@ -6428,6 +6714,12 @@
+@@ -6428,6 +6728,12 @@
  					"$ref": "#/$defs/CommandOutputEvent"
  				},
  				{
@@ -2065,7 +2096,7 @@
  					"$ref": "#/$defs/SessionInfoUpdateEvent"
  				},
  				{
-@@ -6493,6 +6785,10 @@
+@@ -6493,6 +6799,10 @@
  				},
  				"streamingBehavior": {
  					"$ref": "#/$defs/StreamingBehavior"
@@ -2076,7 +2107,7 @@
  				}
  			},
  			"required": [
-@@ -6511,6 +6807,10 @@
+@@ -6511,6 +6821,10 @@
  						"$ref": "#/$defs/ImageContent"
  					},
  					"description": "Images attached to the message."
@@ -2087,7 +2118,7 @@
  				}
  			},
  			"required": [
-@@ -6529,6 +6829,10 @@
+@@ -6529,6 +6843,10 @@
  						"$ref": "#/$defs/ImageContent"
  					},
  					"description": "Images attached to the message."
@@ -2098,7 +2129,7 @@
  				}
  			},
  			"required": [
-@@ -6595,6 +6899,9 @@
+@@ -6595,6 +6913,9 @@
  			"properties": {
  				"parentSession": {
  					"type": "string"
@@ -2108,7 +2139,7 @@
  				}
  			}
  		},
-@@ -6674,6 +6981,141 @@
+@@ -6674,6 +6995,152 @@
  			},
  			"required": [
  				"op"
@@ -2138,6 +2169,17 @@
 +			},
 +			"required": [
 +				"op"
++			]
++		},
++		"ReloadResourcesResult": {
++			"type": "object",
++			"properties": {
++				"reloaded": {
++					"type": "boolean"
++				}
++			},
++			"required": [
++				"reloaded"
 +			]
 +		},
 +		"McpReloadResult": {
@@ -2250,7 +2292,7 @@
  			]
  		},
  		"SetAskDialogParams": {
-@@ -7209,6 +7651,14 @@
+@@ -7209,6 +7676,14 @@
  				"command"
  			]
  		},
@@ -2329,7 +2371,7 @@
  }
  
  export interface MessagesPage {
-@@ -1153,6 +1178,14 @@
+@@ -1153,6 +1178,15 @@
  	maxReassembledFrameBytes?: number;
  	/** `bash` accepts `excludeFromContext`; require exactly true before sending excluded commands. */
  	supportsBashExcludeFromContext?: boolean;
@@ -2341,10 +2383,11 @@
 +	supportsLoop?: boolean;
 +	supportsSessionDelete?: boolean;
 +	supportsSessionDiagnostics?: boolean;
++	supportsResourceReload?: boolean;
  }
  
  export type PromptStatus = "completed" | "aborted" | "error";
-@@ -1319,6 +1352,21 @@
+@@ -1319,6 +1353,21 @@
  export interface CommandOutputEvent {
  	type: "command_output";
  	text: string;
@@ -2366,7 +2409,7 @@
  }
  
  /** A builtin slash command changed the session title. */
-@@ -1477,6 +1525,29 @@
+@@ -1477,6 +1526,29 @@
  	text: string;
  }
  
@@ -2396,7 +2439,7 @@
  export interface OpenUrlUiRequest {
  	type: "extension_ui_request";
  	id: string;
-@@ -1488,7 +1559,7 @@
+@@ -1488,7 +1560,7 @@
  }
  
  /** Extension UI request, discriminated by `method`. */
@@ -2405,7 +2448,7 @@
  
  /** Answer to one `ui.askDialog` question: exact option labels, plus optional free text. */
  export interface AskAnswer {
-@@ -1646,7 +1717,7 @@
+@@ -1646,7 +1718,7 @@
  }
  
  /** Unsolicited outbound frame (everything except responses and host tool/URI requests), discriminated by `type`. */
@@ -2414,7 +2457,7 @@
  
  /** Any frame the server writes to stdout (after reassembling `rpc_chunk` sequences), discriminated by `type`. */
  export type RpcServerFrame = RpcResponse | RpcHostRequest | RpcNotification;
-@@ -1664,18 +1735,24 @@
+@@ -1664,18 +1736,24 @@
  	/** Images attached to the message. */
  	images?: ImageContent[];
  	streamingBehavior?: StreamingBehavior;
@@ -2439,7 +2482,7 @@
  }
  
  export interface RemoveQueuedMessageParams {
-@@ -1699,6 +1776,7 @@
+@@ -1699,6 +1777,7 @@
  
  export interface NewSessionParams {
  	parentSession?: string;
@@ -2447,7 +2490,7 @@
  }
  
  export interface ClearContextResult {
-@@ -1727,6 +1805,46 @@
+@@ -1727,6 +1806,50 @@
  	op: GoalOp;
  	objective?: string;
  	token_budget?: number;
@@ -2458,6 +2501,10 @@
 +	args?: string;
 +	/** Images attached to the message. */
 +	images?: ImageContent[];
++}
++
++export interface ReloadResourcesResult {
++	reloaded: boolean;
 +}
 +
 +export interface McpReloadResult {
@@ -2494,7 +2541,7 @@
  }
  
  export interface SetAskDialogParams {
-@@ -1910,6 +2028,10 @@
+@@ -1910,6 +2033,10 @@
  export interface BashParams {
  	command: string;
  	excludeFromContext?: boolean;
@@ -2505,7 +2552,7 @@
  }
  
  export interface GetSessionLeaseParams {
-@@ -2061,13 +2183,18 @@
+@@ -2061,13 +2188,19 @@
  	abort_and_restore_queue: { params: undefined; result: AbortAndRestoreQueueResult };
  	abort_and_deliver_queue: { params: undefined; result: AbortAndDeliverQueueResult };
  	resume: { params: undefined; result: undefined };
@@ -2518,6 +2565,7 @@
  	set_slow_mode: { params: SetSlowModeParams; result: SetSlowModeResult };
  	goal: { params: GoalParams; result: GoalResult };
 +	loop: { params: LoopParams; result: LoopState };
++	reload_resources: { params: undefined; result: ReloadResourcesResult };
 +	mcp_reload: { params: undefined; result: McpReloadResult };
 +	mcp_reconnect: { params: McpReconnectParams; result: McpReconnectResult };
 +	mcp_reauth: { params: McpReauthParams; result: McpReauthResult };
@@ -2525,7 +2573,7 @@
  	set_ask_dialog: { params: SetAskDialogParams; result: SetAskDialogResult };
  	get_available_commands: { params: undefined; result: GetAvailableCommandsResult };
  	get_entries: { params: GetEntriesParams; result: SessionEntries };
-@@ -2104,7 +2231,7 @@
+@@ -2104,7 +2237,7 @@
  	abort_retry: { params: undefined; result: undefined };
  	bash: { params: BashParams; result: BashResult };
  	abort_bash: { params: undefined; result: undefined };
@@ -2756,7 +2804,7 @@
  	if d.err != nil {
  		return d.err
  	}
-@@ -4966,6 +5081,14 @@
+@@ -4966,6 +5081,15 @@
  	MaxReassembledFrameBytes  *int64  `json:"maxReassembledFrameBytes,omitempty"`
  	// `bash` accepts `excludeFromContext`; require exactly true before sending excluded commands.
  	SupportsBashExcludeFromContext *bool `json:"supportsBashExcludeFromContext,omitempty"`
@@ -2768,10 +2816,11 @@
 +	SupportsLoop                   *bool `json:"supportsLoop,omitempty"`
 +	SupportsSessionDelete          *bool `json:"supportsSessionDelete,omitempty"`
 +	SupportsSessionDiagnostics     *bool `json:"supportsSessionDiagnostics,omitempty"`
++	SupportsResourceReload         *bool `json:"supportsResourceReload,omitempty"`
  }
  
  func (v *ReadyEvent) UnmarshalJSON(data []byte) error {
-@@ -4981,6 +5104,14 @@
+@@ -4981,6 +5105,15 @@
  	d.optional("maxFrameBytes", &out.MaxFrameBytes)
  	d.optional("maxReassembledFrameBytes", &out.MaxReassembledFrameBytes)
  	d.optional("supportsBashExcludeFromContext", &out.SupportsBashExcludeFromContext)
@@ -2783,10 +2832,11 @@
 +	d.optional("supportsLoop", &out.SupportsLoop)
 +	d.optional("supportsSessionDelete", &out.SupportsSessionDelete)
 +	d.optional("supportsSessionDiagnostics", &out.SupportsSessionDiagnostics)
++	d.optional("supportsResourceReload", &out.SupportsResourceReload)
  	if d.err != nil {
  		return d.err
  	}
-@@ -5711,6 +5842,64 @@
+@@ -5711,6 +5844,64 @@
  func (v CommandOutputEvent) MarshalJSON() ([]byte, error) {
  	type plain CommandOutputEvent
  	return encodeObject(plain(v), `"type":"command_output"`, nil)
@@ -2851,7 +2901,7 @@
  }
  
  // A builtin slash command changed the session title.
-@@ -6303,6 +6492,96 @@
+@@ -6303,6 +6494,96 @@
  	return encodeObject(plain(v), `"type":"extension_ui_request","method":"set_editor_text"`, nil)
  }
  
@@ -2948,7 +2998,7 @@
  type OpenUrlUiRequest struct {
  	ID  string `json:"id"`
  	URL string `json:"url"`
-@@ -6360,6 +6639,7 @@
+@@ -6360,6 +6641,7 @@
  func (SetTitleUiRequest) isExtensionUiRequest()      {}
  func (SetEditorTextUiRequest) isExtensionUiRequest() {}
  func (OpenUrlUiRequest) isExtensionUiRequest()       {}
@@ -2956,7 +3006,7 @@
  
  func (v ExtensionUiRequest) MarshalJSON() ([]byte, error) {
  	return encodeVariant("ExtensionUiRequest", v.Value)
-@@ -6402,6 +6682,8 @@
+@@ -6402,6 +6684,8 @@
  		value, err = decodeVariant[SetEditorTextUiRequest](raw)
  	case "open_url":
  		value, err = decodeVariant[OpenUrlUiRequest](raw)
@@ -2965,7 +3015,7 @@
  	default:
  		return unknownValue("ExtensionUiRequest.method", tag)
  	}
-@@ -7101,6 +7383,8 @@
+@@ -7101,6 +7385,8 @@
  func (BtwDeltaEvent) isRpcNotification()                {}
  func (BtwRecordEvent) isRpcNotification()               {}
  func (CommandOutputEvent) isRpcNotification()           {}
@@ -2974,7 +3024,7 @@
  func (SessionInfoUpdateEvent) isRpcNotification()       {}
  func (ConfigUpdateEvent) isRpcNotification()            {}
  func (RpcFrameErrorEvent) isRpcNotification()           {}
-@@ -7189,6 +7473,10 @@
+@@ -7189,6 +7475,10 @@
  		value, err = decodeVariant[BtwRecordEvent](raw)
  	case "command_output":
  		value, err = decodeVariant[CommandOutputEvent](raw)
@@ -2985,7 +3035,7 @@
  	case "session_info_update":
  		value, err = decodeVariant[SessionInfoUpdateEvent](raw)
  	case "config_update":
-@@ -7306,6 +7594,8 @@
+@@ -7306,6 +7596,8 @@
  func (BtwDeltaEvent) isRpcServerFrame()                {}
  func (BtwRecordEvent) isRpcServerFrame()               {}
  func (CommandOutputEvent) isRpcServerFrame()           {}
@@ -2994,7 +3044,7 @@
  func (SessionInfoUpdateEvent) isRpcServerFrame()       {}
  func (ConfigUpdateEvent) isRpcServerFrame()            {}
  func (RpcFrameErrorEvent) isRpcServerFrame()           {}
-@@ -7404,6 +7694,10 @@
+@@ -7404,6 +7696,10 @@
  		value, err = decodeVariant[BtwRecordEvent](raw)
  	case "command_output":
  		value, err = decodeVariant[CommandOutputEvent](raw)
@@ -3005,10 +3055,29 @@
  	case "session_info_update":
  		value, err = decodeVariant[SessionInfoUpdateEvent](raw)
  	case "config_update":
-@@ -7562,6 +7856,92 @@
+@@ -7562,6 +7858,111 @@
  	return nil
  }
  
++type ReloadResourcesResult struct {
++	Reloaded bool `json:"reloaded"`
++}
++
++func (v *ReloadResourcesResult) UnmarshalJSON(data []byte) error {
++	return decodeWith(data, "ReloadResourcesResult", v.decodeFrom)
++}
++
++func (v *ReloadResourcesResult) decodeFrom(raw map[string]json.RawMessage) error {
++	var out ReloadResourcesResult
++	d := fieldDecoder{raw: raw, owner: "ReloadResourcesResult"}
++	d.required("reloaded", &out.Reloaded)
++	if d.err != nil {
++		return d.err
++	}
++	*v = out
++	return nil
++}
++
 +type McpReloadResult struct {
 +	Connected  []string `json:"connected"`
 +	Connecting []string `json:"connecting"`
@@ -3098,7 +3167,7 @@
  type SetAskDialogResult struct {
  	Enabled bool `json:"enabled"`
  }
-@@ -8139,6 +8519,8 @@
+@@ -8139,6 +8540,8 @@
  	// Images attached to the message.
  	Images            []ImageContent     `json:"images,omitempty"`
  	StreamingBehavior *StreamingBehavior `json:"streamingBehavior,omitempty"`
@@ -3107,7 +3176,7 @@
  }
  
  // Prompt sends "prompt": Submit a prompt; acknowledged once admitted, completed by its `prompt_result`.
-@@ -8154,6 +8536,8 @@
+@@ -8154,6 +8557,8 @@
  	Message string `json:"message"`
  	// Images attached to the message.
  	Images []ImageContent `json:"images,omitempty"`
@@ -3116,7 +3185,7 @@
  }
  
  // Steer sends "steer": Queue a steering message.
-@@ -8166,6 +8550,8 @@
+@@ -8166,6 +8571,8 @@
  	Message string `json:"message"`
  	// Images attached to the message.
  	Images []ImageContent `json:"images,omitempty"`
@@ -3125,7 +3194,7 @@
  }
  
  // FollowUp sends "follow_up": Queue a follow-up message.
-@@ -8237,12 +8623,13 @@
+@@ -8237,12 +8644,13 @@
  
  // NewSessionCommand holds the parameters of "new_session".
  type NewSessionCommand struct {
@@ -3145,7 +3214,7 @@
  	err := c.call(ctx, "new_session", p, 0, &out)
  	return out, err
  }
-@@ -8306,10 +8693,89 @@
+@@ -8306,10 +8714,96 @@
  	TokenBudget *int64  `json:"token_budget,omitempty"`
  }
  
@@ -3193,6 +3262,13 @@
 +	return unknownValue("LoopCommandOp", s)
 +}
 +
++// ReloadResources sends "reload_resources": Refresh skill and slash command discovery in a settled session. Require ready.supportsResourceReload.
++func (c Commands) ReloadResources(ctx context.Context) (ReloadResourcesResult, error) {
++	var out ReloadResourcesResult
++	err := c.call(ctx, "reload_resources", nil, 0, &out)
++	return out, err
++}
++
 +// McpReload sends "mcp_reload": Reload the live MCP configuration. Require ready.supportsMcpLifecycle.
 +func (c Commands) McpReload(ctx context.Context) (McpReloadResult, error) {
 +	var out McpReloadResult
@@ -3236,7 +3312,7 @@
  	return out, err
  }
  
-@@ -8684,7 +9150,7 @@
+@@ -8684,7 +9178,7 @@
  	return c.call(ctx, "abort_bash", nil, 0, nil)
  }
  
@@ -3359,7 +3435,7 @@
  }
  
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-@@ -4276,6 +4341,22 @@
+@@ -4276,6 +4341,24 @@
  	/// `bash` accepts `excludeFromContext`; require exactly true before sending excluded commands.
  	#[serde(rename = "supportsBashExcludeFromContext", default, skip_serializing_if = "Option::is_none")]
  	pub supports_bash_exclude_from_context: Option<bool>,
@@ -3379,10 +3455,12 @@
 +	pub supports_session_delete: Option<bool>,
 +	#[serde(rename = "supportsSessionDiagnostics", default, skip_serializing_if = "Option::is_none")]
 +	pub supports_session_diagnostics: Option<bool>,
++	#[serde(rename = "supportsResourceReload", default, skip_serializing_if = "Option::is_none")]
++	pub supports_resource_reload: Option<bool>,
  }
  
  #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-@@ -4555,6 +4636,24 @@
+@@ -4555,6 +4638,24 @@
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
  pub struct CommandOutputEvent {
  	pub text: String,
@@ -3407,7 +3485,7 @@
  }
  
  /// A builtin slash command changed the session title.
-@@ -4781,6 +4880,35 @@
+@@ -4781,6 +4882,35 @@
  pub struct SetEditorTextUiRequest {
  	pub id: String,
  	pub text: String,
@@ -3443,7 +3521,7 @@
  }
  
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-@@ -4813,6 +4941,7 @@
+@@ -4813,6 +4943,7 @@
  	SetTitle(SetTitleUiRequest),
  	SetEditorText(SetEditorTextUiRequest),
  	OpenUrl(OpenUrlUiRequest),
@@ -3451,7 +3529,7 @@
  }
  
  impl ExtensionUiRequest {
-@@ -4832,6 +4961,7 @@
+@@ -4832,6 +4963,7 @@
  			Some("setTitle") => |value| serde_json::from_value(value).map(Self::SetTitle),
  			Some("set_editor_text") => |value| serde_json::from_value(value).map(Self::SetEditorText),
  			Some("open_url") => |value| serde_json::from_value(value).map(Self::OpenUrl),
@@ -3459,7 +3537,7 @@
  			other => {
  				return Err(serde_json::Error::custom(format!("unknown ExtensionUiRequest method {other:?}")));
  			}
-@@ -4856,6 +4986,7 @@
+@@ -4856,6 +4988,7 @@
  			Self::SetTitle(member) => serialize_tagged(member, &[("type", "extension_ui_request"), ("method", "setTitle")], serializer),
  			Self::SetEditorText(member) => serialize_tagged(member, &[("type", "extension_ui_request"), ("method", "set_editor_text")], serializer),
  			Self::OpenUrl(member) => serialize_tagged(member, &[("type", "extension_ui_request"), ("method", "open_url")], serializer),
@@ -3467,7 +3545,7 @@
  		}
  	}
  }
-@@ -5261,6 +5392,10 @@
+@@ -5261,6 +5394,10 @@
  	BtwRecord(BtwRecordEvent),
  	/// Output of a builtin slash command.
  	CommandOutput(CommandOutputEvent),
@@ -3478,7 +3556,7 @@
  	/// A builtin slash command changed the session title.
  	SessionInfoUpdate(SessionInfoUpdateEvent),
  	/// A builtin slash command changed the model configuration.
-@@ -5296,6 +5431,8 @@
+@@ -5296,6 +5433,8 @@
  			Some("btw_delta") => |value| serde_json::from_value(value).map(Self::BtwDelta),
  			Some("btw_record") => |value| serde_json::from_value(value).map(Self::BtwRecord),
  			Some("command_output") => |value| serde_json::from_value(value).map(Self::CommandOutput),
@@ -3487,7 +3565,7 @@
  			Some("session_info_update") => |value| serde_json::from_value(value).map(Self::SessionInfoUpdate),
  			Some("config_update") => |value| serde_json::from_value(value).map(Self::ConfigUpdate),
  			Some("rpc_frame_error") => |value| serde_json::from_value(value).map(Self::RpcFrameError),
-@@ -5328,6 +5465,8 @@
+@@ -5328,6 +5467,8 @@
  			Self::BtwDelta(member) => serialize_tagged(member, &[("type", "btw_delta")], serializer),
  			Self::BtwRecord(member) => serialize_tagged(member, &[("type", "btw_record")], serializer),
  			Self::CommandOutput(member) => serialize_tagged(member, &[("type", "command_output")], serializer),
@@ -3496,7 +3574,7 @@
  			Self::SessionInfoUpdate(member) => serialize_tagged(member, &[("type", "session_info_update")], serializer),
  			Self::ConfigUpdate(member) => serialize_tagged(member, &[("type", "config_update")], serializer),
  			Self::RpcFrameError(member) => serialize_tagged(member, &[("type", "rpc_frame_error")], serializer),
-@@ -5362,7 +5501,7 @@
+@@ -5362,7 +5503,7 @@
  		let decode: fn(Value) -> Result<Self, serde_json::Error> = match value.get("type").and_then(Value::as_str) {
  			Some("response") => |value| serde_json::from_value(value).map(Self::Response),
  			Some("host_tool_call" | "host_tool_cancel" | "host_uri_request" | "host_uri_cancel") => |value| serde_json::from_value(value).map(Self::RpcHostRequest),
@@ -3505,7 +3583,7 @@
  			_ => |value| Ok(Self::Unknown(value)),
  		};
  		decode(value)
-@@ -5406,6 +5545,9 @@
+@@ -5406,6 +5547,9 @@
  	pub images: Option<Vec<ImageContent>>,
  	#[serde(rename = "streamingBehavior", default, skip_serializing_if = "Option::is_none")]
  	pub streaming_behavior: Option<StreamingBehavior>,
@@ -3515,7 +3593,7 @@
  }
  
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-@@ -5414,6 +5556,9 @@
+@@ -5414,6 +5558,9 @@
  	/// Images attached to the message.
  	#[serde(default, skip_serializing_if = "Option::is_none")]
  	pub images: Option<Vec<ImageContent>>,
@@ -3525,7 +3603,7 @@
  }
  
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-@@ -5422,6 +5567,9 @@
+@@ -5422,6 +5569,9 @@
  	/// Images attached to the message.
  	#[serde(default, skip_serializing_if = "Option::is_none")]
  	pub images: Option<Vec<ImageContent>>,
@@ -3535,7 +3613,7 @@
  }
  
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-@@ -5452,6 +5600,8 @@
+@@ -5452,6 +5602,8 @@
  pub struct NewSessionParams {
  	#[serde(rename = "parentSession", default, skip_serializing_if = "Option::is_none")]
  	pub parent_session: Option<String>,
@@ -3544,7 +3622,7 @@
  }
  
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-@@ -5492,6 +5642,56 @@
+@@ -5492,6 +5644,61 @@
  	pub objective: Option<String>,
  	#[serde(default, skip_serializing_if = "Option::is_none")]
  	pub token_budget: Option<i64>,
@@ -3558,6 +3636,11 @@
 +	/// Images attached to the message.
 +	#[serde(default, skip_serializing_if = "Option::is_none")]
 +	pub images: Option<Vec<ImageContent>>,
++}
++
++#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
++pub struct ReloadResourcesResult {
++	pub reloaded: bool,
 +}
 +
 +#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3601,7 +3684,7 @@
  }
  
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-@@ -5743,6 +5943,12 @@
+@@ -5743,6 +5950,12 @@
  	pub command: String,
  	#[serde(rename = "excludeFromContext", default, skip_serializing_if = "Option::is_none")]
  	pub exclude_from_context: Option<bool>,
@@ -3614,7 +3697,7 @@
  }
  
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-@@ -6240,6 +6446,30 @@
+@@ -6240,6 +6453,30 @@
  	}
  }
  
@@ -3645,7 +3728,7 @@
  /// The constant `true`.
  #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
  pub struct LitTrue;
-@@ -6282,6 +6512,27 @@
+@@ -6282,6 +6519,27 @@
  	}
  }
  
@@ -3673,7 +3756,7 @@
  fn default_queued_messages_state_live_steered() -> i64 {
  	serde_json::from_str("0").expect("valid wire default")
  }
-@@ -6411,6 +6662,9 @@
+@@ -6411,6 +6669,9 @@
  	pub images: Option<Vec<ImageContent>>,
  	#[serde(rename = "streamingBehavior", default, skip_serializing_if = "Option::is_none")]
  	pub streaming_behavior: Option<StreamingBehavior>,
@@ -3683,7 +3766,7 @@
  }
  
  impl Command for PromptCommand {
-@@ -6430,6 +6684,9 @@
+@@ -6430,6 +6691,9 @@
  	/// Images attached to the message.
  	#[serde(default, skip_serializing_if = "Option::is_none")]
  	pub images: Option<Vec<ImageContent>>,
@@ -3693,7 +3776,7 @@
  }
  
  impl Command for SteerCommand {
-@@ -6450,6 +6707,9 @@
+@@ -6450,6 +6714,9 @@
  	/// Images attached to the message.
  	#[serde(default, skip_serializing_if = "Option::is_none")]
  	pub images: Option<Vec<ImageContent>>,
@@ -3703,7 +3786,7 @@
  }
  
  impl Command for FollowUpCommand {
-@@ -6577,20 +6837,22 @@
+@@ -6577,20 +6844,22 @@
  	}
  }
  
@@ -3731,7 +3814,7 @@
  	}
  }
  
-@@ -6675,7 +6937,7 @@
+@@ -6675,7 +6944,7 @@
  	}
  }
  
@@ -3740,7 +3823,7 @@
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
  pub struct GoalCommand {
  	pub op: GoalOp,
-@@ -6692,6 +6954,89 @@
+@@ -6692,6 +6961,103 @@
  
  	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
  		serde_json::from_value::<GoalResult>(data.unwrap_or_else(|| Value::Object(Map::new())))
@@ -3765,6 +3848,20 @@
 +
 +	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
 +		serde_json::from_value::<LoopState>(data.unwrap_or_else(|| Value::Object(Map::new())))
++	}
++}
++
++/// Refresh skill and slash command discovery in a settled session. Require ready.supportsResourceReload.
++#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
++pub struct ReloadResourcesCommand {}
++
++impl Command for ReloadResourcesCommand {
++	const NAME: &'static str = "reload_resources";
++	const TIMEOUT_MS: Option<u64> = None;
++	type Output = ReloadResourcesResult;
++
++	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
++		serde_json::from_value::<ReloadResourcesResult>(data.unwrap_or_else(|| Value::Object(Map::new())))
 +	}
 +}
 +
@@ -3830,7 +3927,7 @@
  	}
  }
  
-@@ -7303,7 +7648,7 @@
+@@ -7303,7 +7669,7 @@
  	}
  }
  
@@ -3931,7 +4028,7 @@
  
  
  @dataclass(slots=True, frozen=True, kw_only=True)
-@@ -1366,6 +1398,14 @@
+@@ -1366,6 +1398,15 @@
      max_reassembled_frame_bytes: int | None = None
      supports_bash_exclude_from_context: bool | None = None
      """`bash` accepts `excludeFromContext`; require exactly true before sending excluded commands."""
@@ -3943,10 +4040,11 @@
 +    supports_loop: bool | None = None
 +    supports_session_delete: bool | None = None
 +    supports_session_diagnostics: bool | None = None
++    supports_resource_reload: bool | None = None
  
  
  @dataclass(slots=True, frozen=True, kw_only=True)
-@@ -1545,6 +1585,23 @@
+@@ -1545,6 +1586,23 @@
      """Output of a builtin slash command."""
      type: Literal["command_output"] = "command_output"
      text: str
@@ -3970,7 +4068,7 @@
  
  
  @dataclass(slots=True, frozen=True, kw_only=True)
-@@ -1711,6 +1768,31 @@
+@@ -1711,6 +1769,31 @@
      id: str
      method: Literal["set_editor_text"] = "set_editor_text"
      text: str
@@ -4002,7 +4100,7 @@
  
  
  @dataclass(slots=True, frozen=True, kw_only=True)
-@@ -1761,6 +1843,16 @@
+@@ -1761,6 +1844,16 @@
      launch_url: str | None = None
      """Short loopback redirect to `url`; the truncation-safe copy target."""
      instructions: str | None = None
@@ -4019,10 +4117,15 @@
  
  
  @dataclass(slots=True, frozen=True, kw_only=True)
-@@ -1806,6 +1898,31 @@
+@@ -1806,6 +1899,36 @@
  
  
  @dataclass(slots=True, frozen=True, kw_only=True)
++class ReloadResourcesResult:
++    reloaded: bool
++
++
++@dataclass(slots=True, frozen=True, kw_only=True)
 +class McpReloadResult:
 +    connected: tuple[str, ...]
 +    connecting: tuple[str, ...]
@@ -4051,7 +4154,7 @@
  class LiveConnectResult:
      voice: str
      sdp_answer: str
-@@ -1845,7 +1962,7 @@
+@@ -1845,7 +1968,7 @@
  """A session event, discriminated by `type`; `set_event_filter` selects which are sent."""
  
  
@@ -4060,7 +4163,7 @@
  """Unsolicited outbound frame (everything except responses and host tool/URI requests), discriminated by `type`."""
  
  
-@@ -2059,6 +2176,14 @@
+@@ -2059,6 +2182,14 @@
          priority=optional(payload, "priority", decode_int, path),
          thinking=optional(payload, "thinking", parse_thinking_config, path),
          compat=optional(payload, "compat", decode_json_object, path),
@@ -4075,7 +4178,7 @@
      )
  
  
-@@ -2191,6 +2316,7 @@
+@@ -2191,6 +2322,7 @@
          dump_tools=defaulted(payload, "dumpTools", array(parse_tool_descriptor), path, ()),
          context_usage=optional(payload, "contextUsage", parse_context_usage, path),
          goal=defaulted(payload, "goal", nullable(parse_goal_mode_state), path, None),
@@ -4083,7 +4186,7 @@
      )
  
  
-@@ -2318,6 +2444,15 @@
+@@ -2318,6 +2450,15 @@
      )
  
  
@@ -4099,7 +4202,7 @@
  def parse_open_session_result(value: object, path: str = "OpenSessionResult") -> OpenSessionResult:
      payload = expect_object(value, path)
      return OpenSessionResult(
-@@ -2413,6 +2548,22 @@
+@@ -2413,6 +2554,22 @@
      return SessionAiu(
          nano=required(payload, "nano", decode_float, path),
          unknown_calls=required(payload, "unknownCalls", decode_int, path),
@@ -4122,7 +4225,7 @@
      )
  
  
-@@ -2434,6 +2585,7 @@
+@@ -2434,6 +2591,7 @@
          routed_models=optional(payload, "routedModels", record(decode_float), path),
          edit_rejections=optional(payload, "editRejections", record(decode_float), path),
          context_usage=optional(payload, "contextUsage", parse_context_usage, path),
@@ -4130,7 +4233,7 @@
      )
  
  
-@@ -2929,6 +3081,14 @@
+@@ -2929,6 +3087,15 @@
          max_frame_bytes=optional(payload, "maxFrameBytes", decode_int, path),
          max_reassembled_frame_bytes=optional(payload, "maxReassembledFrameBytes", decode_int, path),
          supports_bash_exclude_from_context=optional(payload, "supportsBashExcludeFromContext", decode_bool, path),
@@ -4142,10 +4245,11 @@
 +        supports_loop=optional(payload, "supportsLoop", decode_bool, path),
 +        supports_session_delete=optional(payload, "supportsSessionDelete", decode_bool, path),
 +        supports_session_diagnostics=optional(payload, "supportsSessionDiagnostics", decode_bool, path),
++        supports_resource_reload=optional(payload, "supportsResourceReload", decode_bool, path),
      )
  
  
-@@ -3129,6 +3289,25 @@
+@@ -3129,6 +3296,25 @@
      required(payload, "type", cast('Decoder[Literal["command_output"]]', literal(frozenset({"command_output"}))), path)
      return CommandOutputEvent(
          text=required(payload, "text", decode_str, path),
@@ -4171,7 +4275,7 @@
      )
  
  
-@@ -3317,6 +3496,32 @@
+@@ -3317,6 +3503,32 @@
      return SetEditorTextUiRequest(
          id=required(payload, "id", decode_str, path),
          text=required(payload, "text", decode_str, path),
@@ -4204,7 +4308,7 @@
      )
  
  
-@@ -3364,6 +3569,14 @@
+@@ -3364,6 +3576,14 @@
          url=optional(payload, "url", decode_str, path),
          launch_url=optional(payload, "launchUrl", decode_str, path),
          instructions=optional(payload, "instructions", decode_str, path),
@@ -4219,10 +4323,17 @@
      )
  
  
-@@ -3417,6 +3630,39 @@
+@@ -3417,6 +3637,46 @@
      payload = expect_object(value, path)
      return ClearContextResult(
          dropped_count=required(payload, "droppedCount", decode_float, path),
++    )
++
++
++def parse_reload_resources_result(value: object, path: str = "ReloadResourcesResult") -> ReloadResourcesResult:
++    payload = expect_object(value, path)
++    return ReloadResourcesResult(
++        reloaded=required(payload, "reloaded", decode_bool, path),
 +    )
 +
 +
@@ -4259,7 +4370,7 @@
      )
  
  
-@@ -3524,6 +3770,8 @@
+@@ -3524,6 +3784,8 @@
          "btw_delta": parse_btw_delta_event,
          "btw_record": parse_btw_record_event,
          "command_output": parse_command_output_event,
@@ -4268,7 +4379,7 @@
          "session_info_update": parse_session_info_update_event,
          "config_update": parse_config_update_event,
          "rpc_frame_error": parse_rpc_frame_error_event,
-@@ -3574,20 +3822,24 @@
+@@ -3574,20 +3836,24 @@
      def _listen(self, frame_type: str, listener: Callable[..., None]) -> Callable[[], None]:
          raise NotImplementedError
  
@@ -4295,7 +4406,7 @@
          self._command("follow_up", params)
  
      def remove_queued_message(self, message: str, queue: QueuedMessageQueue) -> RemoveQueuedMessageResult:
-@@ -3623,12 +3875,14 @@
+@@ -3623,12 +3889,14 @@
          params: dict[str, object] = {}
          self._command("resume", params)
  
@@ -4313,7 +4424,7 @@
  
      def clear_context(self) -> ClearContextResult:
          """Clear the conversation in place, as the TUI's `/clear` does: the session id, title, model, settings and transcript file survive. Fails with `session_busy` while a response streams or a foreground bash/eval runs."""
-@@ -3663,7 +3917,7 @@
+@@ -3663,7 +3931,7 @@
          return required(expect_object(self._command("set_slow_mode", params), "set_slow_mode"), "enabled", decode_bool, "set_slow_mode")
  
      def goal(self, op: GoalOp, *, objective: str | None = None, token_budget: int | None = None) -> GoalResult:
@@ -4322,7 +4433,7 @@
          params: dict[str, object] = {}
          params["op"] = op
          if objective is not None:
-@@ -3671,6 +3925,39 @@
+@@ -3671,6 +3939,44 @@
          if token_budget is not None:
              params["token_budget"] = token_budget
          return parse_goal_result(self._command("goal", params), "goal")
@@ -4336,6 +4447,11 @@
 +        if images is not None:
 +            params["images"] = list(images)
 +        return parse_loop_state(self._command("loop", params), "loop")
++
++    def reload_resources(self) -> ReloadResourcesResult:
++        """Refresh skill and slash command discovery in a settled session. Require ready.supportsResourceReload."""
++        params: dict[str, object] = {}
++        return parse_reload_resources_result(self._command("reload_resources", params), "reload_resources")
 +
 +    def mcp_reload(self) -> McpReloadResult:
 +        """Reload the live MCP configuration. Require ready.supportsMcpLifecycle."""
@@ -4362,7 +4478,7 @@
  
      def set_ask_dialog(self, enabled: bool) -> bool:
          """Opt in to `ask` UI requests; returns the applied setting."""
-@@ -3888,7 +4175,7 @@
+@@ -3888,7 +4194,7 @@
          self._command("abort_bash", params)
  
      def get_session_stats(self) -> SessionStats:
@@ -4371,7 +4487,7 @@
          params: dict[str, object] = {}
          return parse_session_stats(self._command("get_session_stats", params), "get_session_stats")
  
-@@ -4119,6 +4406,14 @@
+@@ -4119,6 +4425,14 @@
      def on_command_output(self, listener: Callable[[CommandOutputEvent], None]) -> Callable[[], None]:
          """Subscribe to `command_output`: Output of a builtin slash command."""
          return self._listen("command_output", listener)
@@ -4386,7 +4502,7 @@
  
      def on_session_info_update(self, listener: Callable[[SessionInfoUpdateEvent], None]) -> Callable[[], None]:
          """Subscribe to `session_info_update`: A builtin slash command changed the session title."""
-@@ -4332,7 +4627,11 @@
+@@ -4332,7 +4646,11 @@
      "ConfirmUiRequest",
      "ContextUsage",
      "CustomMessage",
@@ -4398,7 +4514,7 @@
      "DictationEndEvent",
      "DictationStateEvent",
      "DictationTranscriptEvent",
-@@ -4374,8 +4673,16 @@
+@@ -4374,8 +4692,16 @@
      "LogoutAccountConnection",
      "LogoutAccountLink",
      "LogoutResult",
@@ -4415,7 +4531,7 @@
      "MessageContent",
      "MessageEndEvent",
      "MessageStartEvent",
-@@ -4391,6 +4698,7 @@
+@@ -4391,6 +4717,7 @@
      "ModelPickerRow",
      "NavigateTreeResult",
      "NegotiateProtocolResult",
@@ -4423,7 +4539,15 @@
      "NoticeEvent",
      "NotifyType",
      "NotifyUiRequest",
-@@ -4535,7 +4843,11 @@
+@@ -4409,6 +4736,7 @@
+     "QueuedMessagesState",
+     "ReadyEvent",
+     "RedactedThinkingContent",
++    "ReloadResourcesResult",
+     "RemoveQueuedMessageResult",
+     "RestoredQueuedMessage",
+     "RetryFallbackAppliedEvent",
+@@ -4535,7 +4863,11 @@
      "parse_confirm_ui_request",
      "parse_context_usage",
      "parse_custom_message",
@@ -4435,7 +4559,7 @@
      "parse_dictation_end_event",
      "parse_dictation_state_event",
      "parse_dictation_transcript_event",
-@@ -4570,8 +4882,15 @@
+@@ -4570,8 +4902,15 @@
      "parse_logout_account_connection",
      "parse_logout_account_link",
      "parse_logout_result",
@@ -4451,7 +4575,7 @@
      "parse_message_end_event",
      "parse_message_start_event",
      "parse_message_update_event",
-@@ -4585,6 +4904,7 @@
+@@ -4585,6 +4924,7 @@
      "parse_model_picker_row",
      "parse_navigate_tree_result",
      "parse_negotiate_protocol_result",
@@ -4459,6 +4583,14 @@
      "parse_notice_event",
      "parse_notification",
      "parse_notify_ui_request",
+@@ -4600,6 +4940,7 @@
+     "parse_queued_messages_state",
+     "parse_ready_event",
+     "parse_redacted_thinking_content",
++    "parse_reload_resources_result",
+     "parse_remove_queued_message_result",
+     "parse_restored_queued_message",
+     "parse_retry_fallback_applied_event",
 --- a/sdk/python/omp-rpc/src/omp_rpc/_extension_ui.py
 +++ b/sdk/python/omp-rpc/src/omp_rpc/_extension_ui.py
 @@ -10,7 +10,7 @@

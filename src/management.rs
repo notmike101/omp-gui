@@ -262,6 +262,10 @@ fn profile_settings(
 }
 
 impl Management {
+    pub(crate) fn windows_cwd(&self) -> Option<&Path> {
+        self.linux.is_none().then_some(&self.cwd)
+    }
+
     pub fn new(omp: PathBuf, cwd: PathBuf) -> io::Result<Self> {
         if !omp.is_absolute() || !omp.is_file() {
             return Err(invalid("Select the pinned native OMP executable"));

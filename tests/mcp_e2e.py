@@ -33,6 +33,7 @@ GUIDED_IDEA = "Guided fixture: verify a build without editing files"
 GUIDED_CONFIRM = "Guided fixture: yes, run fixture-check once and make no edits"
 GUIDED_QUESTION = "Which command should verify the build?"
 GUIDED_DRAFT = "I propose fixture-check, one attempt, and no file edits. Confirm?"
+RESOURCE_RELOAD_PROMPT = "Hold this synthetic turn while a skill is added."
 LOOP_COUNTED = "OMP repeat fixture: count"
 LOOP_GATED = "OMP repeat fixture: gate"
 LOOP_REARMED = "OMP repeat fixture: rearm"
@@ -173,6 +174,11 @@ class EchoModel(http.server.BaseHTTPRequestHandler):
             if looping == LOOP_DURATION:
                 time.sleep(1.1)
             delta, reason = {"role": "assistant", "content": "Synthetic repeat iteration finished."}, "stop"
+        elif (gate := getattr(self.server, "resource_gate", None)) and RESOURCE_RELOAD_PROMPT in last_user_text:
+            arrived, release = gate
+            arrived.set()
+            assert release.wait(20), "Synthetic skill refresh fixture did not release the model"
+            delta, reason = {"role": "assistant", "content": "Synthetic held turn finished."}, "stop"
         elif (gate := getattr(self.server, "goal_gate", None)) and GOAL_OBJECTIVE in json.dumps(body["messages"]):
             arrived, release = gate
             arrived.set()
@@ -1053,6 +1059,63 @@ def run(host_exe, omp, root, model, live_lifecycle, oauth, goals):
         assert not matching_sources() and not echo_tools(state())
         assert methods(trace) == before
         assert before.count("started") >= 1
+        if live_lifecycle:
+            other = root / "Unrelated checkout"
+            other.mkdir()
+            other_workspace = host.request("/v1/workspaces", {
+                "project": "Synthetic", "name": "Unrelated resource scope", "paths": [str(other)],
+            })
+            other_session = host.request("/v1/sessions", {
+                "workspace_id": other_workspace["id"], "root_id": other_workspace["roots"][0]["id"],
+                "name": "Unrelated resource scope", "model": "fixture/fixture-model",
+            })
+            other_base = f"/v1/sessions/{other_session['id']}"
+            other_request = str(uuid.uuid4())
+            host.request(other_base + "/actions", {"id": other_request, "action": "get_state", "data": {}})
+            wait_for(lambda: any(row["event"].get("id") == other_request for row in
+                                 host.request(other_base + "/events")["events"]), "unrelated session attached")
+
+            def commands():
+                return {row["name"] for row in engine_reply("get_commands", {})["commands"]}
+
+            name = "fixture-live-reload"
+            command = "skill:" + name
+            assert command not in commands()
+            identity = state()["sessionId"]
+            arrived, release = threading.Event(), threading.Event()
+            model.resource_gate = (arrived, release)
+            try:
+                action("prompt", {"message": RESOURCE_RELOAD_PROMPT})
+                assert arrived.wait(15), "The isolated model did not start the held turn"
+                assert host.request(route + "/resource", {
+                    "scope": "project", "kind": "skill", "name": name,
+                    "content": f"---\nname: {name}\ndescription: Live refresh fixture\n---\nSynthetic skill body",
+                    "confirmed": True,
+                }) == {"ok": True}
+                assert command not in commands(), "Skill changed while the turn was running"
+                assert not find_event(lambda event: event.get("command") == "reload_resources"), "Refreshed during a running turn"
+            finally:
+                release.set()
+                model.resource_gate = None
+
+            def has_skill(expected):
+                return lambda event: event.get("type") == "available_commands_update" and (
+                    command in {row["name"] for row in event["commands"]}) == expected
+
+            wait_for(lambda: find_event(has_skill(True)), "added skill published after the held turn")
+            assert command in commands() and state()["sessionId"] == identity
+            assert not any(row["event"].get("command") == "reload_resources" for row in
+                           host.request(other_base + "/events")["events"]), "Project skill edit refreshed an unrelated checkout"
+            page = host.request(base + "/events")
+            resource = host.request(route + f"?scope=project&kind=skill&name={name}")
+            assert host.request(route + "/resource", {
+                "scope": "project", "kind": "skill", "name": name, "content": None,
+                "revision": resource["revision"], "confirmed": True,
+            }) == {"ok": True}
+            wait_for(lambda: any(has_skill(False)(row["event"]) for row in host.request(
+                f"{base}/events?after={page['cursor']}")["events"]), "removed skill published on the settled session")
+            assert command not in commands() and state()["sessionId"] == identity
+            print("Skill edits refreshed the same attached conversation after settlement and when idle", flush=True)
         host.close()
         assert methods(trace) == before
         print(f"Repeated removal persisted across a second restart; tool stayed absent. MCP process starts: {before.count('started')} while enabled, 0 after disable or removal.", flush=True)
