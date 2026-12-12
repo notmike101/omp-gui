@@ -24,10 +24,20 @@ Install Rust 1.96.0, the MSVC C++ build tools and Windows SDK, PowerShell 7, and
 ./scripts/package.ps1
 ```
 
-Both packages and `SHA256SUMS.txt` land in `dist`. Use `-MakeNsis C:\path\to\makensis.exe` for a standalone NSIS copy, `-OutputDir` to redirect the packages, or `-BinDir` to package already-built x64 executables. The default build links the MSVC runtime statically. Both packages are unsigned.
+Both packages and `SHA256SUMS.txt` land in `dist`. Use `-MakeNsis C:\path\to\makensis.exe` for a standalone NSIS copy, `-OutputDir` to redirect the packages, or `-BinDir` to package already-built x64 executables. The default build links the MSVC runtime statically and produces unsigned packages.
 
 ```powershell
 ./packaging/test-package.ps1 -PackageDir dist -BinDir target/x86_64-pc-windows-msvc/release
 ```
 
 The verification script checks and prints both SHA-256 digests before it extracts or runs either package. Add `-EnginePath C:\path\to\omp.exe` to exercise the packaged host entry points and their authenticated API against temporary profiles and a synthetic workspace. Use `-DesktopAutoStart` with that engine path on an interactive Windows desktop to verify that launching the GUI starts the host. Add `-InstallerLifecycle` in a clean Windows account to verify installation, Installed Apps and Start Menu registration, and data preservation after uninstall. The Windows workflow retains both packages as artifacts and prints the verified digests in the **Verify Windows packages** job output.
+
+### Authenticode signing
+
+With an authorized code-signing certificate and private key available in `Cert:\CurrentUser\My`, use its thumbprint explicitly. The build signs the staged desktop and host executables, the NSIS uninstaller, and the installer. It timestamps the signatures with SHA-256 and writes the package checksums after signing. The portable ZIP contains signed executables. Pass `-SignTool` if the Windows SDK's SignTool is in a custom location, or `-TimestampUrl` for a different HTTPS RFC 3161 service. An empty timestamp URL is intended for disposable CI fixtures. [Microsoft SignTool guidance](https://learn.microsoft.com/en-us/windows/win32/seccrypto/signtool) · [NSIS uninstaller signing](https://nsis.sourceforge.io/Docs/Chapter5.html#uninstfinalize)
+
+```powershell
+./scripts/package.ps1 -SigningThumbprint $thumbprint
+./packaging/test-package.ps1 -PackageDir dist -BinDir target/x86_64-pc-windows-msvc/release `
+    -SigningThumbprint $thumbprint -InstallerLifecycle
+```
